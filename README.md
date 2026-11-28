@@ -21,7 +21,9 @@
 - Metadata and artwork enrichment (TMDB, TVmaze, Fanart, IGDB).
 - Visual library, search and advanced filters.
 - Sonarr and Radarr integrations.
-- Source management, backup and restore.
+- V2 matching engine: category-aware release identification and metadata selection.
+- Administrator authentication and web sessions.
+- Source management, encrypted configuration backups and historical maintenance.
 
 ## Screenshots
 
@@ -65,10 +67,6 @@ services:
       # App__Security__TrustedHosts__Seer: "seer:5055"
       # App__Security__TrustedNetworks__0: "10.50.0.0/24"
 
-      # Legacy authentication only (V1)
-      # FEEDARR_BOOTSTRAP_SECRET: "${FEEDARR_BOOTSTRAP_SECRET}"
-      # Security__TrustedReverseProxyTls: "true"
-      # Security__RequireHttpsForBasicAuth: "true"
     volumes:
       - ./data:/app/data
     ports:
@@ -85,11 +83,6 @@ Only `App__DataDir` is set here to make the persistent path explicit (image defa
 | `Security__KnownNetworks__0` | Trusted proxy subnet; prefer an exact IP. |
 | `App__Security__TrustedHosts__<Name>` | Allows a specific private integration (host and port). |
 | `App__Security__TrustedNetworks__0` | Allows a private RFC1918 subnet; less restrictive. |
-| `FEEDARR_BOOTSTRAP_SECRET` | Legacy V1 authentication bootstrap secret. |
-| `Security__TrustedReverseProxyTls` | Legacy V1 TLS option; only with an explicitly trusted proxy. |
-| `Security__RequireHttpsForBasicAuth` | Legacy V1 Basic Auth HTTPS requirement (default: true in main configuration). |
-
-Do not automatically carry legacy V1 authentication options into beta: V2 transport policy is configured in the application. The older experimental `App__MatchingV2MoviesEnabled` and `App__MatchingV2MoviesMinReleaseId` variables are omitted from the recommended Compose example because their support has not been confirmed in the current beta engine.
 
 Use an absolute path on NAS/Portainer if necessary. Supply optional secrets through a secure environment and never publish their values. Recreate the container after changing environment variables.
 
@@ -104,19 +97,19 @@ Open **http://localhost:8888** to access Feedarr (use your server address for re
 | Docker image | Purpose |
 | --- | --- |
 | `guizmos/feedarr:latest` | Latest published stable release |
-| `guizmos/feedarr:beta` | Test channel — V2 matching engine |
+| `guizmos/feedarr:beta` | Test channel for upcoming changes |
 
-The V2 engine is undergoing validation. Docker publishing is temporarily paused; existing images remain available. Use a separate data volume for beta and back up your data before upgrading. Rolling back to V1 does not guarantee SQLite compatibility.
+Feedarr 3 introduces the V2 matching engine. Use a separate data volume for beta. Before upgrading a 2.x installation, read the [migration guide](docs/upgrade-v3.md) and back up the entire data volume.
 
-[GitHub releases](https://github.com/Guizmos/Feedarr/releases) · [Docker Hub](https://hub.docker.com/r/guizmos/feedarr/tags)
+[3.0.0 release notes](docs/release-3.0.0.md) · [GitHub releases](https://github.com/Guizmos/Feedarr/releases) · [Docker Hub](https://hub.docker.com/r/guizmos/feedarr/tags)
 
 ## Configuration and security
 
-For remote access, enable authentication and use an HTTPS reverse proxy to container port 8080 (or host port 8888). Preserve the entire data directory, including encryption keys.
+Authentication is mandatory. Create an administrator account if prompted. For remote access, use an HTTPS reverse proxy to container port 8080 (or host port 8888). Preserve the entire data directory, including encryption keys.
 
 ### Private Docker/LAN integrations and SSRF
 
-Private destinations are blocked by default. Allow only required services using `App__Security__TrustedHosts__<Name>` with an exact host and port. The Prowlarr example in Compose is optional. Recreate the container after environment changes. These exceptions do not apply to private torrent downloads.
+Private destinations are blocked by default. Allow only required services using `App__Security__TrustedHosts__<Name>` with an exact host and port. The Prowlarr example in Compose is optional. Recreate the container after environment changes. Downloads through trusted integrations and direct RSS feeds follow different policies; see the network guide.
 
 - [Network security and SSRF limitations](docs/network-security.md)
 
