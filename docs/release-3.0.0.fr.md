@@ -16,10 +16,14 @@ Feedarr 3 introduit le moteur de matching V2, l’authentification par compte ad
 - **Fiabilité :** stockage des affiches et déduplication plus sûrs, prévention des synchronisations concurrentes par source, gestion des délais HTTP, réduction des réécritures FTS et conservation des associations Arr connues lors des rafraîchissements partiels.
 - **Sécurité et déploiement :** contrôles des URL sortantes, autorisations explicites des intégrations privées, traitement d’images avec SkiaSharp et publication Docker multiarchitecture contrôlée avec labels OCI.
 
+## Initialisation sécurisée
+
+Sur une installation neuve, créez le compte administrateur dans les cinq minutes suivant le démarrage du serveur. Si le délai expire, redémarrez le conteneur pour ouvrir une nouvelle fenêtre. Actualiser la page ne prolonge pas le délai. Aucun jeton ni variable d’environnement supplémentaire n’est nécessaire. Limitez l’accès aux personnes de confiance jusqu’à la création du compte : le délai ne permet pas d’authentifier le premier visiteur. Les administrateurs existants ne sont pas concernés.
+
 ## Transition depuis V1
 
 Consultez le [guide de transition](upgrade-v3.fr.md). Reconfigurez les sources et intégrations sur une installation neuve. L'historique, les corrections manuelles et les anciennes releases ne sont pas importés. Les anciens formats de sauvegarde ne sont pas compatibles ; conservez le volume V1 complet.
 
-Ce brouillon décrit la beta candidate `caddac3` ; la validation finale de sécurité, du garde-fou de démarrage et de la compatibilité des bases beta V2 ainsi que la confirmation du SHA publié restent nécessaires.
+Ce brouillon décrit la beta candidate `4a54251` ; la validation finale de sécurité, du garde-fou de démarrage et de la compatibilité des bases beta V2 ainsi que la confirmation du SHA publié restent nécessaires.
 
-[Comparaison du candidat](https://github.com/Guizmos/Feedarr/compare/v2.5.20...caddac3c10383e5a8092e6c8db589b79e1816683)
+[Comparaison du candidat](https://github.com/Guizmos/Feedarr/compare/v2.5.20...4a54251b9f08c6fd3ecc413d2bb96bfaecb4552b)
