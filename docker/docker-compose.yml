@@ -1,3 +1,5 @@
+# Feedarr 3: legacy V1 users must use a NEW empty host data directory.
+# Preserve the old volume and image. Disable automatic updates before transition.
 services:
   feedarr:
     container_name: FEEDARR
@@ -26,6 +28,7 @@ services:
       # App__Security__TrustedNetworks__0: "10.50.0.0/24"
 
     volumes:
-      - ./data:/app/data
+      # New empty directory when moving from V1 to V3.
+      - ./data-v3:/app/data
     ports:
       - "8888:8080"
