@@ -16,10 +16,14 @@ Feedarr 3 brings the V2 matching engine, administrator authentication, encrypted
 - **Reliability:** safer poster storage and deduplication, prevention of overlapping source syncs, improved HTTP timeout handling, fewer unnecessary SQLite FTS rewrites, and preservation of known Arr associations during partial refreshes.
 - **Security and deployment:** hardened outbound URL handling, explicit private integration allowlists, image processing with SkiaSharp, and guarded multiarchitecture Docker publication with OCI provenance labels.
 
+## Time-limited initialization
+
+On a fresh installation, create the administrator within five minutes of the server starting. If the window expires, restart the container to reopen it. Refreshing the page does not extend the deadline. No initialization token or additional environment variable is required. Keep the instance inaccessible to untrusted users until the account is created; the time limit does not authenticate the first visitor. Existing administrators are unaffected.
+
 ## Moving from V1
 
 Read the [transition guide](upgrade-v3.md). Configure sources and integrations again on a fresh installation. History, manual matches and old releases are not imported. Legacy backup formats are unsupported; preserve the complete V1 volume.
 
-This draft describes the beta candidate at `caddac3`; final security, startup guard and existing V2 beta compatibility validation and release SHA confirmation are required before publication.
+This draft describes the beta candidate at `4a54251`; final security, startup guard and existing V2 beta compatibility validation and release SHA confirmation are required before publication.
 
-[Candidate comparison](https://github.com/Guizmos/Feedarr/compare/v2.5.20...caddac3c10383e5a8092e6c8db589b79e1816683)
+[Candidate comparison](https://github.com/Guizmos/Feedarr/compare/v2.5.20...4a54251b9f08c6fd3ecc413d2bb96bfaecb4552b)
