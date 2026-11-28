@@ -15,6 +15,11 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/Guizmos/Feedarr" alt="License" /></a>
 </p>
 
+> [!WARNING]
+> **Feedarr 3.0 requires a fresh installation for users of the legacy V1 engine (including the previous stable Docker image). In-place migration is not supported.** Disable automatic updates, preserve your entire old data directory and image, and deploy V3 with a new, empty data directory. Never point V3 at your V1 volume. Existing V2 beta users should back up their data and check compatibility before reusing their volume.
+>
+> [Transition guide](docs/upgrade-v3.md)
+
 ## Features
 
 - Aggregate Torznab feeds from Jackett and Prowlarr.
@@ -68,12 +73,13 @@ services:
       # App__Security__TrustedNetworks__0: "10.50.0.0/24"
 
     volumes:
-      - ./data:/app/data
+      # New empty directory when moving from V1 to V3.
+      - ./data-v3:/app/data
     ports:
       - "8888:8080"
 ```
 
-Only `App__DataDir` is set here to make the persistent path explicit (image default: `/app/data`). No additional environment variable is required for a standard startup. Retain your existing data volume when upgrading.
+Only `App__DataDir` is set here to make the persistent path explicit (image default: `/app/data`). No additional environment variable is required for a standard startup. When moving from V1 to V3, use a new, empty data directory.
 
 | Optional variable | Purpose |
 | --- | --- |
@@ -99,7 +105,7 @@ Open **http://localhost:8888** to access Feedarr (use your server address for re
 | `guizmos/feedarr:latest` | Latest published stable release |
 | `guizmos/feedarr:beta` | Test channel for upcoming changes |
 
-Feedarr 3 introduces the V2 matching engine. Use a separate data volume for beta. Before upgrading a 2.x installation, read the [migration guide](docs/upgrade-v3.md) and back up the entire data volume.
+Use a separate data volume for beta. To move from V1, follow the [transition guide](docs/upgrade-v3.md).
 
 [3.0.0 release notes](docs/release-3.0.0.md) · [GitHub releases](https://github.com/Guizmos/Feedarr/releases) · [Docker Hub](https://hub.docker.com/r/guizmos/feedarr/tags)
 
