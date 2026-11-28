@@ -1,6 +1,6 @@
 # Intégrations Docker/LAN privées et protection SSRF
 
-Feedarr n'accorde **aucune exception SSRF par défaut**. Pour joindre Jackett, Prowlarr, Torznab, Sonarr, Radarr, Overseerr, Jellyseerr ou Seer auto-hébergé sur un réseau Docker/LAN privé, configurez l'environnement du conteneur **avant le setup initial**.
+Feedarr n'accorde **aucune exception SSRF par défaut**. Pour joindre Jackett, Prowlarr, Torznab, Sonarr, Radarr, Overseerr, Jellyseerr ou Seer auto-hébergé sur un réseau Docker/LAN privé, configurez l'environnement du conteneur avant la première connexion aux services.
 
 **Mode recommandé : destinations exactes (`TrustedHosts`)**
 
@@ -33,4 +33,4 @@ Les exceptions sont limitées aux clients de ces intégrations. Loopback, link-l
 
 Un `403` portant le code `ssrf_blocked` est un refus de sécurité, pas un échec de découverte : l'ajout manuel d'un indexeur ne le contourne pas. Une source ou une application peut déjà être enregistrée avant l'échec des CAPS ou de la synchronisation initiale. Actualisez la liste, corrigez l'environnement, recréez le conteneur, puis retestez l'entrée existante plutôt que d'en créer une seconde.
 
-**Limitation des téléchargements de releases :** ces exceptions ne s'appliquent jamais aux téléchargements, posters, métadonnées ou URL arbitraires. Feedarr relaie les téléchargements HTTP de torrents avec un client strict. Si l'URL de téléchargement d'une release pointe vers Jackett/Prowlarr privé (y compris un nom Docker résolvant vers une IP privée), son téléchargement dans Feedarr reste bloqué même si la découverte, les CAPS et le RSS fonctionnent. Aucun fallback automatique vers le navigateur n'est prévu. Une IP privée littérale est refusée à la validation de l'URL ; une réponse DNS privée est refusée avant la requête proxy. Les URL HTTP publiques restent soumises aux contrôles stricts ; les liens magnet continuent de s'ouvrir via le navigateur et le gestionnaire système. Utilisez l'interface du fournisseur pour les torrents privés lorsque disponible. Ajouter un hôte ou un sous-réseau de confiance ne supprime pas cette limitation.
+**Téléchargements de releases :** Les téléchargements via les intégrations approuvées peuvent utiliser la politique `TrustedHosts` / `TrustedNetworks` lorsqu'ils empruntent le client d'intégration autorisé. Les téléchargements RSS directs utilisent un client strict limité aux destinations publiques ; les exceptions ne leur sont pas appliquées. Les téléchargements de posters et métadonnées via clients stricts restent également protégés. En cas de `ssrf_blocked`, vérifiez le type de source, l'hôte et le port : n'élargissez pas les autorisations pour contourner un refus.
