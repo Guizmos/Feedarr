@@ -5,7 +5,7 @@
 <h1 align="center">Feedarr</h1>
 
 <p align="center">
-  <strong>Feedarr v2 — Monolithic Architecture</strong><br/>
+  <strong>Self-hosted RSS release dashboard — single container</strong><br/>
   Feedarr is now a single-container application.<br/>
   The previous split setup (<code>feedarr-api</code> + <code>feedarr-web</code>) is deprecated.
 </p>
@@ -19,8 +19,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Guizmos/Feedarr/actions/workflows/docker-release.yml">
-    <img src="https://github.com/Guizmos/Feedarr/actions/workflows/docker-release.yml/badge.svg" alt="Build Status" />
+  <a href="https://github.com/Guizmos/Feedarr/actions/workflows/ci.yml">
+    <img src="https://github.com/Guizmos/Feedarr/actions/workflows/ci.yml/badge.svg" alt="Build Status" />
   </a>
   <a href="https://github.com/Guizmos/Feedarr/releases">
     <img src="https://img.shields.io/github/v/release/Guizmos/Feedarr" alt="Latest Release" />
@@ -60,6 +60,25 @@
 
 ---
 
+## Release channels
+
+Feedarr uses a single-container architecture. The **V2 matching engine**, separate from this architectural change, is currently being validated. It aims to improve release identification and metadata matching.
+
+| Channel | Purpose |
+| --- | --- |
+| `guizmos/feedarr:latest` | Latest published stable image, recommended for normal use. |
+| `guizmos/feedarr:beta` | Latest published test image, for trying the V2 engine. |
+| `guizmos/feedarr:legacy-auth` | Historical image retained for comparisons with the V1 engine. |
+
+Git branches and Docker images evolve independently. Docker publishing is temporarily paused during the CI/CD transition; existing published images remain usable. No `:main` or `:dev` Docker channel is planned in this workflow.
+
+> [!WARNING]
+> The V2 engine is still undergoing validation, particularly for matching and authentication. Test beta builds in an isolated instance with its own data volume. Back up your data before upgrading; rolling back to an older image does not guarantee SQLite database compatibility.
+
+[GitHub releases](https://github.com/Guizmos/Feedarr/releases) · [Docker Hub tags](https://hub.docker.com/r/guizmos/feedarr/tags)
+
+---
+
 ## Installation
 
 ### Docker Compose (Monolithic)
@@ -70,8 +89,6 @@ Prerequisites:
 - Docker Compose or Portainer stack support
 
 ```yaml
-version: "3.9"
-
 services:
   feedarr:
     container_name: FEEDARR
@@ -81,7 +98,7 @@ services:
       ASPNETCORE_URLS: http://+:8080
       App__DataDir: /app/data
     volumes:
-      - /volume1/Docker/Feedarr/data:/app/data
+      - ./data:/app/data
     ports:
       - "8888:8080"
 ```
@@ -183,6 +200,13 @@ A `403` with code `ssrf_blocked` is a security refusal, not a discovery failure:
 
 ## Development
 
+Development follows the `dev → beta → main` workflow:
+
+- [`dev`](https://github.com/Guizmos/Feedarr/tree/dev): daily development and new features.
+- [`beta`](https://github.com/Guizmos/Feedarr/tree/beta): validation of changes.
+- [`main`](https://github.com/Guizmos/Feedarr/tree/main): stable source reference; stable images are published separately using version tags.
+- [`engine_v1`](https://github.com/Guizmos/Feedarr/tree/engine_v1): archived V1 engine.
+
 ### Requirements
 
 - .NET SDK 8.x
@@ -211,7 +235,7 @@ If previously using `feedarr-api` + `feedarr-web`:
 4. Keep existing `/app/data` volume
 5. Restart
 
-No data migration required.
+Back up the volume before upgrading. This procedure only covers the transition from two containers to one, not data compatibility between the V1 and V2 engines.
 
 ---
 
