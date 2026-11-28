@@ -18,6 +18,10 @@
 
 Ne copiez pas la base V1, ses clés ou ses affiches dans le nouveau volume. Les anciennes variables de bootstrap/authentification et de déploiement expérimental du matching ne font pas partie du Compose V3 recommandé.
 
+## Création du premier administrateur
+
+Sur une installation neuve, créez le compte administrateur dans les cinq minutes suivant le démarrage du serveur. Si le délai expire, redémarrez le conteneur pour ouvrir une nouvelle fenêtre. Actualiser la page ne prolonge pas le délai. Aucun jeton ni variable d’environnement supplémentaire n’est nécessaire. Limitez l’accès aux personnes de confiance jusqu’à la création du compte : le délai ne permet pas d’authentifier le premier visiteur. Les administrateurs existants ne sont pas concernés.
+
 ## Sauvegardes de configuration et utilisateurs beta V2
 
 La nouvelle archive chiffrée `.feedarr` contient les réglages, connexions et secrets, mais pas les releases, affiches, identifiants administrateur, sessions, politique de transport ni logs. Les anciens formats de sauvegarde complète ne sont pas pris en charge. Les utilisateurs V1 doivent reconfigurer V3.
