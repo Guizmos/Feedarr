@@ -196,6 +196,25 @@ test("explicit legacy migration preserves protected accounts and Secure sessions
   }
 });
 
+test("initialization window survives repeated session requests and resets only on process restart", async () => {
+  const server = await backend();
+  try {
+    const first = await state(server);
+    assert.ok(first.initializationRemainingSeconds > 290 && first.initializationRemainingSeconds <= 300);
+    await delay(1100);
+    const refreshed = await state(server);
+    assert.ok(refreshed.initializationRemainingSeconds < first.initializationRemainingSeconds);
+    assert.ok((await state(server)).initializationRemainingSeconds <= refreshed.initializationRemainingSeconds);
+    await server.restart();
+    assert.ok((await state(server)).initializationRemainingSeconds > refreshed.initializationRemainingSeconds);
+    assert.equal((await create(server)).status, 200);
+    assert.equal((await state(server)).initializationRemainingSeconds, 0);
+    await server.restart();
+    assert.equal((await state(server)).initialAdminRequired, false);
+    assert.equal((await login(server)).status, 200);
+  } finally { await server.stop(); }
+});
+
 test("no bootstrap: concurrent initial creation is atomic and private access still requires authentication", async () => {
   const server = await backend();
   try {

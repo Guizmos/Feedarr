@@ -64,19 +64,65 @@ test("auth gate keeps unknown and network failure states explicit", async () => 
   } finally { globalThis.fetch = original; await server.close(); }
 });
 
-test("initial administrator reuses login design and requires no bootstrap secret", async () => {
+test("initial administrator shows a fixed-size countdown without the legacy wizard", async () => {
   const server = await createServer({ server: { middlewareMode: true, hmr: false, watch: null }, logLevel: "silent" });
   const original = globalThis.fetch;
   try {
     const session = await server.ssrLoadModule("/src/auth/session.js");
-    globalThis.fetch = async () => new Response(JSON.stringify({ authRequired: true, authConfigured: false, authenticated: false, initialAdminRequired: true, secureTransport: true }));
+    globalThis.fetch = async () => new Response(JSON.stringify({ authRequired: true, authConfigured: false, authenticated: false, initialAdminRequired: true, initializationRemainingSeconds: 300, secureTransport: true }));
     await session.refreshSession();
     const { default: Login } = await server.ssrLoadModule("/src/pages/Login.jsx");
     const html = renderToStaticMarkup(React.createElement(Login, { createAdmin: true }));
     assert.match(html, /Créer votre compte administrateur/);
     assert.match(html, /action="\/api\/auth\/create-admin"/);
     assert.match(html, /name="confirmation"/);
+    assert.doesNotMatch(html, /name="ownershipToken"/);
+    assert.match(html, /role="timer"/);
+    assert.match(html, /05:00/);
+    assert.match(html, /aria-valuemax="300"/);
+    assert.doesNotMatch(html, /is-expired/);
     assert.doesNotMatch(html, /bootstrap|secret initial/i);
     assert.doesNotMatch(html, /name="rememberMe"/);
   } finally { globalThis.fetch = original; await server.close(); }
+});
+
+
+test("expired initialization renders restart instructions in French and English with an inert form", async () => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false, watch: null }, logLevel: "silent" });
+  const originalFetch = globalThis.fetch, originalDocument = globalThis.document;
+  try {
+    const session = await server.ssrLoadModule("/src/auth/session.js");
+    globalThis.fetch = async () => new Response(JSON.stringify({ authRequired: true, authConfigured: false, authenticated: false, initialAdminRequired: true, initializationRemainingSeconds: 0 }));
+    await session.refreshSession();
+    const { default: Login } = await server.ssrLoadModule("/src/pages/Login.jsx");
+    for (const [language, title] of [["fr-FR", "Initialisation expirée"], ["en-US", "Initialization expired"]]) {
+      globalThis.document = { documentElement: { getAttribute: () => language } };
+      const html = renderToStaticMarkup(React.createElement(Login, { createAdmin: true }));
+      assert.ok(html.includes(title));
+      assert.match(html, /is-expired/);
+      assert.match(html, /00:00/);
+      assert.match(html, /aria-hidden="true" inert=""/);
+      assert.match(html, /Docker/);
+      assert.doesNotMatch(html, /name="ownershipToken"/);
+    }
+  } finally { globalThis.fetch = originalFetch; globalThis.document = originalDocument; await server.close(); }
+});
+
+
+test("mounted countdown transitions to expiry, focuses its title, and refresh cannot reopen it", async () => {
+  const { fixture, app } = await import("../test/authDomFixture.mjs");
+  const { act } = await import("react");
+  const started = performance.now();
+  const fetcher = async () => new Response(JSON.stringify({ authRequired: true, authConfigured: false, authenticated: false, initialAdminRequired: true, initializationRemainingSeconds: performance.now() - started < 1000 ? 1 : 0 }));
+  const f = await fixture(fetcher, "/create-admin");
+  try {
+    await f.waitFor(() => document.querySelector('[role="timer"]')?.textContent === "00:01");
+    await f.waitFor(() => document.querySelector(".auth-initialization-body.is-expired"));
+    assert.equal(document.querySelector('[role="timer"]').textContent, "00:00");
+    assert.equal(document.activeElement.id, "login-title");
+    assert.ok(document.querySelector("form").hasAttribute("inert"));
+    await act(async () => { await app.refreshSession({ force: true }); });
+    assert.ok(document.querySelector(".auth-initialization-body.is-expired"));
+    assert.equal(app.getSessionSnapshot().state.initializationRemainingSeconds, 0);
+  } finally { await f.close(); }
 });

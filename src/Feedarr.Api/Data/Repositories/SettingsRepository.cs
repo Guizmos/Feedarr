@@ -354,12 +354,13 @@ public sealed class SettingsRepository
         return connection.ExecuteScalar<int>("SELECT initialized FROM instance_initialization WHERE id=1") == 0;
     }
 
-    public bool TryCreateInitialAdministrator(SecuritySettings security)
+    public bool TryCreateInitialAdministrator(SecuritySettings security, Func<bool>? initializationAllowed = null)
     {
         using var connection = _db.Open();
         using var transaction = connection.BeginTransaction(deferred: false);
         if (connection.ExecuteScalar<int>("SELECT initialized FROM instance_initialization WHERE id=1", transaction: transaction) != 0)
             return false;
+        if (initializationAllowed is not null && !initializationAllowed()) return false;
         var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         connection.Execute("""
             INSERT INTO app_settings(key,value_json,updated_at_ts) VALUES('security',@json,@now)
