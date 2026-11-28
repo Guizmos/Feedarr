@@ -21,7 +21,7 @@
 - Enrichissement des métadonnées et affiches (TMDB, TVmaze, Fanart, IGDB).
 - Bibliothèque visuelle, recherche et filtres avancés.
 - Intégrations Sonarr et Radarr.
-- Assistant de configuration, gestion des sources et sauvegarde/restauration.
+- Gestion des sources, sauvegarde et restauration.
 
 ## Captures d’écran
 
@@ -97,7 +97,7 @@ Utilisez un chemin absolu sur NAS/Portainer si nécessaire. Pour les secrets opt
 docker compose up -d
 ```
 
-Ouvrez **http://localhost:8888** pour commencer la configuration (remplacez localhost par l'adresse du serveur si nécessaire). L'image inclut un contrôle de santé sur `/health`.
+Ouvrez **http://localhost:8888** pour accéder à Feedarr (remplacez localhost par l'adresse du serveur si nécessaire). L'image inclut un contrôle de santé sur `/health`.
 
 ## Versions
 
@@ -112,13 +112,12 @@ Le moteur V2 est en validation. Les publications Docker sont temporairement susp
 
 ## Configuration et sécurité
 
-Utilisez l'assistant au premier lancement. Pour un accès distant, activez l'authentification et utilisez un reverse proxy HTTPS vers le port 8080 du conteneur (ou le port 8888 de l'hôte). Conservez le dossier de données complet, notamment les clés de chiffrement.
+Pour un accès distant, activez l'authentification et utilisez un reverse proxy HTTPS vers le port 8080 du conteneur (ou le port 8888 de l'hôte). Conservez le dossier de données complet, notamment les clés de chiffrement.
 
 ### Intégrations Docker/LAN privées et protection SSRF
 
 Les destinations privées sont bloquées par défaut. Autorisez uniquement les services nécessaires via `App__Security__TrustedHosts__<Nom>` avec un hôte et un port exacts. L'exemple Prowlarr dans la stack est facultatif. Recréez le conteneur après modification. Les exceptions ne s'appliquent pas aux téléchargements de torrents privés.
 
-- [Guide de configuration](docs/configuration-wizard.fr.md)
 - [Configuration réseau et limites SSRF](docs/network-security.fr.md)
 
 ## Développement
