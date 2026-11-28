@@ -113,6 +113,10 @@ Utilisez un volume distinct pour la beta. Pour quitter V1, suivez le [guide de t
 
 L'authentification est obligatoire. Créez un compte administrateur si Feedarr le demande. Pour un accès distant, utilisez un reverse proxy HTTPS vers le port 8080 du conteneur (ou le port 8888 de l'hôte). Conservez le dossier de données complet, notamment les clés de chiffrement.
 
+### Création du premier administrateur
+
+Sur une installation neuve, créez le compte administrateur dans les cinq minutes suivant le démarrage du serveur. Si le délai expire, redémarrez le conteneur pour ouvrir une nouvelle fenêtre. Actualiser la page ne prolonge pas le délai. Aucun jeton ni variable d’environnement supplémentaire n’est nécessaire. Limitez l’accès aux personnes de confiance jusqu’à la création du compte : le délai ne permet pas d’authentifier le premier visiteur. Les administrateurs existants ne sont pas concernés.
+
 ### Intégrations Docker/LAN privées et protection SSRF
 
 Les destinations privées sont bloquées par défaut. Autorisez uniquement les services nécessaires via `App__Security__TrustedHosts__<Nom>` avec un hôte et un port exacts. L'exemple Prowlarr dans la stack est facultatif. Recréez le conteneur après modification. Les téléchargements via les intégrations approuvées et les flux RSS directs suivent des politiques distinctes ; consultez le guide réseau.
