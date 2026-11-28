@@ -55,7 +55,7 @@ public sealed class StartupDatabaseGuardTests : IDisposable
         new MigrationsRunner(db, NullLogger<MigrationsRunner>.Instance).Run();
         using (var connection = db.Open())
         {
-            connection.Execute("DROP TABLE instance_initialization; DROP TABLE security_transport_migration; ALTER TABLE web_sessions DROP COLUMN secure_only;");
+            connection.Execute("DROP TRIGGER initial_security_inserted; DROP TRIGGER initial_security_updated; DROP TABLE instance_initialization; DROP TABLE security_transport_migration; ALTER TABLE web_sessions DROP COLUMN secure_only;");
         }
         var before = Fingerprints();
         StartupDatabaseGuard.Validate(DatabasePath);
