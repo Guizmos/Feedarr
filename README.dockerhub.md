@@ -1,127 +1,62 @@
 # Feedarr
 
-Feedarr is a smart release dashboard for Torznab, Jackett, and Prowlarr.
+Self-hosted RSS release dashboard for Torznab, Jackett and Prowlarr. Aggregate releases, identify media using the V2 matching engine, browse artwork and metadata, and integrate with Sonarr and Radarr.
 
-🚀 Monolithic image — API and Web UI are now served from a single container (no nginx, no split services).
+## ⚠️ Important — Feedarr 3.0
 
-Docker Image
-------------
-Official image:
+**Feedarr 3.0 requires a fresh installation for users of the legacy V1 engine (including the previous stable Docker image). In-place migration is not supported.** Disable automatic updates, preserve your entire old data directory and image, and deploy V3 with a new, empty data directory. Never point V3 at your V1 volume. Existing V2 beta users should back up their data and check compatibility before reusing their volume.
 
-guizmos/feedarr
+## Quick start
 
-Tags:
-latest → stable release
-beta → beta channel
-vX.Y.Z → specific version
-
-⚠️ The old images guizmos/feedarr-api and guizmos/feedarr-web are deprecated and should no longer be used.
-
-Source Code
-
-Main project: https://github.com/Guizmos/Feedarr
-Backend: https://github.com/Guizmos/Feedarr/tree/main/src/Feedarr.Api
-Frontend: https://github.com/Guizmos/Feedarr/tree/main/src/Feedarr.Web/feedarr-web
-
-# Quick Start (Docker Compose)
-version: "3.9"
-
+```yaml
 services:
   feedarr:
-    image: guizmos/feedarr:latest
     container_name: FEEDARR
+    image: guizmos/feedarr:latest
     restart: unless-stopped
     environment:
-      ASPNETCORE_URLS: http://+:8080
       App__DataDir: /app/data
+
+      # Optional — file ownership
+      # PUID: "10001"
+      # PGID: "10001"
+
+      # Optional — encryption (keep the same key)
+      # FEEDARR_MASTER_KEY: "${FEEDARR_MASTER_KEY}"
+
+      # Optional — trusted reverse proxy
+      # Security__KnownProxies__0: "192.168.1.10"
+      # Security__KnownNetworks__0: "192.168.1.0/24"
+
+      # Optional — private integrations (SSRF)
+      # App__Security__TrustedHosts__Prowlarr: "prowlarr:9696"
+      # App__Security__TrustedHosts__Sonarr: "sonarr:8989"
+      # App__Security__TrustedHosts__Radarr: "radarr:7878"
+      # App__Security__TrustedHosts__Jackett: "jackett:9117"
+      # App__Security__TrustedHosts__Seer: "seer:5055"
+      # App__Security__TrustedNetworks__0: "10.50.0.0/24"
+
     volumes:
-      - /volume1/Docker/Feedarr/data:/app/data
+      # New empty directory when moving from V1 to V3.
+      - ./data-v3:/app/data
     ports:
       - "8888:8080"
-
-# Start:
-
-docker compose up -d
-Access
-
-Web UI: http://localhost:8888
-API: http://localhost:8888/api
-Health endpoint: http://localhost:8888/health
-Reverse Proxy (Nginx Proxy Manager / Traefik / Caddy)
-
-Feedarr now runs as a single upstream service.
-
-# Point your reverse proxy to:
-
-http://feedarr:8080
-or
-http://<host-ip>:8888
-
-You no longer need separate rules for /api and /.
-
-# Data Directory
-
-All persistent data is stored in:
-
-/app/data
-
-This includes:
-
-SQLite database
-API keys
-Posters cache
-Backups
-Logs
-
-Mount this path to keep your data safe.
-
-Upgrade from older versions (split API/Web)
-
-Stop your old containers
-
-Remove feedarr-api and feedarr-web services from compose
-
-Replace them with the single feedarr service
-
-Keep the same /app/data volume
-
-Start again
-
-No data migration is required.
-
-### Private Docker/LAN integrations and SSRF
-
-Feedarr has **no SSRF exceptions by default**. To connect self-hosted Jackett, Prowlarr, Torznab, Sonarr, Radarr, Overseerr, Jellyseerr or Seer on a private Docker/LAN network, configure the container environment **before the initial setup**.
-
-**Recommended: exact destinations (`TrustedHosts`)**
-
-```yaml
-environment:
-  App__Security__TrustedHosts__Prowlarr: "prowlarr:9696"
-  App__Security__TrustedHosts__Sonarr: "sonarr:8989"
-  App__Security__TrustedHosts__Radarr: "radarr:7878"
-  App__Security__TrustedHosts__Jackett: "jackett:9117"
-  App__Security__TrustedHosts__Seer: "10.50.0.15:5055"
 ```
 
-Each value requires an exact hostname/IP **and port**. No wildcards or implicit ports are accepted. Labels such as `Prowlarr` are descriptive; add more uniquely named entries as needed.
+Run `docker compose up -d` and open http://localhost:8888 (or your server address). Use a dedicated persistent volume; adapt the host path and optional UID/GID to your deployment. Create an administrator if prompted. For remote access, use an HTTPS reverse proxy and explicitly trust only the actual proxy and required integration destinations.
 
-**Advanced: private networks (`TrustedNetworks`)**
+On a fresh installation, create the administrator within five minutes of the server starting. If the window expires, restart the container to reopen it. Refreshing the page does not extend the deadline. No initialization token or additional environment variable is required. Keep the instance inaccessible to untrusted users until the account is created; the time limit does not authenticate the first visitor. Existing administrators are unaffected.
 
-```yaml
-environment:
-  App__Security__TrustedNetworks__0: "10.50.0.0/24"
-  App__Security__TrustedNetworks__1: "192.168.1.0/24"
-```
+## Image tags
 
-**Warning: network mode is less restrictive.** It authorizes eligible integration traffic to any destination and port in the configured subnet. Prefer exact hosts when possible.
+| Tag | Channel |
+| --- | --- |
+| `latest` | Latest stable release |
+| `v3.0.0` | Version-pinned stable image |
+| `beta` | Test channel |
 
-Both modes can be combined under the same `environment` mapping. Both lists are extensible, with no fixed entry-count limit. Networks must be canonical IPv4 RFC1918 CIDRs wholly within `10.0.0.0/8`, `172.16.0.0/12` or `192.168.0.0/16`. Public networks, IPv6 CIDRs and CIDRs with host bits set are rejected at startup. For example, use `10.50.0.0/24`, not `10.50.0.15/24`. **Do not use `172.50.0.0/24` for a private Docker network: it is public address space.**
+Images target Linux amd64 and arm64. Use a separate data volume for beta.
 
-After changing environment variables, recreate the Feedarr container using `docker compose up -d --force-recreate feedarr` (adapt the service name). A simple container restart does not apply changed environment variables. Services must actually be reachable from Feedarr's container: Docker service names require a shared network; LAN addresses require routing and firewall access. `localhost` points to Feedarr's own container and remains blocked. Invalid configuration prevents startup; check container logs.
+Legacy settings must be configured again. Old releases, manual matches and history are not imported. Encrypted configuration archives do not include the library or artwork. See the transition guide.
 
-Exceptions apply only to these integration clients. Loopback, link-local, cloud metadata and dangerous special destinations stay blocked. DNS answers and new connections are validated; redirects cannot change host or port. TLS certificate verification remains enabled by default. Changing these options requires restarting Feedarr after applying the new container environment.
-
-A `403` with code `ssrf_blocked` is a security refusal, not a discovery failure: manual indexer entry cannot bypass it. A source or application may already have been saved before its CAPS or initial synchronization fails. Refresh the list, correct the environment, recreate the container, then retest the existing entry instead of creating a duplicate.
-
-**Release download limitation:** these exceptions never apply to downloads, posters, metadata or arbitrary URLs. Feedarr proxies HTTP torrent downloads through a strict client. If a release's download URL points to private Jackett/Prowlarr (including a Docker name resolving to a private IP), downloading it through Feedarr remains blocked even when discovery, CAPS and RSS work. There is no automatic browser fallback. Literal private URLs are rejected during URL validation; private DNS answers are rejected before the proxy request. Public HTTP download URLs remain subject to strict checks; magnet links continue to open through the browser/OS handler. Use the provider's own interface for private torrent downloads where available. Adding a trusted host or subnet does not remove this limitation.
+[GitHub](https://github.com/Guizmos/Feedarr) · [Transition guide](https://github.com/Guizmos/Feedarr/blob/main/docs/upgrade-v3.md) · [Network security](https://github.com/Guizmos/Feedarr/blob/main/docs/network-security.md) · [Issues](https://github.com/Guizmos/Feedarr/issues)

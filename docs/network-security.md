@@ -1,6 +1,6 @@
 # Private Docker/LAN integrations and SSRF
 
-Feedarr has **no SSRF exceptions by default**. To connect self-hosted Jackett, Prowlarr, Torznab, Sonarr, Radarr, Overseerr, Jellyseerr or Seer on a private Docker/LAN network, configure the container environment **before the initial setup**.
+Feedarr has **no SSRF exceptions by default**. To connect self-hosted Jackett, Prowlarr, Torznab, Sonarr, Radarr, Overseerr, Jellyseerr or Seer on a private Docker/LAN network, configure the container environment before connecting to the services.
 
 **Recommended: exact destinations (`TrustedHosts`)**
 
@@ -33,4 +33,4 @@ Exceptions apply only to these integration clients. Loopback, link-local, cloud 
 
 A `403` with code `ssrf_blocked` is a security refusal, not a discovery failure: manual indexer entry cannot bypass it. A source or application may already have been saved before its CAPS or initial synchronization fails. Refresh the list, correct the environment, recreate the container, then retest the existing entry instead of creating a duplicate.
 
-**Release download limitation:** these exceptions never apply to downloads, posters, metadata or arbitrary URLs. Feedarr proxies HTTP torrent downloads through a strict client. If a release's download URL points to private Jackett/Prowlarr (including a Docker name resolving to a private IP), downloading it through Feedarr remains blocked even when discovery, CAPS and RSS work. There is no automatic browser fallback. Literal private URLs are rejected during URL validation; private DNS answers are rejected before the proxy request. Public HTTP download URLs remain subject to strict checks; magnet links continue to open through the browser/OS handler. Use the provider's own interface for private torrent downloads where available. Adding a trusted host or subnet does not remove this limitation.
+**Release downloads:** Downloads through trusted integrations may use the `TrustedHosts` / `TrustedNetworks` policy when routed through the authorized integration client. Direct RSS downloads use a strict public-only client; integration exceptions do not apply. Poster and metadata requests using strict clients also remain protected. If you receive `ssrf_blocked`, check the source type, destination and port rather than broadening permissions to bypass a refusal.
