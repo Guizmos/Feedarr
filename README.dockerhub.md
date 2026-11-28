@@ -45,6 +45,8 @@ services:
 
 Run `docker compose up -d` and open http://localhost:8888 (or your server address). Use a dedicated persistent volume; adapt the host path and optional UID/GID to your deployment. Create an administrator if prompted. For remote access, use an HTTPS reverse proxy and explicitly trust only the actual proxy and required integration destinations.
 
+On a fresh installation, create the administrator within five minutes of the server starting. If the window expires, restart the container to reopen it. Refreshing the page does not extend the deadline. No initialization token or additional environment variable is required. Keep the instance inaccessible to untrusted users until the account is created; the time limit does not authenticate the first visitor. Existing administrators are unaffected.
+
 ## Image tags
 
 | Tag | Channel |
