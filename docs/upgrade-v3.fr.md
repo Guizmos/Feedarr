@@ -1,28 +1,31 @@
-# Migration de Feedarr 2.x vers 3.0.0
+# Passer de Feedarr V1 à Feedarr 3.0
 
-> Brouillon — les tests de migration finaux et la validation de la publication restent à effectuer. Ce guide ne certifie pas la compatibilité de toutes les installations 2.x.
+> [!WARNING]
+> Une installation neuve est obligatoire pour les utilisateurs V1, y compris ceux de l'ancienne image Docker stable. La migration sur place n'est pas prise en charge. Ne montez jamais le dossier de données V1 dans V3.
 
-## Avant la mise à niveau
+## Conserver l'installation existante
 
-1. Suspendre les mises à jour automatiques du conteneur pendant la migration. Noter le digest de l'image actuelle, le Compose, les variables et les chemins des volumes.
-2. Arrêter Feedarr et copier de façon cohérente l'intégralité du dossier persistant (base SQLite, éventuels fichiers WAL/SHM, affiches, clés et autres fichiers). Conserver l'ancienne image. Préserver les permissions, propriétaires et éventuelle clé de chiffrement externe.
-3. Tester la 3.0.0 sur une copie isolée avec nom de conteneur, port et volume distincts. Éviter les synchronisations et actions externes en double depuis l'instance de test.
-4. Consulter le [guide réseau](network-security.fr.md). Conserver les IP réelles des reverse proxies de confiance et les destinations privées nécessaires. Utiliser HTTPS pour les accès distants.
+1. Désactivez les mises à jour automatiques (dont Watchtower) du conteneur V1. Notez le digest de son image, son Compose, ses variables et ses chemins de volumes.
+2. Arrêtez V1 et sauvegardez intégralement son dossier persistant de manière cohérente : base SQLite et éventuels WAL/SHM, affiches, clés et autres fichiers. Préservez les permissions, propriétaires et éventuelle clé externe.
+3. Conservez l'ancienne image et épinglez-la par son digest enregistré si vous souhaitez continuer à utiliser V1. Ne supprimez pas le volume d'origine.
 
-## Authentification et configuration
+## Repartir de zéro avec V3
 
-Feedarr 3 utilise un compte administrateur et des sessions web. Si un compte initial est demandé, le créer depuis une connexion de confiance avant d'exposer le service. Vérifier la connexion, la déconnexion, la PWA et les clients API utilisant Basic Auth. Vérifier la politique HTTPS dans les paramètres de sécurité.
+1. Après publication de V3, utilisez `guizmos/feedarr:v3.0.0` avec un **nouveau dossier de données vide**, par exemple `./data-v3:/app/data`. Utilisez un nom de conteneur et un port distincts si V1 reste en service.
+2. Limitez l'accès à l'administrateur de confiance jusqu'à la création du premier compte. Utilisez HTTPS pour les accès distants et configurez le reverse proxy et les destinations nécessaires selon le [guide réseau](network-security.fr.md).
+3. Reconfigurez les sources, fournisseurs et intégrations. Feedarr reconstruira sa bibliothèque à partir des flux disponibles ; les anciennes releases, corrections manuelles et activités ne seront pas transférées. Évitez les actions externes en double si les deux instances fonctionnent simultanément.
+4. Vérifiez le démarrage, la santé, la connexion/déconnexion, les intégrations et les affiches avant d'exposer l'instance. Laissez le nettoyage historique automatique désactivé pendant la validation initiale.
 
-Les anciennes variables `FEEDARR_BOOTSTRAP_SECRET`, `Security__TrustedReverseProxyTls`, `Security__RequireHttpsForBasicAuth` et les options expérimentales de déploiement progressif du matching ne font pas partie de la stack 3.0 recommandée. Conserver l'ancien Compose pour le rollback. Le moteur de matching V2 est utilisé par défaut.
+Ne copiez pas la base V1, ses clés ou ses affiches dans le nouveau volume. Les anciennes variables de bootstrap/authentification et de déploiement expérimental du matching ne font pas partie du Compose V3 recommandé.
 
-L'archive de configuration chiffrée (`.feedarr`) **n'est pas une sauvegarde complète**. Elle contient les réglages, connexions et secrets, mais pas les releases, entités, affiches, identifiants administrateur, sessions, politique de transport ni logs. Les anciens formats de sauvegarde complète ne sont pas pris en charge par la nouvelle restauration de configuration. Ne pas remplacer une copie cohérente du volume par une restauration de configuration.
+## Sauvegardes de configuration et utilisateurs beta V2
 
-## Mise à niveau
+La nouvelle archive chiffrée `.feedarr` contient les réglages, connexions et secrets, mais pas les releases, affiches, identifiants administrateur, sessions, politique de transport ni logs. Les anciens formats de sauvegarde complète ne sont pas pris en charge. Les utilisateurs V1 doivent reconfigurer V3.
 
-Après publication officielle et validation de la migration isolée, utiliser le tag explicite `guizmos/feedarr:v3.0.0`, conserver le volume persistant initial et recréer le conteneur. Contrôler les logs de démarrage, la santé, l'accès administrateur, les intégrations, la bibliothèque et les affiches. Comparer les compteurs et un échantillon de correspondances manuelles avec la copie initiale. Laisser le nettoyage automatique historique et l'éviction des stores dérivés désactivés pendant la validation.
+Les utilisateurs beta V2 constituent un cas distinct : conservez une sauvegarde technique complète et cohérente, vérifiez que votre base est prise en charge par la version finale et testez sur une copie isolée avant de réutiliser le volume d'origine. La compatibilité de toutes les anciennes betas n'est pas garantie.
 
-## Retour arrière
+## Retour à V1
 
-Arrêter le nouveau conteneur. Restaurer l'intégralité du dossier de données antérieur dans une destination propre, rétablir l'ancien Compose et redémarrer l'image précédente par son digest enregistré. Ne pas démarrer une image 2.x sur une base migrée, ni mélanger les fichiers SQLite anciens et nouveaux. Les modifications réalisées depuis la sauvegarde ne seront pas conservées par ce retour arrière.
+Arrêtez V3 puis redémarrez l'image V1 d'origine avec le volume V1 intact et son Compose initial. Si nécessaire, restaurez la sauvegarde V1 complète. Ne démarrez jamais V1 sur une base V3. Les changements effectués dans V3 ne seront pas transférés vers V1.
 
-Réactiver les mises à jour automatiques seulement après validation.
+Réactivez les mises à jour automatiques uniquement lorsque vous êtes prêt pour le canal choisi.
