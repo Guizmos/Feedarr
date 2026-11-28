@@ -45,6 +45,7 @@ using System.Text.Json;
 using System.Threading.RateLimiting;
 using Feedarr.Api.Services.Resilience;
 
+var initializationStartedTimestamp = TimeProvider.System.GetTimestamp();
 var builder = WebApplication.CreateBuilder(args);
 // The persisted transport policy controls private access, independently of TLS termination.
 var emitSecurityHeaders = builder.Configuration.GetValue("App:Security:EmitSecurityHeaders", true);
@@ -64,6 +65,10 @@ var configuredDataDir = builder.Configuration.GetValue<string>("App:DataDir") ??
 var dataDirPath = Path.IsPathRooted(configuredDataDir)
     ? configuredDataDir
     : Path.GetFullPath(Path.Combine(builder.Environment.ContentRootPath, configuredDataDir));
+// Inspect existing data before locks, keys, migrations or any data-directory writes.
+StartupDatabaseGuard.Validate(Path.Combine(dataDirPath,
+    builder.Configuration.GetValue<string>("App:DbFileName") ?? "feedarr.db"));
+if (args.Contains("--check-data-compatibility", StringComparer.Ordinal)) return;
 // Must precede DataProtection, DI construction, migrations, workers and HTTP.
 Directory.CreateDirectory(dataDirPath);
 using var databaseProcessLease = new FileStream(Path.Combine(dataDirPath, "feedarr.process.lock"),
@@ -158,6 +163,7 @@ builder.Services.Configure<BasicAuthThrottleOptions>(builder.Configuration.GetSe
 builder.Services.AddSingleton<Db>();
 builder.Services.AddSingleton<MigrationsRunner>();
 builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddSingleton(new InitialAdminWindow(TimeProvider.System, initializationStartedTimestamp));
 
 // Security - API Key Encryption
 builder.Services.AddSingleton<IApiKeyProtectionService, ApiKeyProtectionService>();

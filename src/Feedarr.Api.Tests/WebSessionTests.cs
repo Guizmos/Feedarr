@@ -645,7 +645,7 @@ public sealed class WebSessionTests
             context.Response.Body = new MemoryStream();
             return context;
         }
-        internal AuthController Controller(HttpContext context) => new(Settings, Sessions, Throttle)
+        internal AuthController Controller(HttpContext context) => new(Settings, Sessions, Throttle, new InitialAdminWindow(Clock, Clock.GetTimestamp()))
             { ControllerContext = new() { HttpContext = context } };
         internal (string Cookie, WebSession Session) Login(bool remember = false)
         {
@@ -686,6 +686,7 @@ public sealed class WebSessionTests
             builder.Services.AddSingleton(Setup);
             builder.Services.AddSingleton(Sessions);
             builder.Services.AddSingleton(Throttle);
+            builder.Services.AddSingleton(new InitialAdminWindow(Clock, Clock.GetTimestamp()));
             builder.Services.AddSingleton<IMemoryCache>(cache);
             builder.Services.AddScoped<RequireAuthFilter>();
             builder.Services.AddScoped<ApiErrorNormalizationFilter>();

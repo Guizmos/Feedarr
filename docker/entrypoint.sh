@@ -9,6 +9,9 @@ while [ "$DATA_DIR" != "/" ] && [ "${DATA_DIR%/}" != "$DATA_DIR" ]; do
     DATA_DIR="${DATA_DIR%/}"
 done
 
+# Must run as the current user before mkdir/chown/chmod touch an existing volume.
+dotnet /app/Feedarr.Api.dll --check-data-compatibility
+
 echo "[Feedarr] PUID=${PUID}  PGID=${PGID}  DATA_DIR=${DATA_DIR}"
 
 # --- Remap feedarr user/group to requested PUID/PGID ---

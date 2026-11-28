@@ -14,7 +14,8 @@ namespace Feedarr.Api.Controllers;
 public sealed class AuthController(
     SettingsRepository settings,
     WebSessionService sessions,
-    AuthThrottleService throttle) : ControllerBase
+    AuthThrottleService throttle,
+    InitialAdminWindow initializationWindow) : ControllerBase
 {
     public sealed record LoginRequest(string? Username, string? Password, bool RememberMe = false);
 
@@ -29,6 +30,7 @@ public sealed class AuthController(
     {
         if (!WebSessionSecurity.HasSameOrigin(Request)) return ForbiddenCsrf();
         if (!settings.RequiresInitialAdministrator()) return Failure(409, "administrator_already_created");
+        if (!initializationWindow.IsOpen) return Failure(403, "initialization_expired");
         var username = (request.Username ?? "").Trim();
         if (username.Length == 0 || System.Text.Encoding.UTF8.GetByteCount(username) > 512 ||
             request.Password is null || request.Password.Length > 4096 || request.Password != request.PasswordConfirmation)
@@ -39,7 +41,9 @@ public sealed class AuthController(
         var security = new SecuritySettings { RequireHttps = settings.GetSecurity(new()).RequireHttps,
             Username = username, PasswordHash = hash, PasswordSalt = salt };
         if (!AuthenticationPolicy.CanUseTransport(Request, security, configuration)) return Failure(403, "https_required");
-        if (!settings.TryCreateInitialAdministrator(security)) return Failure(409, "administrator_already_created");
+        if (!settings.TryCreateInitialAdministrator(security, () => initializationWindow.IsOpen))
+            return settings.RequiresInitialAdministrator()
+                ? Failure(403, "initialization_expired") : Failure(409, "administrator_already_created");
         cache.Remove(SecuritySettingsCache.CacheKey);
         var session = sessions.Create(HttpContext, sessions.Generation(), false);
         return Ok(State(security, session));
@@ -107,6 +111,7 @@ public sealed class AuthController(
         authConfigured = AuthenticationPolicy.IsAuthConfigured(security),
         requireHttps = security.RequireHttps,
         initialAdminRequired = settings.RequiresInitialAdministrator(),
+        initializationRemainingSeconds = settings.RequiresInitialAdministrator() ? initializationWindow.RemainingSeconds : 0,
         secureTransport = Request.IsHttps,
         setupCompleted = true, // Compatibility only: configuration is no longer a prerequisite for access.
         webSessionAvailable = AuthenticationPolicy.CanUseTransport(Request, security, HttpContext.RequestServices?.GetService<IConfiguration>()) && AuthenticationPolicy.IsAuthConfigured(security),

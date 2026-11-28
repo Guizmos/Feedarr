@@ -35,3 +35,27 @@ html.auth-locked body > :not(#root) { visibility: hidden; }
 .library-welcome { margin: 20px 0; padding: 24px; }
 
 .http-transport-notice { flex-shrink: 0; padding: 7px 16px; background: #741e24; color: #fff; font-size: 12px; line-height: 1.4; text-align: center; }
+
+.auth-initialization { --initialization-color: hsl(var(--initialization-hue) 65% 30%); }
+:root[data-theme="dark"] .auth-initialization { --initialization-color: hsl(var(--initialization-hue) 65% 65%); }
+.auth-initialization h1 { min-height: 2.4em; display: grid; place-items: center; outline: none; }
+.auth-initialization .auth-description { min-height: 3.2em; margin-bottom: 20px; }
+.auth-initialization-clock { margin: 0 0 24px; color: var(--initialization-color); transition: color 1s linear; }
+.auth-initialization-time { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 12px; }
+.auth-initialization-time > span { display: inline-flex; align-items: center; gap: 7px; color: var(--muted); }
+.auth-initialization-time svg { width: 15px; height: 15px; }
+.auth-initialization-time strong { font-size: 16px; font-variant-numeric: tabular-nums; min-width: 5ch; text-align: right; }
+.auth-initialization-track { height: 3px; margin-top: 10px; background: var(--panel-border); border-radius: 3px; overflow: hidden; }
+.auth-initialization-track > span { display: block; height: 100%; background: currentColor; transform-origin: left; transition: transform 1s linear, background-color 1s linear; }
+.auth-initialization-body { display: grid; }
+.auth-initialization-body > form, .auth-initialization-expired { grid-area: 1 / 1; transition: opacity 220ms ease, visibility 220ms ease; }
+.auth-initialization-expired { visibility: hidden; opacity: 0; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 18px; text-align: center; line-height: 1.6; }
+.auth-initialization-expired p { margin: 0; }
+.auth-initialization-expired .btn { width: 100%; min-height: 46px; gap: 8px; }
+.auth-initialization-icon { display: grid; place-items: center; width: 64px; height: 64px; border-radius: 50%; color: var(--danger, #c34646); background: color-mix(in srgb, var(--danger, #c34646) 10%, transparent); }
+.auth-initialization-icon svg { width: 28px; height: 28px; }
+.auth-initialization-body.is-expired > form { visibility: hidden; opacity: 0; pointer-events: none; }
+.auth-initialization-body.is-expired .auth-initialization-expired { visibility: visible; opacity: 1; }
+@media (prefers-reduced-motion: reduce) {
+  .auth-initialization-clock, .auth-initialization-track > span, .auth-initialization-body > form, .auth-initialization-expired { transition: none; }
+}
