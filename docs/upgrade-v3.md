@@ -18,6 +18,10 @@
 
 Do not copy the V1 database, keys or poster files into the new volume. Old bootstrap/authentication and experimental matching rollout variables are not part of the recommended V3 Compose.
 
+## First administrator
+
+On a fresh installation, create the administrator within five minutes of the server starting. If the window expires, restart the container to reopen it. Refreshing the page does not extend the deadline. No initialization token or additional environment variable is required. Keep the instance inaccessible to untrusted users until the account is created; the time limit does not authenticate the first visitor. Existing administrators are unaffected.
+
 ## Configuration backups and existing V2 beta users
 
 The new encrypted `.feedarr` configuration archive contains settings, connections and secrets, not releases, artwork, administrator credentials, sessions, transport policy or logs. Legacy full-backup archives are unsupported. V1 users must configure V3 again.
