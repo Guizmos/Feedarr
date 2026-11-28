@@ -21,7 +21,7 @@
 - Metadata and artwork enrichment (TMDB, TVmaze, Fanart, IGDB).
 - Visual library, search and advanced filters.
 - Sonarr and Radarr integrations.
-- Setup wizard, source management, backup and restore.
+- Source management, backup and restore.
 
 ## Screenshots
 
@@ -97,7 +97,7 @@ Use an absolute path on NAS/Portainer if necessary. Supply optional secrets thro
 docker compose up -d
 ```
 
-Open **http://localhost:8888** to begin setup (use your server address for remote access). The image includes a health check at `/health`.
+Open **http://localhost:8888** to access Feedarr (use your server address for remote access). The image includes a health check at `/health`.
 
 ## Releases
 
@@ -112,13 +112,12 @@ The V2 engine is undergoing validation. Docker publishing is temporarily paused;
 
 ## Configuration and security
 
-Complete the first-run wizard. For remote access, enable authentication and use an HTTPS reverse proxy to container port 8080 (or host port 8888). Preserve the entire data directory, including encryption keys.
+For remote access, enable authentication and use an HTTPS reverse proxy to container port 8080 (or host port 8888). Preserve the entire data directory, including encryption keys.
 
 ### Private Docker/LAN integrations and SSRF
 
 Private destinations are blocked by default. Allow only required services using `App__Security__TrustedHosts__<Name>` with an exact host and port. The Prowlarr example in Compose is optional. Recreate the container after environment changes. These exceptions do not apply to private torrent downloads.
 
-- [Configuration guide](docs/configuration-wizard.md)
 - [Network security and SSRF limitations](docs/network-security.md)
 
 ## Development
