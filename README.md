@@ -1,262 +1,134 @@
 <p align="center">
-  <img src="docs/screenshots/logo.png" alt="Feedarr Logo" width="120" />
+  <img src="docs/screenshots/logo.png" alt="Feedarr" width="120" />
 </p>
 
 <h1 align="center">Feedarr</h1>
 
-<p align="center">
-  <strong>Feedarr v2 — Monolithic Architecture</strong><br/>
-  Feedarr is now a single-container application.<br/>
-  The previous split setup (<code>feedarr-api</code> + <code>feedarr-web</code>) is deprecated.
-</p>
+<p align="center">Self-hosted RSS dashboard to aggregate, enrich and browse releases from your indexers.</p>
+
+<p align="center">English · <a href="README.fr.md">Français</a></p>
 
 <p align="center">
-  Smart release dashboard for Torznab, Jackett and Prowlarr.
+  <a href="https://github.com/Guizmos/Feedarr/actions/workflows/ci.yml"><img src="https://github.com/Guizmos/Feedarr/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI" /></a>
+  <a href="https://github.com/Guizmos/Feedarr/releases"><img src="https://img.shields.io/github/v/release/Guizmos/Feedarr" alt="Release" /></a>
+  <a href="https://hub.docker.com/r/guizmos/feedarr"><img src="https://img.shields.io/docker/pulls/guizmos/feedarr?logo=docker" alt="Docker pulls" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/Guizmos/Feedarr" alt="License" /></a>
 </p>
-
-<p align="center">
-  English (default) | <a href="README.fr.md">Français</a>
-</p>
-
-<p align="center">
-  <a href="https://github.com/Guizmos/Feedarr/actions/workflows/docker-release.yml">
-    <img src="https://github.com/Guizmos/Feedarr/actions/workflows/docker-release.yml/badge.svg" alt="Build Status" />
-  </a>
-  <a href="https://github.com/Guizmos/Feedarr/releases">
-    <img src="https://img.shields.io/github/v/release/Guizmos/Feedarr" alt="Latest Release" />
-  </a>
-  <a href="https://hub.docker.com/r/guizmos/feedarr">
-    <img src="https://img.shields.io/docker/pulls/guizmos/feedarr?logo=docker" alt="Docker Pulls" />
-  </a>
-  <a href="LICENSE">
-    <img src="https://img.shields.io/github/license/Guizmos/Feedarr" alt="License" />
-  </a>
-</p>
-
-<p align="center">
-  <a href="#features">Features</a> |
-  <a href="#installation">Installation</a> |
-  <a href="#configuration">Configuration</a> |
-  <a href="#development">Development</a> |
-  <a href="#security">Security</a> |
-  <a href="#screenshots">Screenshots</a> |
-  <a href="#support">Support</a> |
-  <a href="#license">License</a>
-</p>
-
----
 
 ## Features
 
-- Aggregate Torznab feeds from Jackett and Prowlarr
-- Metadata enrichment via TMDB, TVmaze, Fanart, IGDB and others
-- Poster-based library view with advanced filters
-- Provider, indexer and category management from the UI
-- Sonarr/Radarr integration
-- Built-in backup and restore system
-- First-run Setup Wizard
-- Secure credential storage (encrypted at rest)
-- Optimized SQLite engine with connection pooling
+- Aggregate Torznab feeds from Jackett and Prowlarr.
+- Metadata and artwork enrichment (TMDB, TVmaze, Fanart, IGDB).
+- Visual library, search and advanced filters.
+- Sonarr and Radarr integrations.
+- Setup wizard, source management, backup and restore.
 
----
+## Screenshots
+
+<table>
+  <tr>
+    <td><img src="docs/screenshots/library.png" width="320" alt="Library" /></td>
+    <td><img src="docs/screenshots/details_modal.png" width="320" alt="Release details" /></td>
+    <td><img src="docs/screenshots/providers.png" width="320" alt="Providers" /></td>
+  </tr>
+</table>
 
 ## Installation
 
-### Docker Compose (Monolithic)
-
-Prerequisites:
-
-- Docker
-- Docker Compose or Portainer stack support
+Docker Compose or Portainer, using a single container:
 
 ```yaml
-version: "3.9"
-
 services:
   feedarr:
     container_name: FEEDARR
     image: guizmos/feedarr:latest
     restart: unless-stopped
     environment:
-      ASPNETCORE_URLS: http://+:8080
       App__DataDir: /app/data
+
+      # Optional — file ownership
+      # PUID: "10001"
+      # PGID: "10001"
+
+      # Optional — encryption (keep the same key)
+      # FEEDARR_MASTER_KEY: "${FEEDARR_MASTER_KEY}"
+
+      # Optional — trusted reverse proxy
+      # Security__KnownProxies__0: "192.168.1.10"
+      # Security__KnownNetworks__0: "192.168.1.0/24"
+
+      # Optional — private integrations (SSRF)
+      # App__Security__TrustedHosts__Prowlarr: "prowlarr:9696"
+      # App__Security__TrustedHosts__Sonarr: "sonarr:8989"
+      # App__Security__TrustedHosts__Radarr: "radarr:7878"
+      # App__Security__TrustedHosts__Jackett: "jackett:9117"
+      # App__Security__TrustedHosts__Seer: "seer:5055"
+      # App__Security__TrustedNetworks__0: "10.50.0.0/24"
+
+      # Legacy authentication only (V1)
+      # FEEDARR_BOOTSTRAP_SECRET: "${FEEDARR_BOOTSTRAP_SECRET}"
+      # Security__TrustedReverseProxyTls: "true"
+      # Security__RequireHttpsForBasicAuth: "true"
     volumes:
-      - /volume1/Docker/Feedarr/data:/app/data
+      - ./data:/app/data
     ports:
       - "8888:8080"
 ```
 
-Start:
+Only `App__DataDir` is set here to make the persistent path explicit (image default: `/app/data`). No additional environment variable is required for a standard startup. Retain your existing data volume when upgrading.
+
+| Optional variable | Purpose |
+| --- | --- |
+| `PUID` / `PGID` | Host account IDs; default: 10001. |
+| `FEEDARR_MASTER_KEY` | Custom encryption key; otherwise a key is retained in the data volume. Do not change it on an existing installation without a migration procedure. |
+| `Security__KnownProxies__0` | Exact IP of a trusted reverse proxy. |
+| `Security__KnownNetworks__0` | Trusted proxy subnet; prefer an exact IP. |
+| `App__Security__TrustedHosts__<Name>` | Allows a specific private integration (host and port). |
+| `App__Security__TrustedNetworks__0` | Allows a private RFC1918 subnet; less restrictive. |
+| `FEEDARR_BOOTSTRAP_SECRET` | Legacy V1 authentication bootstrap secret. |
+| `Security__TrustedReverseProxyTls` | Legacy V1 TLS option; only with an explicitly trusted proxy. |
+| `Security__RequireHttpsForBasicAuth` | Legacy V1 Basic Auth HTTPS requirement (default: true in main configuration). |
+
+Do not automatically carry legacy V1 authentication options into beta: V2 transport policy is configured in the application. The older experimental `App__MatchingV2MoviesEnabled` and `App__MatchingV2MoviesMinReleaseId` variables are omitted from the recommended Compose example because their support has not been confirmed in the current beta engine.
+
+Use an absolute path on NAS/Portainer if necessary. Supply optional secrets through a secure environment and never publish their values. Recreate the container after changing environment variables.
 
 ```bash
 docker compose up -d
 ```
 
-Default endpoints:
+Open **http://localhost:8888** to begin setup (use your server address for remote access). The image includes a health check at `/health`.
 
-- Web UI: `http://localhost:8888`
-- API: `http://localhost:8888/api`
-- Health: `http://localhost:8888/health`
+## Releases
 
----
+| Docker image | Purpose |
+| --- | --- |
+| `guizmos/feedarr:latest` | Latest published stable release |
+| `guizmos/feedarr:beta` | Test channel — V2 matching engine |
 
-## Reverse Proxy
+The V2 engine is undergoing validation. Docker publishing is temporarily paused; existing images remain available. Use a separate data volume for beta and back up your data before upgrading. Rolling back to V1 does not guarantee SQLite compatibility.
 
-Feedarr runs as a single upstream service.
+[GitHub releases](https://github.com/Guizmos/Feedarr/releases) · [Docker Hub](https://hub.docker.com/r/guizmos/feedarr/tags)
 
-Point your reverse proxy to:
+## Configuration and security
 
-- `http://feedarr:8080`
-- or `http://<host-ip>:8888`
-
-Separate `/api` routing is no longer required.
-
-HTTPS redirection should be handled by the reverse proxy.
-
----
-
-## Configuration
-
-On first run, Feedarr remains locked until the Setup Wizard (`/setup`) is completed.
-
-For WAN deployments:
-
-- Enable authentication
-- Use a TLS reverse proxy
-
-Direct configuration pages:
-
-- Setup: `/setup`
-- General settings: `/settings`
-- Providers: `/settings/providers`
-- External services: `/settings/externals`
-- Applications: `/settings/applications`
-- Users: `/settings/users`
-- Backup/restore: `/settings/backup`
-- Indexers: `/indexers`
-
-Full step-by-step guides:
-
-- [English (default)](docs/configuration-wizard.md)
-- [Français](docs/configuration-wizard.fr.md)
-
----
+Complete the first-run wizard. For remote access, enable authentication and use an HTTPS reverse proxy to container port 8080 (or host port 8888). Preserve the entire data directory, including encryption keys.
 
 ### Private Docker/LAN integrations and SSRF
 
-Feedarr has **no SSRF exceptions by default**. To connect self-hosted Jackett, Prowlarr, Torznab, Sonarr, Radarr, Overseerr, Jellyseerr or Seer on a private Docker/LAN network, configure the container environment **before the initial setup**.
+Private destinations are blocked by default. Allow only required services using `App__Security__TrustedHosts__<Name>` with an exact host and port. The Prowlarr example in Compose is optional. Recreate the container after environment changes. These exceptions do not apply to private torrent downloads.
 
-**Recommended: exact destinations (`TrustedHosts`)**
-
-```yaml
-environment:
-  App__Security__TrustedHosts__Prowlarr: "prowlarr:9696"
-  App__Security__TrustedHosts__Sonarr: "sonarr:8989"
-  App__Security__TrustedHosts__Radarr: "radarr:7878"
-  App__Security__TrustedHosts__Jackett: "jackett:9117"
-  App__Security__TrustedHosts__Seer: "10.50.0.15:5055"
-```
-
-Each value requires an exact hostname/IP **and port**. No wildcards or implicit ports are accepted. Labels such as `Prowlarr` are descriptive; add more uniquely named entries as needed.
-
-**Advanced: private networks (`TrustedNetworks`)**
-
-```yaml
-environment:
-  App__Security__TrustedNetworks__0: "10.50.0.0/24"
-  App__Security__TrustedNetworks__1: "192.168.1.0/24"
-```
-
-**Warning: network mode is less restrictive.** It authorizes eligible integration traffic to any destination and port in the configured subnet. Prefer exact hosts when possible.
-
-Both modes can be combined under the same `environment` mapping. Both lists are extensible, with no fixed entry-count limit. Networks must be canonical IPv4 RFC1918 CIDRs wholly within `10.0.0.0/8`, `172.16.0.0/12` or `192.168.0.0/16`. Public networks, IPv6 CIDRs and CIDRs with host bits set are rejected at startup. For example, use `10.50.0.0/24`, not `10.50.0.15/24`. **Do not use `172.50.0.0/24` for a private Docker network: it is public address space.**
-
-After changing environment variables, recreate the Feedarr container using `docker compose up -d --force-recreate feedarr` (adapt the service name). A simple container restart does not apply changed environment variables. Services must actually be reachable from Feedarr's container: Docker service names require a shared network; LAN addresses require routing and firewall access. `localhost` points to Feedarr's own container and remains blocked. Invalid configuration prevents startup; check container logs.
-
-Exceptions apply only to these integration clients. Loopback, link-local, cloud metadata and dangerous special destinations stay blocked. DNS answers and new connections are validated; redirects cannot change host or port. TLS certificate verification remains enabled by default. Changing these options requires restarting Feedarr after applying the new container environment.
-
-A `403` with code `ssrf_blocked` is a security refusal, not a discovery failure: manual indexer entry cannot bypass it. A source or application may already have been saved before its CAPS or initial synchronization fails. Refresh the list, correct the environment, recreate the container, then retest the existing entry instead of creating a duplicate.
-
-**Release download limitation:** these exceptions never apply to downloads, posters, metadata or arbitrary URLs. Feedarr proxies HTTP torrent downloads through a strict client. If a release's download URL points to private Jackett/Prowlarr (including a Docker name resolving to a private IP), downloading it through Feedarr remains blocked even when discovery, CAPS and RSS work. There is no automatic browser fallback. Literal private URLs are rejected during URL validation; private DNS answers are rejected before the proxy request. Public HTTP download URLs remain subject to strict checks; magnet links continue to open through the browser/OS handler. Use the provider's own interface for private torrent downloads where available. Adding a trusted host or subnet does not remove this limitation.
-
----
+- [Configuration guide](docs/configuration-wizard.md)
+- [Network security and SSRF limitations](docs/network-security.md)
 
 ## Development
 
-### Requirements
-
-- .NET SDK 8.x
-
-### Run Locally (Monolithic)
+.NET 8 and Node.js 22. Git workflow: [dev](https://github.com/Guizmos/Feedarr/tree/dev) → [beta](https://github.com/Guizmos/Feedarr/tree/beta) → [main](https://github.com/Guizmos/Feedarr/tree/main).
 
 ```bash
 dotnet run --project src/Feedarr.Api/Feedarr.Api.csproj -p:BuildWeb=true
 ```
 
-Backend only:
+## Support and license
 
-```bash
-dotnet run --project src/Feedarr.Api/Feedarr.Api.csproj
-```
-
----
-
-## Upgrade from Split Version
-
-If previously using `feedarr-api` + `feedarr-web`:
-
-1. Stop old containers
-2. Remove both services
-3. Replace with single `feedarr` service
-4. Keep existing `/app/data` volume
-5. Restart
-
-No data migration required.
-
----
-
-## Security
-
-- All external provider API keys are encrypted at rest
-- Sources, Providers and ARR applications use unified encryption
-- Backup restore supports both legacy and current schema versions
-- Legacy plaintext credentials are automatically normalized during restore
-- SQLite foreign keys enforced
-- Critical endpoints rate-limited
-- Designed for reverse proxy TLS deployments
-
----
-
-## Performance
-
-- SQLite connection pooling enabled
-- Async hot paths optimized
-- Reduced redundant indexing
-- Improved restore and migration stability
-
----
-
-## Screenshots
-
-<table>
-  <tr>
-    <td><img src="docs/screenshots/library.png" width="320" /></td>
-    <td><img src="docs/screenshots/details_modal.png" width="320" /></td>
-    <td><img src="docs/screenshots/providers.png" width="320" /></td>
-  </tr>
-</table>
-
----
-
-## Support
-
-- Issues: https://github.com/Guizmos/Feedarr/issues
-- Releases: https://github.com/Guizmos/Feedarr/releases
-- Documentation: `docs/`
-
----
-
-## License
-
-GNU GPL v3  
-See `LICENSE` for details.
+[Report an issue](https://github.com/Guizmos/Feedarr/issues) · [Documentation](docs/) · [GNU GPL v3](LICENSE)
