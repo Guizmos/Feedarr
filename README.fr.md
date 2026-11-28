@@ -40,20 +40,58 @@ Docker Compose ou Portainer, avec un conteneur unique :
 ```yaml
 services:
   feedarr:
-    image: guizmos/feedarr:latest
     container_name: FEEDARR
+    image: guizmos/feedarr:latest
     restart: unless-stopped
-    ports:
-      - "8888:8080"
     environment:
-      PUID: "10001"
-      PGID: "10001"
+      App__DataDir: /app/data
+
+      # Optionnel — permissions des fichiers
+      # PUID: "10001"
+      # PGID: "10001"
+
+      # Optionnel — chiffrement (conserver la même clé)
+      # FEEDARR_MASTER_KEY: "${FEEDARR_MASTER_KEY}"
+
+      # Optionnel — reverse proxy de confiance
+      # Security__KnownProxies__0: "192.168.1.10"
+      # Security__KnownNetworks__0: "192.168.1.0/24"
+
+      # Optionnel — intégrations privées (SSRF)
       # App__Security__TrustedHosts__Prowlarr: "prowlarr:9696"
+      # App__Security__TrustedHosts__Sonarr: "sonarr:8989"
+      # App__Security__TrustedHosts__Radarr: "radarr:7878"
+      # App__Security__TrustedHosts__Jackett: "jackett:9117"
+      # App__Security__TrustedHosts__Seer: "seer:5055"
+      # App__Security__TrustedNetworks__0: "10.50.0.0/24"
+
+      # Ancienne authentification uniquement (V1)
+      # FEEDARR_BOOTSTRAP_SECRET: "${FEEDARR_BOOTSTRAP_SECRET}"
+      # Security__TrustedReverseProxyTls: "true"
+      # Security__RequireHttpsForBasicAuth: "true"
     volumes:
       - ./data:/app/data
+    ports:
+      - "8888:8080"
 ```
 
-Adaptez `PUID` et `PGID` aux identifiants de votre compte hôte (`id -u`, `id -g`). `./data` peut être remplacé par un chemin absolu sur votre NAS. Pour une installation existante, conservez votre volume et vos identifiants actuels.
+Seul `App__DataDir` est renseigné dans cet exemple pour rendre le chemin persistant explicite (valeur par défaut de l'image : `/app/data`). Aucune variable d'environnement supplémentaire n'est obligatoire pour un démarrage standard. Conservez le volume de données existant lors d'une mise à niveau.
+
+| Variable optionnelle | Utilisation |
+| --- | --- |
+| `PUID` / `PGID` | Identifiants du compte hôte ; défaut : 10001. |
+| `FEEDARR_MASTER_KEY` | Clé de chiffrement personnalisée ; sinon une clé est conservée dans le volume. Ne changez pas cette valeur sur une installation existante sans procédure de migration. |
+| `Security__KnownProxies__0` | IP exacte du reverse proxy de confiance. |
+| `Security__KnownNetworks__0` | Réseau de proxies de confiance ; préférez une IP exacte. |
+| `App__Security__TrustedHosts__<Nom>` | Autorise une intégration privée précise (hôte et port). |
+| `App__Security__TrustedNetworks__0` | Autorise un sous-réseau privé RFC1918 ; moins restrictif. |
+| `FEEDARR_BOOTSTRAP_SECRET` | Secret de bootstrap de l'ancienne authentification V1. |
+| `Security__TrustedReverseProxyTls` | Option TLS de l'ancienne authentification V1 ; uniquement avec un proxy explicitement approuvé. |
+| `Security__RequireHttpsForBasicAuth` | Exigence HTTPS de Basic Auth V1 (défaut : true dans la configuration de main). |
+
+Les options d'authentification V1 ne doivent pas être reprises automatiquement sur la beta : la politique de transport V2 se configure dans l'application. Les anciennes variables expérimentales `App__MatchingV2MoviesEnabled` et `App__MatchingV2MoviesMinReleaseId` ne sont pas incluses dans la stack recommandée : leur prise en charge n'a pas été confirmée dans le moteur beta actuel.
+
+Utilisez un chemin absolu sur NAS/Portainer si nécessaire. Pour les secrets optionnels, fournissez les variables via un environnement sécurisé et ne publiez jamais leur valeur. Recréez le conteneur après modification des variables.
 
 ```bash
 docker compose up -d
