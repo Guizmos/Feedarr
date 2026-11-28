@@ -1,5 +1,7 @@
 # Smart authentication: connection trust (P0-01)
 
+> Historical implementation audit. Smart/Open exemptions, bootstrap and wizard behavior described below are superseded in Feedarr 3.0.0. For current mandatory administrator authentication, the 300-second initialization window and the V1 fresh-install requirement, see the [3.0.0 release notes](release-3.0.0.md) and [transition guide](upgrade-v3.md).
+
 Smart exempts only a direct loopback connection (IPv4, IPv6 or IPv4-mapped IPv6),
 with no forwarding metadata, a local Host and no external PublicBaseUrl.
 Host may require authentication; it can never establish that the client is local.

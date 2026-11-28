@@ -24,6 +24,8 @@ Sur une installation neuve, créez le compte administrateur dans les cinq minute
 
 Consultez le [guide de transition](upgrade-v3.fr.md). Reconfigurez les sources et intégrations sur une installation neuve. L'historique, les corrections manuelles et les anciennes releases ne sont pas importés. Les anciens formats de sauvegarde ne sont pas compatibles ; conservez le volume V1 complet.
 
-Ce brouillon décrit la beta candidate `4a54251` ; la validation finale de sécurité, du garde-fou de démarrage et de la compatibilité des bases beta V2 ainsi que la confirmation du SHA publié restent nécessaires.
+Le candidat final est préparé sur `release/3.0.0`, depuis la beta `4a54251b9f08c6fd3ecc413d2bb96bfaecb4552b` validée par CI, publication Docker et fonctionnement sur FEEDARR-TEST. Il conserve le code V2 validé, intègre l’historique de `main` et la documentation actualisée de la PR #63. Le SHA exact du candidat et son résultat CI sont indiqués dans la PR de promotion vers `main`. La fusion et la publication stable restent soumises à validation finale.
 
-[Comparaison du candidat](https://github.com/Guizmos/Feedarr/compare/v2.5.20...4a54251b9f08c6fd3ecc413d2bb96bfaecb4552b)
+La dernière image Docker `latest` avant V3 correspond à `v2.5.15` ; la dernière release GitHub est `v2.5.20`. Ces références ne doivent pas être confondues avec l’image de comparaison V1 `legacy-auth`. Le démarrage V3 refuse les schémas V1 incompatibles avant migration ou écriture dans leur volume, y compris avant les changements de permissions Docker. Les bases beta V2 compatibles restent acceptées, y compris lorsque leurs migrations administrateur sont en attente.
+
+[Comparaison depuis la stable Docker](https://github.com/Guizmos/Feedarr/compare/v2.5.15...release/3.0.0) · [Comparaison depuis la release GitHub](https://github.com/Guizmos/Feedarr/compare/v2.5.20...release/3.0.0)

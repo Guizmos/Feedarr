@@ -33,3 +33,7 @@ Les utilisateurs beta V2 constituent un cas distinct : conservez une sauvegarde 
 Arrêtez V3 puis redémarrez l'image V1 d'origine avec le volume V1 intact et son Compose initial. Si nécessaire, restaurez la sauvegarde V1 complète. Ne démarrez jamais V1 sur une base V3. Les changements effectués dans V3 ne seront pas transférés vers V1.
 
 Réactivez les mises à jour automatiques uniquement lorsque vous êtes prêt pour le canal choisi.
+
+## Image de comparaison V1
+
+`guizmos/feedarr:legacy-auth` reste la référence de comparaison V1. Le workflow stable publie uniquement `latest`, `v3.0.0` et `3.0.0` ; il n’écrase pas `legacy-auth`. Son digest d’index enregistré est `sha256:46449b6f72d5b8cb5d977a10f5cfd1bc8de6345d6163b5ac08ce8312c47c1d0e`. Cette image ne porte pas de label OCI de révision prouvant sa source Git ; conservez le digest pour comparer V1 et V3.

@@ -48,7 +48,7 @@ Docker Compose or Portainer, using a single container:
 services:
   feedarr:
     container_name: FEEDARR
-    image: guizmos/feedarr:latest
+    image: guizmos/feedarr:v3.0.0
     restart: unless-stopped
     environment:
       App__DataDir: /app/data

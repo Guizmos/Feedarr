@@ -24,6 +24,8 @@ On a fresh installation, create the administrator within five minutes of the ser
 
 Read the [transition guide](upgrade-v3.md). Configure sources and integrations again on a fresh installation. History, manual matches and old releases are not imported. Legacy backup formats are unsupported; preserve the complete V1 volume.
 
-This draft describes the beta candidate at `4a54251`; final security, startup guard and existing V2 beta compatibility validation and release SHA confirmation are required before publication.
+The final candidate is prepared on `release/3.0.0`, from beta `4a54251b9f08c6fd3ecc413d2bb96bfaecb4552b`, validated by CI, Docker publication and operation on FEEDARR-TEST. It preserves the validated V2 code, integrates `main` history and includes the updated documentation from PR #63. The exact candidate SHA and its CI result are recorded in the promotion PR targeting `main`. Merge and stable publication still require final approval.
 
-[Candidate comparison](https://github.com/Guizmos/Feedarr/compare/v2.5.20...4a54251b9f08c6fd3ecc413d2bb96bfaecb4552b)
+The last Docker `latest` image before V3 corresponds to `v2.5.15`; the last GitHub release is `v2.5.20`. Neither should be confused with the V1 comparison image `legacy-auth`. V3 refuses incompatible V1 schemas before migrations or data-volume writes, including Docker permission changes. Compatible V2 beta databases remain supported, including those with pending administrator migrations.
+
+[Compare against the Docker stable](https://github.com/Guizmos/Feedarr/compare/v2.5.15...release/3.0.0) · [Compare against the GitHub release](https://github.com/Guizmos/Feedarr/compare/v2.5.20...release/3.0.0)

@@ -1,5 +1,7 @@
 # Auth V2 — web sessions, browser login and PWA
 
+> Historical implementation audit. Smart/Open exemptions, bootstrap and wizard behavior described below are superseded in Feedarr 3.0.0. For current mandatory administrator authentication, the 300-second initialization window and the V1 fresh-install requirement, see the [3.0.0 release notes](release-3.0.0.md) and [transition guide](upgrade-v3.md).
+
 Auth V2.1 added JSON endpoints and persistent sessions alongside HTTP Basic.
 Auth V2.2 connects the React login and PWA to them. SmartAuth trust, bootstrap scopes
 and explicit Basic API contracts remain unchanged. XTubee continues to send Basic

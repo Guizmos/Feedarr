@@ -12,7 +12,7 @@ Self-hosted RSS release dashboard for Torznab, Jackett and Prowlarr. Aggregate r
 services:
   feedarr:
     container_name: FEEDARR
-    image: guizmos/feedarr:latest
+    image: guizmos/feedarr:v3.0.0
     restart: unless-stopped
     environment:
       App__DataDir: /app/data

@@ -33,3 +33,7 @@ Existing V2 beta users are a separate case: preserve a consistent full backup, c
 Stop V3 and restart the original V1 image using the untouched original V1 volume and Compose settings. If necessary restore the complete V1 backup. Never run V1 against a V3 database. Changes made in V3 will not transfer back.
 
 Only re-enable automatic updates when you are ready for the selected release channel.
+
+## V1 comparison image
+
+`guizmos/feedarr:legacy-auth` remains the V1 comparison reference. The stable workflow publishes only `latest`, `v3.0.0` and `3.0.0`; it does not overwrite `legacy-auth`. Its recorded index digest is `sha256:46449b6f72d5b8cb5d977a10f5cfd1bc8de6345d6163b5ac08ce8312c47c1d0e`. This image does not carry an OCI revision label proving its Git source; retain the digest when comparing V1 and V3.
