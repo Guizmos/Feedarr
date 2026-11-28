@@ -2,6 +2,10 @@
 
 Self-hosted RSS release dashboard for Torznab, Jackett and Prowlarr. Aggregate releases, identify media using the V2 matching engine, browse artwork and metadata, and integrate with Sonarr and Radarr.
 
+## ⚠️ Important — Feedarr 3.0
+
+**Feedarr 3.0 requires a fresh installation for users of the legacy V1 engine (including the previous stable Docker image). In-place migration is not supported.** Disable automatic updates, preserve your entire old data directory and image, and deploy V3 with a new, empty data directory. Never point V3 at your V1 volume. Existing V2 beta users should back up their data and check compatibility before reusing their volume.
+
 ## Quick start
 
 ```yaml
@@ -33,7 +37,8 @@ services:
       # App__Security__TrustedNetworks__0: "10.50.0.0/24"
 
     volumes:
-      - ./data:/app/data
+      # New empty directory when moving from V1 to V3.
+      - ./data-v3:/app/data
     ports:
       - "8888:8080"
 ```
@@ -50,6 +55,6 @@ Run `docker compose up -d` and open http://localhost:8888 (or your server addres
 
 Images target Linux amd64 and arm64. Use a separate data volume for beta.
 
-**Upgrading from 2.x?** Back up the entire persistent data directory, including encryption keys, before updating. Encrypted configuration archives do not include the library or artwork. See the migration guide before upgrading.
+Legacy settings must be configured again. Old releases, manual matches and history are not imported. Encrypted configuration archives do not include the library or artwork. See the transition guide.
 
-[GitHub](https://github.com/Guizmos/Feedarr) · [Upgrade guide](https://github.com/Guizmos/Feedarr/blob/main/docs/upgrade-v3.md) · [Network security](https://github.com/Guizmos/Feedarr/blob/main/docs/network-security.md) · [Issues](https://github.com/Guizmos/Feedarr/issues)
+[GitHub](https://github.com/Guizmos/Feedarr) · [Transition guide](https://github.com/Guizmos/Feedarr/blob/main/docs/upgrade-v3.md) · [Network security](https://github.com/Guizmos/Feedarr/blob/main/docs/network-security.md) · [Issues](https://github.com/Guizmos/Feedarr/issues)
