@@ -269,7 +269,7 @@ public sealed class SyncExecutor : ISyncExecutor
                     ? $"Sync debug: fetched={items.Count}, mode={syncMode}, cats={top}, missing={string.Join(",", missingCatsSummary)}"
                     : $"Sync debug: fetched={items.Count}, mode={syncMode}, cats={top}";
 
-                _activity.Add(id, "info", "sync", msg);
+                _activity.AddTechnicalSync(id, "info", msg);
             }
 
             var filteredCount = items.Count;
@@ -288,10 +288,9 @@ public sealed class SyncExecutor : ISyncExecutor
 
             if (categoryMapResult.FallbackSelectedCategoryCount > 0 || categoryMapResult.NoMapMatchCount > 0)
             {
-                _activity.Add(
+                _activity.AddTechnicalSync(
                     id,
                     "info",
-                    "sync",
                     $"Sync category-map: fallbackSelectedCategoryCount={categoryMapResult.FallbackSelectedCategoryCount}, noMapMatchCount={categoryMapResult.NoMapMatchCount}, fallbackSamples={(categoryMapResult.FallbackSamples.Count > 0 ? string.Join(" | ", categoryMapResult.FallbackSamples) : "-")}, droppedSamples={(categoryMapResult.NoMapSamples.Count > 0 ? string.Join(" | ", categoryMapResult.NoMapSamples) : "-")}");
             }
 
@@ -364,10 +363,9 @@ public sealed class SyncExecutor : ISyncExecutor
 
             _sources.UpdateLastSync(id, directMerged is { FailedFeedCount: > 0 } ? "partial" : "ok",
                 directMerged is { FailedFeedCount: > 0 } ? $"{directMerged.FailedFeedCount} RSS feeds failed" : null);
-            _activity.Add(
+            _activity.AddTechnicalSync(
                 id,
                 "info",
-                "sync",
                 BuildSuccessActivityMessage(plan, name, items.Count, syncMode),
                 dataJson: BuildSuccessActivityDataJson(
                     itemsCount: items.Count,
@@ -411,7 +409,7 @@ public sealed class SyncExecutor : ISyncExecutor
 
             var safeError = ErrorMessageSanitizer.ToOperationalMessage(ex, "sync failed");
             _sources.UpdateLastSync(id, "error", safeError);
-            _activity.Add(id, "error", "sync", BuildErrorActivityMessage(plan, name, safeError));
+            _activity.AddTechnicalSync(id, "error", BuildErrorActivityMessage(plan, name, safeError));
 
             return new SyncExecutionResult(
                 Ok: false,

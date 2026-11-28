@@ -31,7 +31,7 @@ public sealed partial class RetentionServiceTests
         switch (collector)
         {
             case "retention": context.Service.ApplyRetention(context.SourceId, 0, 0); break;
-            case "maintenance": context.CreateMaintenanceController().CleanupPosters(); break;
+            case "maintenance": context.CreateMaintenanceController().CleanupPosters(context.Service); break;
             case "replacement":
                 var replaced = context.CreateRelease("replaced", 200, "replace.png", store);
                 await MaterializeExistingPoster(context, replaced, "new");
@@ -52,6 +52,21 @@ public sealed partial class RetentionServiceTests
         using (var conn = context.Db.Open()) conn.Execute("DELETE FROM poster_store_refs");
         Assert.Empty(context.Releases.GetOrphanedStoreDirs(["rawg-shared"]));
         Assert.False(context.Posters.CleanupOrphanedStoreDir("rawg-shared").Deleted);
+        Assert.True(Directory.Exists(path));
+    }
+
+    [Fact]
+    public void StoreGc_RevalidatesOtherPersistentOwners()
+    {
+        using var context = new RetentionTestContext();
+        const string store = "rawg-external-owner";
+        var path = context.CreateStoreDirectory(store);
+        Assert.Single(context.Releases.GetOrphanedStoreDirs([store]));
+        using (var conn = context.Db.Open())
+            conn.Execute("CREATE TABLE alternate_store_owner(store_dir TEXT); INSERT INTO alternate_store_owner VALUES('RAWG-EXTERNAL-OWNER')");
+        Assert.Empty(context.Releases.GetOrphanedStoreDirs([store]));
+        Assert.Equal("database_reference", context.Posters.CleanupOrphanedStoreDir(store, dryRun: true).ProtectionReason);
+        Assert.Equal("database_reference", context.Posters.CleanupOrphanedStoreDir(store).ProtectionReason);
         Assert.True(Directory.Exists(path));
     }
 
@@ -201,7 +216,9 @@ public sealed partial class RetentionServiceTests
         try
         {
             await files.Deleting.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            publish = MaterializeExistingPoster(context, id, "new");
+            // Publication may write to SQLite before it reaches the per-store lock.
+            // Start independently while the collector holds the writer reservation.
+            publish = Task.Run(() => MaterializeExistingPoster(context, id, "new"));
             Assert.False(publish.IsCompleted);
         }
         finally { files.AllowDelete.TrySetResult(); }
@@ -234,6 +251,26 @@ public sealed partial class RetentionServiceTests
         await migration.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal("rawg-migration", context.Releases.GetForPoster(id)!.PosterStoreDir);
         Assert.False(context.Posters.CleanupOrphanedStoreDir("rawg-migration").Deleted);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void StoreGc_ProtectsLinkedDirectoryOrChild(bool linkedRoot)
+    {
+        using var c = new RetentionTestContext();
+        var target = c.CreateStoreDirectory("rawg-target");
+        var candidate = Path.Combine(c.Posters.PosterStoreDirPath, "rawg-link");
+        if (linkedRoot) Directory.CreateSymbolicLink(candidate, target);
+        else
+        {
+            Directory.CreateDirectory(candidate);
+            File.CreateSymbolicLink(Path.Combine(candidate, "original.jpg"), Path.Combine(target, "original.jpg"));
+        }
+        var result = c.Posters.CleanupOrphanedStoreDir("rawg-link", measureBytes: true);
+        Assert.False(result.Deleted);
+        Assert.True(Directory.Exists(candidate));
+        Assert.True(Directory.Exists(target));
     }
 
     private sealed class BlockingStoreDirectory : IPosterFileStore

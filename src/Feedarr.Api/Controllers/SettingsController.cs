@@ -214,6 +214,8 @@ public sealed class SettingsController : ControllerBase
         var manual = dto.ProviderConcurrencyManual ?? new ProviderConcurrencyManualSettings();
         var errors = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
 
+        if (dto.TechnicalLogRetentionDays is < 1 or > 3650)
+            errors["technicalLogRetentionDays"] = ["La rétention des logs techniques doit être comprise entre 1 et 3650 jours."];
         if (dto.SyncSourcesMaxConcurrency < 1 || dto.SyncSourcesMaxConcurrency > 4)
             errors["syncSourcesMaxConcurrency"] = ["La concurrence des sources doit être comprise entre 1 et 4."];
         if (dto.PosterWorkers < 1 || dto.PosterWorkers > 2)
@@ -246,6 +248,9 @@ public sealed class SettingsController : ControllerBase
 
         var saved = new MaintenanceSettings
         {
+            TechnicalLogRetentionDays = dto.TechnicalLogRetentionDays,
+            AutomaticHistoryPurgeEnabled = dto.AutomaticHistoryPurgeEnabled,
+            AutomaticDerivedStoreEvictionEnabled = dto.AutomaticDerivedStoreEvictionEnabled,
             MaintenanceAdvancedOptionsEnabled = dto.MaintenanceAdvancedOptionsEnabled,
             SyncSourcesMaxConcurrency = dto.SyncSourcesMaxConcurrency,
             PosterWorkers = dto.PosterWorkers,
@@ -261,7 +266,12 @@ public sealed class SettingsController : ControllerBase
             SyncRunTimeoutMinutes = dto.SyncRunTimeoutMinutes,
         };
 
-        _repo.SaveMaintenance(saved);
+        var confirmed = HttpContext?.Request.Headers["X-Feedarr-Confirm-Maintenance"].ToString() == "ENABLE_AUTOMATIC_HISTORY_MAINTENANCE";
+        if (!_repo.TrySaveMaintenance(saved, confirmed))
+            return BadRequest(new ValidationProblemDetails(new Dictionary<string, string[]>
+            {
+                ["automaticMaintenanceConfirmation"] = ["Rechargez les réglages puis confirmez explicitement l’activation de la maintenance automatique."]
+            }) { Title = "Confirmation d’activation requise" });
         return Ok(BuildMaintenanceResponse(saved));
     }
 
@@ -462,6 +472,9 @@ public sealed class SettingsController : ControllerBase
 
         return new MaintenanceSettingsResponse
         {
+            TechnicalLogRetentionDays = loaded.TechnicalLogRetentionDays,
+            AutomaticHistoryPurgeEnabled = loaded.AutomaticHistoryPurgeEnabled,
+            AutomaticDerivedStoreEvictionEnabled = loaded.AutomaticDerivedStoreEvictionEnabled,
             MaintenanceAdvancedOptionsEnabled = loaded.MaintenanceAdvancedOptionsEnabled,
             SyncSourcesMaxConcurrency = Math.Clamp(loaded.SyncSourcesMaxConcurrency, 1, 4),
             PosterWorkers = Math.Clamp(loaded.PosterWorkers, 1, 2),

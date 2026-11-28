@@ -66,7 +66,21 @@ public sealed class BackupExecutionCoordinator
         CancellationToken ct = default, bool blockSync = true)
     {
         await _operationGate.WaitAsync(ct).ConfigureAwait(false);
+        return await RunExclusiveCoreAsync(operation, backupName, action, ct, blockSync).ConfigureAwait(false);
+    }
 
+    // Maintenance skips a busy backup/restore instead of queueing behind it.
+    internal async Task<(bool Entered, T? Result)> TryRunExclusiveAsync<T>(
+        string operation, Func<CancellationToken, Task<T>> action, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (!_operationGate.Wait(0)) return (false, default);
+        return (true, await RunExclusiveCoreAsync(operation, null, action, ct, blockSync: false).ConfigureAwait(false));
+    }
+
+    private async Task<T> RunExclusiveCoreAsync<T>(string operation, string? backupName,
+        Func<CancellationToken, Task<T>> action, CancellationToken ct, bool blockSync)
+    {
         var startedAt = DateTimeOffset.UtcNow;
 
         try

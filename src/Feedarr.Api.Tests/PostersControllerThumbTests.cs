@@ -174,6 +174,27 @@ public sealed class PostersControllerThumbTests
 
     // ── helpers ───────────────────────────────────────────────────────────────
 
+    [Fact]
+    public async Task GetReleasePosterThumb_ReconstructsDetachedVerifiedStoreFromPreservedOriginal()
+    {
+        using var ctx = new ThumbContext();
+        const string name = "tmdb-movie-100-v2-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jpg";
+        var release = ctx.CreateRelease(name);
+        Directory.CreateDirectory(ctx.PostersDir);
+        File.WriteAllBytes(Path.Combine(ctx.PostersDir, name), PosterTestImage.Create());
+        using var conn = ctx.Db.Open();
+        var entity = conn.ExecuteScalar<long>("""
+            INSERT INTO media_entities(unified_category,title_clean,year,created_at_ts,updated_at_ts,retention_origin,
+              tmdb_id,tmdb_media_type,ext_provider,ext_provider_id,ext_snapshot_version,ext_title,poster_file,poster_key)
+            VALUES('Film','The Matrix',1999,1,1,'automatic',100,'movie','tmdb','100',1,'The Matrix',@name,'tmdb:movie:100') RETURNING id;
+            """, new { name });
+        conn.Execute("UPDATE releases SET entity_id=@entity WHERE id=@release", new { entity, release });
+        var result = Assert.IsType<PhysicalFileResult>(await ctx.CreateController().GetReleasePosterThumb(release, 500, default));
+        Assert.Equal("w500.webp", Path.GetFileName(result.FileName));
+        Assert.Equal("tmdb-movie-100", ctx.Releases.GetForPoster(release)!.PosterStoreDir);
+        Assert.Equal("The Matrix", ctx.Releases.GetForPoster(release)!.ExtTitle);
+    }
+
     private sealed class ThumbContext : IDisposable
     {
         private readonly TestWorkspace2 _workspace;

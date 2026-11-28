@@ -154,6 +154,40 @@ public sealed class ConfigurationBackupTests
         Assert.Equal("second-provider", target.Protection.Unprotect(targetDb.ExecuteScalar<string>("SELECT api_key_encrypted FROM providers WHERE name='second'")!));
     }
 
+    [Fact]
+    public async Task RestoreDisablesAutomaticDeletionAndNeverTransfersOperationalCheckpoints()
+    {
+        using var origin = new Fixture(); using var target = new Fixture();
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        using (var source = origin.Db.Open())
+        {
+            origin.Set(source, "maintenance", new MaintenanceSettings { AutomaticHistoryPurgeEnabled = true, AutomaticDerivedStoreEvictionEnabled = true, TechnicalLogRetentionDays = 120 });
+            origin.Set(source, "history_maintenance_cursor", new { AfterEntity = 777, AfterLog = 888 });
+            origin.Set(source, "history_maintenance_report", new { Sentinel = "do-not-export-operational-state" });
+        }
+        using (var destination = target.Db.Open())
+        {
+            target.Set(destination, "maintenance", new MaintenanceSettings { AutomaticHistoryPurgeEnabled = true, AutomaticDerivedStoreEvictionEnabled = true });
+            target.Set(destination, "history_maintenance_cursor", new { AfterEntity = 99, AfterLog = 55 });
+        }
+        var bytes = await origin.Service.ExportAsync(Password);
+        var archive = await origin.Service.ReadAsync(new MemoryStream(bytes), Password);
+        var projection = JsonSerializer.Serialize(archive.Configuration);
+        Assert.DoesNotContain("history_maintenance_", projection);
+        Assert.DoesNotContain("do-not-export-operational-state", projection);
+        var service = Service(target, cache);
+        var preview = await service.PreviewAsync(new MemoryStream(bytes), Password);
+        await service.ApplyAsync(new MemoryStream(bytes), Password, preview.ExpectedState);
+        var settings = new SettingsRepository(target.Db).GetMaintenance(new());
+        Assert.False(settings.AutomaticHistoryPurgeEnabled);
+        Assert.False(settings.AutomaticDerivedStoreEvictionEnabled);
+        Assert.Equal(120, settings.TechnicalLogRetentionDays);
+        using var check = target.Db.Open();
+        var cursor = check.ExecuteScalar<string>("SELECT value_json FROM app_settings WHERE key='history_maintenance_cursor'");
+        Assert.Contains("99", cursor); Assert.Contains("55", cursor); Assert.DoesNotContain("777", cursor);
+        Assert.Equal(0, check.ExecuteScalar<int>("SELECT COUNT(*) FROM app_settings WHERE key='history_maintenance_report'"));
+    }
+
     private static ConfigurationRestoreService Service(Fixture f, IMemoryCache cache) => new(f.Db, f.Service, f.Protection, f.Registry, new BackupExecutionCoordinator(), cache, new OutboundDestinationPolicy(new OutboundSecurityOptions()));
     private static string Configuration(Fixture f) { using var c=f.Db.Open(); using var tx=c.BeginTransaction(true); return ConfigurationRestorePlanner.Fingerprint(c,tx); }
     private static string Runtime(Fixture f)

@@ -3735,33 +3735,40 @@ LEFT JOIN media_entities me
 
         if (dirs.Count == 0) return [];
 
+        using var conn = OpenHistoryRead();
+        using var tx = conn.BeginTransaction(deferred: true);
+        return GetOrphanedStoreDirs(conn, tx, dirs);
+    }
+
+    internal bool DeleteHistoryStoreIfUnreferenced(string dir, Action delete)
+    {
         using var conn = _db.Open();
-        const int chunkSize = 400;
+        conn.Execute("PRAGMA busy_timeout=500;");
+        using var tx = conn.BeginTransaction(deferred: false);
+        if (GetOrphanedStoreDirs(conn, tx, [dir]).Count == 0) return false;
+        delete();
+        tx.Commit();
+        return true;
+    }
+
+    private static List<string> GetOrphanedStoreDirs(SqliteConnection conn, SqliteTransaction tx, List<string> dirs)
+    {
+        const string directOwners = """
+            SELECT poster_store_dir FROM releases WHERE poster_store_dir COLLATE NOCASE IN @chunk
+            UNION
+            SELECT poster_store_dir FROM media_entities WHERE poster_store_dir COLLATE NOCASE IN @chunk
+            """;
+        var extraOwners = AdditionalStoreOwners(conn, tx).Select(owner =>
+            $"SELECT {HistoryQuote(owner.Column)} FROM {HistoryQuote(owner.Table)} WHERE {HistoryQuote(owner.Column)} COLLATE NOCASE IN @chunk");
+        var references = string.Join(" UNION ALL ", new[] { directOwners }.Concat(extraOwners));
+
         var orphaned = new List<string>();
-
-        for (var i = 0; i < dirs.Count; i += chunkSize)
+        foreach (var chunk in dirs.Chunk(400))
         {
-            var chunk = dirs.Skip(i).Take(chunkSize).ToArray();
-            var referenced = conn.Query<string>(
-                """
-                SELECT poster_store_dir
-                FROM releases
-                WHERE poster_store_dir COLLATE NOCASE IN @chunk
-                UNION
-                SELECT poster_store_dir
-                FROM media_entities
-                WHERE poster_store_dir COLLATE NOCASE IN @chunk;
-                """,
-                new { chunk }
-            ).ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-            foreach (var dir in chunk)
-            {
-                if (!referenced.Contains(dir))
-                    orphaned.Add(dir);
-            }
+            var referenced = conn.Query<string>(references, new { chunk }, tx)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            orphaned.AddRange(chunk.Where(dir => !referenced.Contains(dir)));
         }
-
         return orphaned;
     }
 

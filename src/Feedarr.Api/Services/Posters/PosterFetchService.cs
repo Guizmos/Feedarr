@@ -328,7 +328,8 @@ public sealed partial class PosterFetchService
         string? posterPath,
         string? preferredOriginalExtension,
         string? existingPosterKey,
-        CancellationToken ct)
+        CancellationToken ct,
+        Func<string, bool>? validateExistingStore = null)
     {
         if (string.IsNullOrWhiteSpace(legacyPosterFile))
             return new StoreMaterializationResult(StoreMaterializationStatus.Skip, null, "missing_legacy_poster_file");
@@ -363,6 +364,8 @@ public sealed partial class PosterFetchService
                 normalizedProviderId);
 
             _releases.ValidateMatching(releaseId);
+            if (validateExistingStore is not null && !validateExistingStore(storeDirFull))
+                return new StoreMaterializationResult(StoreMaterializationStatus.Fail, storeDir, "resource_recovery_guard");
             Directory.CreateDirectory(storeDirFull);
 
             var originalPath = Directory.EnumerateFiles(storeDirFull, "original.*", SearchOption.TopDirectoryOnly).FirstOrDefault();
@@ -499,7 +502,11 @@ public sealed partial class PosterFetchService
             CleanupOrphanedStoreDir(displacedDir);
     }
 
-    internal readonly record struct StoreCleanupResult(bool Deleted, bool Failed, long FreedBytes);
+    internal readonly record struct StoreCleanupResult(bool Deleted, bool Failed, long FreedBytes)
+    {
+        internal bool Eligible { get; init; }
+        internal string? ProtectionReason { get; init; }
+    }
 
     /// <summary>
     /// All store collectors use the publisher's per-store lock. Candidate lists
@@ -508,45 +515,63 @@ public sealed partial class PosterFetchService
     /// Restore stages/rescue copies live outside this root and are never scanned.
     /// </summary>
     internal StoreCleanupResult CleanupOrphanedStoreDir(
-        string storeDir, bool measureBytes = false, CancellationToken ct = default)
+        string storeDir, bool measureBytes = false, CancellationToken ct = default, bool dryRun = false, bool quiet = false, bool tryLock = false)
     {
         if (!GetStoreResolver().TryResolveStoreDir(storeDir, out var fullPath))
         {
-            _logger.LogWarning("[POSTER_STORE] delete skipped for unsafe storeDir={StoreDir}", storeDir);
+            if (!quiet) _logger.LogWarning("[POSTER_STORE] delete skipped for unsafe storeDir={StoreDir}", storeDir);
             return new(false, true, 0);
         }
 
         storeDir = Path.GetFileName(fullPath);
         var sem = GetStoreLock(storeDir);
-        sem.Wait(ct);
+        if (tryLock)
+        {
+            if (!sem.Wait(0, ct)) return new() { ProtectionReason = "store_busy" };
+        }
+        else sem.Wait(ct);
         try
         {
             ct.ThrowIfCancellationRequested();
             if (!Directory.Exists(fullPath)) return default;
 
+            // Recursive deletion must never traverse a linked root or child.
+            if (!PosterPathResolver.IsUnlinkedPath(fullPath, PostersDirPath)) return new() { ProtectionReason = "symlink" };
             long bytes = 0;
-            if (measureBytes)
+            var pending = new Stack<string>();
+            pending.Push(fullPath);
+            while (pending.TryPop(out var directory))
             {
-                foreach (var file in Directory.EnumerateFiles(fullPath, "*", SearchOption.AllDirectories))
+                foreach (var entry in Directory.EnumerateFileSystemEntries(directory))
                 {
                     ct.ThrowIfCancellationRequested();
-                    bytes += new FileInfo(file).Length;
+                    var attributes = File.GetAttributes(entry);
+                    if ((attributes & FileAttributes.ReparsePoint) != 0) return new() { ProtectionReason = "symlink" };
+                    if ((attributes & FileAttributes.Directory) != 0) pending.Push(entry);
+                    else if (measureBytes) bytes += new FileInfo(entry).Length;
                 }
             }
 
-            if (_releases.GetOrphanedStoreDirs([storeDir]).Count == 0) return default;
-            ct.ThrowIfCancellationRequested();
-            _fileStore.DeleteDirectory(fullPath);
-            if (Directory.Exists(fullPath))
-                throw new IOException("Poster store still exists after deletion");
+            if (dryRun)
+                return _releases.GetOrphanedStoreDirs([storeDir]).Count == 0
+                    ? new() { ProtectionReason = "database_reference" }
+                    : new() { Eligible = true };
 
-            _logger.LogInformation("[POSTER_STORE] orphan dir purged storeDir={StoreDir}", storeDir);
-            return new(true, false, bytes);
+            if (!_releases.DeleteHistoryStoreIfUnreferenced(storeDir, () =>
+            {
+                ct.ThrowIfCancellationRequested();
+                _fileStore.DeleteDirectory(fullPath);
+                if (Directory.Exists(fullPath))
+                    throw new IOException("Poster store still exists after deletion");
+            })) return new() { ProtectionReason = "database_reference" };
+
+            if (!quiet) _logger.LogInformation("[POSTER_STORE] orphan dir purged storeDir={StoreDir}", storeDir);
+            return new(true, false, bytes) { Eligible = true };
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "[POSTER_STORE] failed to purge orphan dir storeDir={StoreDir}", storeDir);
+            if (!quiet) _logger.LogWarning(ex, "[POSTER_STORE] failed to purge orphan dir storeDir={StoreDir}", storeDir);
             return new(false, true, 0);
         }
         finally { sem.Release(); }

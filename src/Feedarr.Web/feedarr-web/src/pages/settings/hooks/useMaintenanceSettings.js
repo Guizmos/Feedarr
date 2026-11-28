@@ -2,6 +2,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { apiGet, apiPut } from "../../../api/client.js";
 
 export const defaultMaintenanceSettings = {
+  automaticHistoryPurgeEnabled: false,
+  automaticDerivedStoreEvictionEnabled: false,
+  technicalLogRetentionDays: 90,
   maintenanceAdvancedOptionsEnabled: false,
   syncSourcesMaxConcurrency: 2,
   posterWorkers: 1,
@@ -36,6 +39,9 @@ export function buildMaintenancePayload(source, overrides = {}) {
   };
 
   return {
+    automaticHistoryPurgeEnabled: merged.automaticHistoryPurgeEnabled === true,
+    automaticDerivedStoreEvictionEnabled: merged.automaticDerivedStoreEvictionEnabled === true,
+    technicalLogRetentionDays: clamp(merged.technicalLogRetentionDays, 1, 3650, 90),
     maintenanceAdvancedOptionsEnabled: !!merged.maintenanceAdvancedOptionsEnabled,
     syncSourcesMaxConcurrency: clamp(merged.syncSourcesMaxConcurrency, 1, 4, defaultMaintenanceSettings.syncSourcesMaxConcurrency),
     posterWorkers: clamp(merged.posterWorkers, 1, 2, defaultMaintenanceSettings.posterWorkers),
@@ -129,6 +135,9 @@ export function getMaintenancePerformanceNotice(source) {
 
 function collectChangedKeys(current, initial) {
   const changed = new Set();
+  if (current.automaticHistoryPurgeEnabled !== initial.automaticHistoryPurgeEnabled) changed.add("maintenance.automaticHistoryPurgeEnabled");
+  if (current.automaticDerivedStoreEvictionEnabled !== initial.automaticDerivedStoreEvictionEnabled) changed.add("maintenance.automaticDerivedStoreEvictionEnabled");
+  if (Number(current.technicalLogRetentionDays) !== Number(initial.technicalLogRetentionDays)) changed.add("maintenance.technicalLogRetentionDays");
 
   if (!!current.maintenanceAdvancedOptionsEnabled !== !!initial.maintenanceAdvancedOptionsEnabled) changed.add("maintenance.maintenanceAdvancedOptionsEnabled");
   if (Number(current.syncSourcesMaxConcurrency) !== Number(initial.syncSourcesMaxConcurrency)) changed.add("maintenance.syncSourcesMaxConcurrency");
@@ -171,12 +180,13 @@ function markMaintenanceSettingsError(error) {
 export default function useMaintenanceSettings() {
   const [maintenanceSettings, setMaintenanceSettings] = useState(defaultMaintenanceSettings);
   const [initialMaintenanceSettings, setInitialMaintenanceSettings] = useState(defaultMaintenanceSettings);
+  const [loaded, setLoaded] = useState(false);
   const [fieldErrors, setFieldErrors] = useState({});
   const [saveError, setSaveError] = useState("");
   const [pulseKinds, setPulseKinds] = useState({});
   const pulseTimerRef = useRef(null);
 
-  const isDirty =
+  const isDirty = loaded &&
     JSON.stringify(buildMaintenancePayload(maintenanceSettings)) !==
     JSON.stringify(buildMaintenancePayload(initialMaintenanceSettings));
 
@@ -186,10 +196,12 @@ export default function useMaintenanceSettings() {
       const normalized = buildMaintenanceState(data || defaultMaintenanceSettings);
       setMaintenanceSettings(normalized);
       setInitialMaintenanceSettings(normalized);
+      setLoaded(true);
       setFieldErrors({});
       setSaveError("");
     } catch {
-      // Ignore initial load failures and keep safe defaults.
+      setLoaded(false);
+      setSaveError("Chargement des réglages de maintenance indisponible. Rafraîchissez la page avant de les modifier.");
     }
   }, []);
 
@@ -208,14 +220,24 @@ export default function useMaintenanceSettings() {
   }, []);
 
   const saveMaintenanceSettings = useCallback(async () => {
+    if (!loaded) throw markMaintenanceSettingsError(new Error("Les réglages doivent être chargés avant enregistrement."));
     const changed = collectChangedKeys(maintenanceSettings, initialMaintenanceSettings);
     if (changed.size === 0) return changed;
 
     setFieldErrors({});
     setSaveError("");
+    const days = Number(maintenanceSettings.technicalLogRetentionDays);
+    if (!Number.isInteger(days) || days < 1 || days > 3650) {
+      const message = "La rétention des logs techniques doit être comprise entre 1 et 3650 jours.";
+      setFieldErrors({ technicalLogRetentionDays: message }); setSaveError(message);
+      throw markMaintenanceSettingsError(new Error(message));
+    }
 
     try {
-      const saved = await apiPut("/api/settings/maintenance", buildMaintenancePayload(maintenanceSettings));
+      const saved = await apiPut("/api/settings/maintenance", buildMaintenancePayload(maintenanceSettings), {
+        headers: maintenanceSettings.automaticMaintenanceConfirmed === true
+          ? { "X-Feedarr-Confirm-Maintenance": "ENABLE_AUTOMATIC_HISTORY_MAINTENANCE" } : {},
+      });
       const normalized = buildMaintenanceState(saved || maintenanceSettings, {
         configuredProviders: saved?.configuredProviders ?? maintenanceSettings?.configuredProviders ?? null,
       });
@@ -230,7 +252,7 @@ export default function useMaintenanceSettings() {
       applyPulse(changed.size > 0 ? changed : new Set(Object.keys(normalizedErrors)), "err");
       throw markMaintenanceSettingsError(error);
     }
-  }, [applyPulse, initialMaintenanceSettings, maintenanceSettings]);
+  }, [applyPulse, initialMaintenanceSettings, maintenanceSettings, loaded]);
 
   const restoreRecommendedDefaults = useCallback(() => {
     setMaintenanceSettings((current) => buildMaintenanceState(current, defaultMaintenanceSettings));
@@ -253,6 +275,7 @@ export default function useMaintenanceSettings() {
 
   return {
     maintenanceSettings,
+    loaded,
     setMaintenanceSettings,
     initialMaintenanceSettings,
     isDirty,

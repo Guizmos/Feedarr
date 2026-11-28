@@ -50,3 +50,14 @@ npm run test:initial-admin-http
 ```
 
 Les tests utilisent leurs propres répertoires temporaires, bases SQLite, trousseaux et ports. Le dernier script lance de vrais processus ASP.NET, teste HTTP et TLS, les formulaires React dans jsdom, l’import entre instances, une erreur SQL injectée et un `SIGKILL` pendant une transaction. Il arrête ses processus et supprime ses données isolées. Les tests ne contactent aucune intégration externe réelle. La validation DOM ne remplace pas une vérification visuelle dans un navigateur.
+
+## Maintenance automatique après restauration
+
+La restauration remet `automaticHistoryPurgeEnabled` et
+`automaticDerivedStoreEvictionEnabled` à `false`, même s'ils étaient actifs dans
+l'archive ou la cible. La durée des logs est restaurée comme paramètre. Les curseurs
+et rapports `history_maintenance_*` restent opérationnels et ne sont pas transférés.
+Une réactivation demande une confirmation explicite dans Maintenance.
+La sauvegarde technique cohérente SQLite/posters et son rollback sont décrits dans
+[le rapport A5](sqlite-maintenance-a5.fr.md) ; cette procédure n'a pas été exécutée
+sur le NAS.

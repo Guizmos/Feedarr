@@ -17,7 +17,10 @@ export default function SettingsSecurityPage() {
     </div>);
     return () => setContent(null);
   }, [setContent, load, save, loading, canSave]);
-  return <div className="page page--settings"><div className="pagehead"><h1>Sécurité</h1></div><div className="pagehead__divider" />
+  return <div className="page page--settings"><div className="pagehead"><div>
+      <h1>Sécurité</h1>
+      <div className="muted">Protection de l’accès et des autorisations de l’application</div>
+    </div></div><div className="pagehead__divider" />
     {settings.error && <div className="errorbox" role="alert">{settings.error}</div>}
     {loading ? <Loader label="Chargement…" /> : <div className="settings-grid"><SettingsUsers security={settings.security} setSecurity={settings.setSecurity} /></div>}
   </div>;

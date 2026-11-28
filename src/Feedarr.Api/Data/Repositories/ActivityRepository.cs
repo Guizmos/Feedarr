@@ -33,6 +33,18 @@ public sealed class ActivityRepository
         _signal.Notify("activity");
     }
 
+    // Only sync producers may mark proven technical events. Historical/unmarked
+    // rows and every other event family remain durable by default.
+    internal void AddTechnicalSync(long sourceId, string level, string message, string? dataJson = null)
+    {
+        System.Text.Json.Nodes.JsonObject? data;
+        try { data = dataJson is null ? new() : System.Text.Json.Nodes.JsonNode.Parse(dataJson) as System.Text.Json.Nodes.JsonObject; }
+        catch (JsonException) { data = null; }
+        if (data is null) { Add(sourceId, level, "sync", message, dataJson); return; }
+        data["retentionClass"] = "technical-sync-v1";
+        Add(sourceId, level, "sync", message, data.ToJsonString());
+    }
+
     public IEnumerable<dynamic> List(int limit = 100, long? sourceId = null, string? eventType = null, string? level = null, string? scope = null)
     {
         using var conn = _db.Open();

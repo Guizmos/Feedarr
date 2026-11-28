@@ -1,5 +1,6 @@
 import React, { useRef, useState } from "react";
 import { apiGet, apiPost } from "../../api/client.js";
+import ToggleSwitch from "../../ui/ToggleSwitch.jsx";
 import { fmtBytes } from "./settingsUtils.js";
 
 const protectionLabels = {
@@ -48,16 +49,14 @@ export default function HistoryRetentionMaintenance({ hidden = false, disabled =
     finally { submitting.current = false; setBusy(false); onBusyChange?.(false); }
   };
   // Keep reports and in-flight guards when advanced options are temporarily hidden.
-  return <div className="settings-card settings-card--full" hidden={hidden}>
+  return <div className="indexer-card" hidden={hidden}>
     <div className="indexer-row indexer-row--settings">
-      <div>
-        <div className="settings-card__title">Historique des entities et posters</div>
-        <p className="muted">Simulation par défaut. Délai de grâce : 30 jours. Les anciennes entities dont la provenance est inconnue, les corrections manuelles et les références métier sont conservées.</p>
-      </div>
+      <span className="indexer-title">Historique des entités et posters</span>
       <div className="indexer-actions">
         <button type="button" className="btn" disabled={disabled || busy} onClick={() => run()}>{busy ? "Analyse en cours…" : "Analyser sans supprimer"}</button>
       </div>
     </div>
+    <p className="settings-help">Analyse en simulation, sans suppression.</p>
     {error && <p role="alert" className="onboarding__error">{error}</p>}
     {report && <>
       <dl>
@@ -66,6 +65,11 @@ export default function HistoryRetentionMaintenance({ hidden = false, disabled =
         <dt>Posters candidats / examinés (fenêtre courante)</dt><dd>{report.posterCandidates} / {report.postersScanned}</dd>
         <dt>Volume estimé récupérable dans cette fenêtre</dt><dd>{fmtBytes(report.estimatedRecoverableBytes)}</dd>
         <dt>Posters protégés</dt><dd>{report.protectedPosters}</dd>
+        <dt>Stores dérivés candidats (classification BDD)</dt><dd>{report.derivedStoreClassification?.eligible || 0}</dd>
+        {report.technicalLogsPreview && <>
+          <dt>Logs techniques analysés / éligibles (simulation)</dt><dd>{report.technicalLogsPreview.examined} / {report.technicalLogsPreview.eligible}</dd>
+          <dt>Conservation des logs techniques</dt><dd>{report.technicalLogsPreview.retentionDays} jours</dd>
+        </>}
         <dt>Stores déclarés sans répertoire (fenêtre courante)</dt><dd>{report.missingStoreDirectories} ({report.missingStoreReferenceRows} références)</dd>
         <dt>Erreurs / fichiers déjà absents</dt><dd>{report.errors} / {report.missingPosterFiles}</dd>
         {!report.dryRun && <><dt>Supprimés : entities / posters / volume logique</dt><dd>{report.entitiesDeleted} / {report.postersDeleted} / {fmtBytes(report.reclaimedBytes)}</dd></>}
@@ -73,8 +77,9 @@ export default function HistoryRetentionMaintenance({ hidden = false, disabled =
       <details><summary>Raisons de protection</summary><ul>{Object.entries(report.protectionReasons || {}).map(([reason, count]) => <li key={reason}>{protectionLabels[reason] || reason} : {count}</li>)}</ul></details>
       {(report.restoreProtected || report.publicationBusy) && <p role="status">Nettoyage différé : restauration ou publication de poster protégée. Aucune suppression ne sera forcée.</p>}
       {(report.nextPoster || report.nextStore) && <button type="button" className="btn" disabled={disabled || busy} onClick={() => run(false, true)}>Analyser la fenêtre suivante</button>}
+      <p className="muted">L’analyse des logs porte sur les 500 premières entrées ; l’ordonnanceur parcourt la suite. Elle ne supprime aucun log lors du nettoyage manuel de ce lot. Les copies dérivées nécessitent aussi une validation de leur source.</p>
       <p className="muted">Les volumes sont les tailles logiques des fichiers ; le gain disque dépend notamment des snapshots. Les compteurs de fichiers et de volume sont partiels : au maximum 1 000 fichiers et 1 000 stores examinés par fenêtre. Le nettoyage réel réévalue la fenêtre analysée.</p>
-      <label><input type="checkbox" checked={confirmed} disabled={disabled || busy} onChange={e => setConfirmed(e.target.checked)} /> Activer explicitement un nettoyage réel borné (100 entities et 100 posters maximum).</label>
+      <div className="maintenance-status__option"><span id="maintenance-cleanup-confirmation">Activer explicitement un nettoyage réel borné (100 entities et 100 posters maximum).</span><ToggleSwitch aria-labelledby="maintenance-cleanup-confirmation" checked={confirmed} disabled={disabled || busy} onChange={e => setConfirmed(e.target.checked)} /></div>
       <button type="button" className="btn btn-danger" disabled={disabled || busy || !confirmed || report.restoreProtected || report.errors > 0} onClick={() => run(true)}>Confirmer le nettoyage du lot</button>
     </>}
   </div>;

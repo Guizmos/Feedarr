@@ -475,7 +475,7 @@ public sealed partial class MaintenanceController : ControllerBase
 
     // POST /api/maintenance/cleanup-posters
     [HttpPost("cleanup-posters")]
-    public IActionResult CleanupPosters()
+    public IActionResult CleanupPosters([FromServices] RetentionService retention)
     {
         if (!_maintenanceLock.TryEnter())
         {
@@ -485,120 +485,43 @@ public sealed partial class MaintenanceController : ControllerBase
 
         try
         {
-            _log.LogInformation("Maintenance CleanupPosters started");
-
-            var postersDir = _posterFetch.PostersDirPath;
-            if (!Directory.Exists(postersDir))
+            var run = retention.TryRunPosterMaintenance<IActionResult>(() =>
             {
-                _log.LogInformation("Maintenance CleanupPosters completed scanned={Scanned} orphaned={Orphaned} deleted={Deleted}", 0, 0, 0);
-                return Ok(new { ok = true, scanned = 0, orphaned = 0, deleted = 0, freedBytes = 0L });
-            }
+                _log.LogInformation("Maintenance CleanupPosters started");
 
-            var files = Directory.GetFiles(postersDir, "*.*", SearchOption.TopDirectoryOnly);
-            var fileNames = files
-                .Select(Path.GetFileName)
-                .Where(name => !string.IsNullOrWhiteSpace(name))
-                .Select(name => name!)
-                .ToList();
-            var referencedPosters = _releases.GetReferencedPosterFiles(fileNames);
-            var scanned = files.Length;
-            var orphaned = 0;
-            var deleted = 0;
-            long freedBytes = 0;
-
-            // Pre-compute canonical root path with trailing separator for safe containment check
-            var canonicalRoot = Path.GetFullPath(postersDir);
-            if (!canonicalRoot.EndsWith(Path.DirectorySeparatorChar))
-                canonicalRoot += Path.DirectorySeparatorChar;
-
-            foreach (var file in files)
-            {
-                var fileName = Path.GetFileName(file);
-                if (string.IsNullOrWhiteSpace(fileName))
-                    continue;
-
-                if (referencedPosters.Contains(fileName))
-                    continue;
-
-                // Validate file extension is an image type.
-                // Parentheses around the && chain are required: without them the ||
-                // binds tighter than && and the condition logic is incorrect.
-                var ext = Path.GetExtension(fileName);
-                if (string.IsNullOrEmpty(ext) ||
-                    (!ext.Equals(".jpg", StringComparison.OrdinalIgnoreCase) &&
-                     !ext.Equals(".jpeg", StringComparison.OrdinalIgnoreCase) &&
-                     !ext.Equals(".png", StringComparison.OrdinalIgnoreCase) &&
-                     !ext.Equals(".webp", StringComparison.OrdinalIgnoreCase)))
-                    continue;
-
-                orphaned++;
-                try
+                var postersDir = _posterFetch.PostersDirPath;
+                if (!Directory.Exists(postersDir))
                 {
-                    var full = Path.GetFullPath(file);
-                    if (!full.StartsWith(canonicalRoot, StringComparison.OrdinalIgnoreCase))
-                        continue;
-
-                    var size = new FileInfo(file).Length;
-
-                    // DB-first: clear the reference before deleting the file.
-                    // If the DB write fails we abort without touching the file,
-                    // so no broken reference pointing to a missing file can arise.
-                    // If the subsequent file delete fails, the DB reference is
-                    // already gone; the file will be cleaned up on the next run.
-                    _releases.ClearPosterFileReferences(fileName);
-
-                    System.IO.File.Delete(file);
-                    if (System.IO.File.Exists(file))
-                    {
-                        _log.LogWarning("Poster file still exists after delete attempt for {File}", fileName);
-                        continue;
-                    }
-
-                    freedBytes += size;
-                    deleted++;
+                    _log.LogInformation("Maintenance CleanupPosters completed scanned={Scanned} orphaned={Orphaned} deleted={Deleted}", 0, 0, 0);
+                    return Ok(new { ok = true, scanned = 0, orphaned = 0, deleted = 0, freedBytes = 0L });
                 }
-                catch (Exception ex)
-                {
-                    _log.LogWarning(ex, "Failed to delete orphaned poster: {File}", fileName);
-                }
-            }
 
-            // ── Phase 2: also purge orphaned store directories ───────────────
-            var storeDirsDeleted = 0;
-            long storeFreedBytes = 0;
+                var flatCleanup = retention.CleanupLegacyPosters();
+                var scanned = flatCleanup.PostersScanned;
+                var orphaned = flatCleanup.PosterCandidates;
+                var deleted = flatCleanup.PostersDeleted;
+                var freedBytes = flatCleanup.ReclaimedBytes;
 
-            var storeRoot = _posterFetch.PosterStoreDirPath;
-            if (Directory.Exists(storeRoot))
-            {
-                var storeDirNames = Directory.GetDirectories(storeRoot, "*", SearchOption.TopDirectoryOnly)
-                    .Select(Path.GetFileName)
-                    .Where(n => !string.IsNullOrWhiteSpace(n))
-                    .Select(n => n!);
+                // Same persistent store window as the autonomous worker.
+                var stores = retention.CleanupProgressiveStores();
+                var storeDirsDeleted = stores.StoresDeleted;
+                var storeFreedBytes = stores.Cleanup.ReclaimedBytes;
 
-                foreach (var dirName in _releases.GetOrphanedStoreDirs(storeDirNames))
-                {
-                    var cleanup = _posterFetch.CleanupOrphanedStoreDir(dirName!, measureBytes: true);
-                    if (cleanup.Deleted)
-                    {
-                        storeDirsDeleted++;
-                        storeFreedBytes += cleanup.FreedBytes;
-                    }
-                }
-            }
+                _activity.Add(null, "info", "maintenance", "Orphaned posters cleaned",
+                    dataJson: $"{{\"scanned\":{scanned},\"orphaned\":{orphaned},\"deleted\":{deleted},\"freedBytes\":{freedBytes},\"storeDirsDeleted\":{storeDirsDeleted},\"storeFreedBytes\":{storeFreedBytes}}}");
 
-            _activity.Add(null, "info", "maintenance", "Orphaned posters cleaned",
-                dataJson: $"{{\"scanned\":{scanned},\"orphaned\":{orphaned},\"deleted\":{deleted},\"freedBytes\":{freedBytes},\"storeDirsDeleted\":{storeDirsDeleted},\"storeFreedBytes\":{storeFreedBytes}}}");
+                _log.LogInformation(
+                    "Maintenance CleanupPosters completed scanned={Scanned} orphaned={Orphaned} deleted={Deleted} freedBytes={FreedBytes} storeDirsDeleted={StoreDirsDeleted} storeFreedBytes={StoreFreedBytes}",
+                    scanned,
+                    orphaned,
+                    deleted,
+                    freedBytes,
+                    storeDirsDeleted,
+                    storeFreedBytes);
 
-            _log.LogInformation(
-                "Maintenance CleanupPosters completed scanned={Scanned} orphaned={Orphaned} deleted={Deleted} freedBytes={FreedBytes} storeDirsDeleted={StoreDirsDeleted} storeFreedBytes={StoreFreedBytes}",
-                scanned,
-                orphaned,
-                deleted,
-                freedBytes,
-                storeDirsDeleted,
-                storeFreedBytes);
-
-            return Ok(new { ok = true, scanned, orphaned, deleted, freedBytes, storeDirsDeleted, storeFreedBytes });
+                return Ok(new { ok = true, scanned, orphaned, deleted, freedBytes, storeDirsDeleted, storeFreedBytes, errors = flatCleanup.Errors + stores.Cleanup.Errors, budgetExpired = stores.BudgetExpired, publicationBusy = flatCleanup.PublicationBusy, protectedPosters = flatCleanup.ProtectedPosters });
+            });
+            return run.Entered ? run.Result! : Conflict(new { error = "Backup or restore operation in progress." });
         }
         finally
         {

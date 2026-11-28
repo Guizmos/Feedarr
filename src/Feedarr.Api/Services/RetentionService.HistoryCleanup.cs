@@ -13,7 +13,7 @@ public sealed partial class RetentionService
 
     public Task<HistoryCleanupReport> CleanupHistoryAsync(HistoryCleanupRequest request, CancellationToken ct = default)
     {
-        if (request.Limit is < 1 or > 100 || request.ScanLimit is < 1 or > 5000)
+        if (request.Limit is < 1 or > 100 || request.ScanLimit is < 1 or > 5000 || request.TechnicalLogRetentionDays is < 1 or > 3650)
             throw new ArgumentException("Limit must be 1..100; scanLimit must be 1..5000.");
         if (_posters is null) throw new InvalidOperationException("Poster storage is unavailable.");
         if (request.DryRun) return Task.FromResult(CleanupHistoryCore(request, ct));
@@ -34,7 +34,14 @@ public sealed partial class RetentionService
         if (!request.DryRun) _log.LogInformation("Explicit bounded history cleanup started limit={Limit}", request.Limit);
         var now = DateTimeOffset.UtcNow;
         var cutoff = now.AddDays(-30).ToUnixTimeSeconds();
+        var logDays = request.TechnicalLogRetentionDays ?? 90;
+        var logs = _releases.TechnicalLogWindow(0, MaintenanceLogLimit, now.AddDays(-logDays).ToUnixTimeSeconds());
+        report.TechnicalLogsPreview = new(logDays, logs.Count, logs.Count(row => row.Reason == "eligible"),
+            logs.GroupBy(row => row.Reason).ToDictionary(group => group.Key, group => (long)group.Count()));
         var reasons = _releases.HistoryEntityCounts(cutoff);
+        report.EntityClassification = reasons;
+        report.CacheCohorts = _releases.HistoryCacheCohorts();
+        report.DerivedStoreClassification = _releases.DerivedStoreCounts(cutoff);
         report.EntitiesBefore = reasons.Values.Sum();
         report.EntityCandidates = reasons.GetValueOrDefault("eligible");
         report.ProtectedEntities = report.EntitiesBefore - report.EntityCandidates;
@@ -42,7 +49,7 @@ public sealed partial class RetentionService
         var entities = _releases.HistoryEntityCandidates(cutoff, request.Limit);
         report.EntityBatchCandidates = entities.Count;
         var root = _posters!.PostersDirPath;
-        if (Directory.Exists(root) && (File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0)
+        if (Directory.Exists(root) && !PosterPathResolver.IsUnlinkedPath(root))
             throw new IOException("Symlink poster root is not eligible for cleanup.");
         foreach (var file in entities.Select(row => row.PosterFile).Where(file => !string.IsNullOrWhiteSpace(file)).Distinct(StringComparer.OrdinalIgnoreCase))
             if (new PosterPathResolver(root).TryResolvePosterFile(file!, out var path) && !File.Exists(path)) report.MissingPosterFiles++;
@@ -70,62 +77,10 @@ public sealed partial class RetentionService
         var referenced = _releases.HistoryReferencedPosterFiles(projected);
         if (Directory.Exists(root))
         {
-            if ((File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0)
+            if (!PosterPathResolver.IsUnlinkedPath(root))
                 throw new IOException("Symlink poster root is not eligible for cleanup.");
             var files = HistoryPosterWindow(root, request.AfterPoster, request.ScanLimit, ct);
-            foreach (var file in files.Take(request.ScanLimit))
-            {
-                ct.ThrowIfCancellationRequested();
-                report.PostersScanned++;
-                var full = Path.Combine(root, file);
-                var protectedReason = "";
-                try
-                {
-                    var info = new FileInfo(full);
-                    if (!info.Exists) { report.MissingPosterFiles++; continue; }
-                    if ((info.Attributes & FileAttributes.ReparsePoint) != 0) protectedReason = "symlink";
-                    else if (info.Length <= 0) protectedReason = "empty_or_nonregular_file";
-                    else if (!OwnedLegacyPoster.IsMatch(file)) protectedReason = "unknown_or_manual_file";
-                    else if (referenced.Contains(file)) protectedReason = "database_reference";
-                    else if (info.LastWriteTimeUtc > now.UtcDateTime.AddDays(-30)) protectedReason = "file_grace_period";
-                    else if (report.RestoreProtected) protectedReason = "pending_restore";
-                    if (protectedReason.Length > 0)
-                    {
-                        report.ProtectedPosters++;
-                        AddHistoryReason(report, "poster:" + protectedReason);
-                        continue;
-                    }
-                    report.PosterCandidates++;
-                    report.EstimatedRecoverableBytes += info.Length;
-                    if (request.DryRun || report.PosterDeleteAttempts >= request.Limit) continue;
-                    report.PosterDeleteAttempts++;
-                    using var lease = _releases.PosterLifecycle.TryEnterCollection();
-                    if (lease is null) { report.PublicationBusy = true; report.ProtectedPosters++; AddHistoryReason(report, "poster:active_publication"); continue; }
-                    if (HistoryRestoreProtected()) { report.RestoreProtected = true; report.ProtectedPosters++; AddHistoryReason(report, "poster:pending_restore"); continue; }
-                    HistoryFaultPoint?.Invoke("before-poster-revalidation");
-                    // Re-read filesystem age and references after acquiring the publication lease.
-                    info.Refresh();
-                    if (!info.Exists) { report.MissingPosterFiles++; continue; }
-                    if ((info.Attributes & FileAttributes.ReparsePoint) != 0 || info.Length <= 0 || info.LastWriteTimeUtc > now.UtcDateTime.AddDays(-30))
-                    { report.ProtectedPosters++; AddHistoryReason(report, "poster:changed_before_delete"); continue; }
-                    var bytes = info.Length;
-                    if (_releases.DeleteHistoryPosterIfUnreferenced(file, () =>
-                    {
-                        _fileStore.Delete(full);
-                        if (_fileStore.Exists(full)) throw new IOException("Legacy poster still exists after deletion.");
-                    }, audit: true))
-                    { report.PostersDeleted++; report.ReclaimedBytes += bytes; }
-                    else { report.ProtectedPosters++; AddHistoryReason(report, "poster:referenced_before_delete"); }
-                }
-                catch (OperationCanceledException) { throw; }
-                catch (FileNotFoundException) { report.MissingPosterFiles++; }
-                catch (DirectoryNotFoundException) { report.MissingPosterFiles++; }
-                catch (Exception ex)
-                {
-                    report.Errors++;
-                    if (!request.DryRun) _log.LogWarning(ex, "History poster cleanup failed");
-                }
-            }
+            CleanupLegacyPosterFiles(root, files.Take(request.ScanLimit), referenced, request, report, now, ct);
             if (files.Length > request.ScanLimit) report.NextPoster = files[request.ScanLimit - 1];
         }
         var storeRefs = _releases.HistoryStoreReferences();
@@ -148,13 +103,100 @@ public sealed partial class RetentionService
         return report;
     }
 
-    private static string[] HistoryPosterWindow(string root, string? after, int limit, CancellationToken ct)
+    // Shared by explicit history cleanup and the legacy maintenance endpoint.
+    // This never deletes entities or clears references to manufacture an orphan.
+    internal HistoryCleanupReport CleanupLegacyPosters(CancellationToken ct = default)
     {
-        // Enumerate names but retain only a bounded window in memory; stat/content reads
-        // are limited to that window, even for a very large historical directory.
-        var names = new SortedSet<string>(StringComparer.Ordinal);
-        foreach (var path in Directory.EnumerateFiles(root, "*", SearchOption.TopDirectoryOnly))
+        if (_posters is null) throw new InvalidOperationException("Poster storage is unavailable.");
+        var root = _posters.PostersDirPath;
+        var report = new HistoryCleanupReport { DryRun = false, RestoreProtected = HistoryRestoreProtected() };
+        if (!Directory.Exists(root)) return report;
+        if (!PosterPathResolver.IsUnlinkedPath(root))
+            throw new IOException("Symlink poster root is not eligible for cleanup.");
+        var referenced = _releases.HistoryReferencedPosterFiles([]);
+        CleanupLegacyPosterFiles(root,
+            Directory.EnumerateFiles(root, "*", SearchOption.TopDirectoryOnly).Select(Path.GetFileName).OfType<string>(),
+            referenced, new(DryRun: false, Limit: int.MaxValue, ScanLimit: int.MaxValue), report, DateTimeOffset.UtcNow, ct, audit: false);
+        return report;
+    }
+
+    private void CleanupLegacyPosterFiles(string root, IEnumerable<string> files, HashSet<string> referenced,
+        HistoryCleanupRequest request, HistoryCleanupReport report, DateTimeOffset now, CancellationToken ct,
+        bool lookupReferences = false, bool audit = true)
+    {
+        var resolver = new PosterPathResolver(root);
+        foreach (var file in files.Take(request.ScanLimit))
         {
+            ct.ThrowIfCancellationRequested();
+            report.PostersScanned++;
+            if (!resolver.TryResolvePosterFile(file, out var full))
+            { report.ProtectedPosters++; AddHistoryReason(report, "poster:unsafe_path"); continue; }
+            var protectedReason = "";
+            try
+            {
+                var info = new FileInfo(full);
+                if (!info.Exists) { report.MissingPosterFiles++; continue; }
+                if (!PosterPathResolver.IsUnlinkedPath(full, root)) protectedReason = "symlink";
+                else if (info.Length <= 0) protectedReason = "empty_or_nonregular_file";
+                else if (!OwnedLegacyPoster.IsMatch(file)) protectedReason = "unknown_or_manual_file";
+                else if (referenced.Contains(file) || (lookupReferences && _releases.HistoryPosterReferenced(file))) protectedReason = "database_reference";
+                else if (info.LastWriteTimeUtc > now.UtcDateTime.AddDays(-30)) protectedReason = "file_grace_period";
+                else if (report.RestoreProtected) protectedReason = "pending_restore";
+                if (protectedReason.Length > 0)
+                {
+                    report.ProtectedPosters++;
+                    AddHistoryReason(report, "poster:" + protectedReason);
+                    continue;
+                }
+                report.PosterCandidates++;
+                report.EstimatedRecoverableBytes += info.Length;
+                if (request.DryRun) continue;
+                if (report.PosterDeleteAttempts >= request.Limit)
+                { AddHistoryReason(report, "poster:attempt_limit"); continue; }
+                report.PosterDeleteAttempts++;
+                using var lease = _releases.PosterLifecycle.TryEnterCollection();
+                if (lease is null) { report.PublicationBusy = true; report.ProtectedPosters++; AddHistoryReason(report, "poster:active_publication"); continue; }
+                if (HistoryRestoreProtected()) { report.RestoreProtected = true; report.ProtectedPosters++; AddHistoryReason(report, "poster:pending_restore"); continue; }
+                HistoryFaultPoint?.Invoke("before-poster-revalidation");
+                ct.ThrowIfCancellationRequested();
+                // Re-read filesystem age and references after acquiring the publication lease.
+                info.Refresh();
+                if (!info.Exists) { report.MissingPosterFiles++; continue; }
+                if (!PosterPathResolver.IsUnlinkedPath(full, root) || info.Length <= 0 || info.LastWriteTimeUtc > now.UtcDateTime.AddDays(-30))
+                { report.ProtectedPosters++; AddHistoryReason(report, "poster:changed_before_delete"); continue; }
+                var bytes = info.Length;
+                if (_releases.DeleteHistoryPosterIfUnreferenced(file, () =>
+                {
+                    ct.ThrowIfCancellationRequested();
+                    _fileStore.Delete(full);
+                    if (_fileStore.Exists(full)) throw new IOException("Legacy poster still exists after deletion.");
+                }, audit: audit))
+                { report.PostersDeleted++; report.ReclaimedBytes += bytes; }
+                else { report.ProtectedPosters++; AddHistoryReason(report, "poster:referenced_before_delete"); }
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (FileNotFoundException) { report.MissingPosterFiles++; }
+            catch (DirectoryNotFoundException) { report.MissingPosterFiles++; }
+            catch (Exception ex)
+            {
+                report.Errors++;
+                if (!request.DryRun && audit) _log.LogWarning(ex, "History poster cleanup failed");
+            }
+        }
+    }
+
+    private static string[] HistoryPosterWindow(string root, string? after, int limit, CancellationToken ct)
+        => HistoryPathWindow(root, after, limit, directories: false, ct);
+
+    private static string[] HistoryPathWindow(string root, string? after, int limit, bool directories, CancellationToken ct, Action? nameVisited = null)
+    {
+        // Only names are enumerated globally; metadata/content and retained memory
+        // are bounded to this ordered window. Cancellation is checked for every name.
+        var names = new SortedSet<string>(StringComparer.Ordinal);
+        var paths = directories ? Directory.EnumerateDirectories(root) : Directory.EnumerateFiles(root);
+        foreach (var path in paths)
+        {
+            nameVisited?.Invoke();
             ct.ThrowIfCancellationRequested();
             var name = Path.GetFileName(path);
             if (after is not null && string.CompareOrdinal(name, after) <= 0) continue;

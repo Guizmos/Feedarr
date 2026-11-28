@@ -137,6 +137,14 @@ public sealed class MediaEntityArrStatusService
             })
             .ToList();
 
+        var libraries = _library.GetSyncStatus();
+        var sonarrReady = LibraryReady(libraries, "sonarr", now);
+        var radarrReady = LibraryReady(libraries, "radarr", now);
+        works.RemoveAll(work => (!work.AllowSeriesMatch && !work.AllowMovieMatch)
+            || (work.AllowSeriesMatch && !sonarrReady)
+            || (work.AllowMovieMatch && !radarrReady));
+        if (works.Count == 0) return [];
+
         var tmdbIds = works
             .Where(w => w.Entity.TmdbId.HasValue && w.Entity.TmdbId.Value > 0 && w.AllowMovieMatch)
             .Select(w => w.Entity.TmdbId!.Value)
@@ -267,6 +275,17 @@ public sealed class MediaEntityArrStatusService
         _logger.LogInformation("Arr entity status refreshed: {Matched}/{Total}", matched, rows.Count);
 
         return rows;
+    }
+
+    internal static bool LibraryReady(IEnumerable<SyncStatusDto> statuses, string type, long now)
+    {
+        var enabled = statuses.Where(row => row.IsEnabled && row.AppType == type).ToArray();
+        return enabled.Length > 0 && enabled.All(row =>
+            string.IsNullOrEmpty(row.LastError)
+            && DateTimeOffset.TryParse(row.LastSyncAt, CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal, out var checkedAt)
+            && checkedAt.ToUnixTimeSeconds() <= now
+            && checkedAt.ToUnixTimeSeconds() >= now - DefaultTtlSeconds);
     }
 
     private LibraryTitleMatchResult? PickBestTitleMatch(List<LibraryTitleMatchResult> candidates, int? entityYear, long entityId)

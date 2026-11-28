@@ -83,8 +83,12 @@ test("backup refresh clears local passwords, selected file, preview and notices 
   try {
     await f.waitFor(() => document.getElementById("backup-password"));
     await f.change("backup-password", "Temporary password 1!"); await f.change("backup-confirmation", "Temporary password 2!");
-    await f.click("Télécharger la sauvegarde");
-    await f.waitFor(() => document.body.textContent.includes("ne correspondent pas"));
+    // Exercise a local validation notice without depending on password input event detection.
+    document.getElementById("restore-file").required = false;
+    await f.change("restore-password", "Temporary fixture password!");
+    await f.click("Analyser");
+    await f.waitFor(() => document.body.textContent.includes("Sélectionnez une sauvegarde"));
+    assert.equal(calls.length, 0);
     await f.click("Rafraîchir");
     assert.equal(document.querySelector(".inline-notice--error"), null);
     assert.equal(document.getElementById("backup-password").value, ""); assert.equal(document.getElementById("backup-confirmation").value, "");
@@ -106,32 +110,38 @@ test("backup refresh clears local passwords, selected file, preview and notices 
   } finally { await f.close(); }
 });
 
-test("maintenance advanced visibility preserves analysis state and never analyses on toggle", async () => {
+test("Maintenance navigation preserves analysis state and advanced toggles do not run it", async () => {
   let resolveSettings, resolveAnalysis;
   const calls = [];
   const f = await fixture((url, init = {}) => {
     if (url.endsWith("/api/settings/maintenance")) return new Promise(resolve => { resolveSettings = resolve; });
+    if (url.endsWith("/api/maintenance/history-maintenance")) return Promise.resolve(json({ automaticHistoryPurgeEnabled: false }));
     if (url.includes("/api/maintenance/history-cleanup")) {
       calls.push({ url, init }); return new Promise(resolve => { resolveAnalysis = resolve; });
     }
     return fetcher(url, init);
   }, "/settings/maintenance", "http://feedarr.test");
   try {
-    const findCard = () => [...document.querySelectorAll(".settings-card")].find(card => card.textContent.includes("Historique des entities et posters"));
-    await f.waitFor(() => !!findCard());
+    const findCard = () => [...document.querySelectorAll(".indexer-card")].find(card => card.textContent.includes("Historique des entités et posters"));
+    await f.waitFor(() => !!findCard() && !!resolveSettings);
     const card = findCard();
-    assert.equal(card.hidden, true); assert.equal(window.getComputedStyle(card).display, "none"); assert.equal(calls.length, 0);
+    const hidden = () => Boolean(card.closest("[hidden]"));
+    assert.ok(hidden()); assert.equal(calls.length, 0);
     await act(async () => resolveSettings(json({ maintenanceAdvancedOptionsEnabled: false })));
-    assert.equal(card.hidden, true); assert.equal(calls.length, 0);
-    await f.click("Options avancées"); await f.waitFor(() => !card.hidden);
-    assert.equal(findCard(), card); assert.equal(card.parentElement.firstElementChild, card); assert.equal(calls.length, 0);
+    await f.click("Options avancées");
+    assert.ok(hidden()); assert.equal(calls.length, 0);
+    const openHistory = () => act(async () => document.querySelector(".stat-tab:nth-child(4)").click());
+    await openHistory();
+    assert.equal(findCard(), card); assert.ok(!hidden());
     const action = [...card.querySelectorAll("button")].find(button => button.textContent === "Analyser sans supprimer");
     assert.ok(action.closest(".indexer-actions")); assert.ok(action.closest(".indexer-row--settings"));
     await f.click("Analyser sans supprimer"); await f.waitFor(() => !!resolveAnalysis);
     assert.equal(calls.length, 1); assert.equal(calls[0].init.method || "GET", "GET");
-    await f.click("Options avancées"); assert.equal(card.hidden, true); assert.equal(calls.length, 1);
+    await act(async () => document.querySelector('.stat-tab[aria-label="Général"]').click());
+    await f.click("Options avancées");
+    assert.ok(hidden()); assert.equal(calls.length, 1);
     await act(async () => resolveAnalysis(json({ entityCandidates: 7, entityBatchCandidates: 2, dryRun: true, errors: 0, protectionReasons: {} })));
-    await f.click("Options avancées"); await f.waitFor(() => !card.hidden && !!card.querySelector("dl"));
+    await openHistory(); await f.waitFor(() => !hidden() && !!card.querySelector("dl"));
     assert.equal(findCard(), card); assert.match(card.querySelector("dd").textContent, /7 \/ 2/); assert.equal(calls.length, 1);
     const cleanup = [...card.querySelectorAll("button")].find(button => button.textContent === "Confirmer le nettoyage du lot");
     assert.ok(cleanup.disabled);

@@ -5,13 +5,10 @@ namespace Feedarr.Api.Services;
 
 public sealed partial class RetentionService
 {
-    private const long FullScanIntervalSeconds = 3600; // at most once per hour
-
     private readonly ReleaseRepository _releases;
     private readonly PosterFetchService? _posters;
     private readonly IPosterFileStore _fileStore;
     private readonly ILogger<RetentionService> _log;
-    private long _lastFullScanTs;
     private readonly Feedarr.Api.Services.Backup.BackupExecutionCoordinator _historyCoordinator;
 
     public RetentionService(
@@ -43,10 +40,6 @@ public sealed partial class RetentionService
                 storeDirsPurged,
                 failedStoreDeletes);
         }
-
-        // Periodic full-scan GC: catches orphaned store dirs created by poster
-        // updates / rebinds that are not covered by the targeted retention pass.
-        TryRunPeriodicFullScanGc();
 
         return (result, postersPurged, failedPosterDeletes + failedStoreDeletes);
     }
@@ -96,48 +89,6 @@ public sealed partial class RetentionService
         }
 
         return (purged, failedDeletes);
-    }
-
-    /// <summary>
-    /// Runs a full filesystem scan of the poster store directory and deletes any
-    /// orphaned subdirectories.  Throttled to at most once per hour so that
-    /// frequent sync runs do not incur repeated filesystem scans.
-    /// </summary>
-    private void TryRunPeriodicFullScanGc()
-    {
-        if (_posters is null) return;
-
-        var nowTs = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        var lastScan = Interlocked.Read(ref _lastFullScanTs);
-        if (nowTs - lastScan < FullScanIntervalSeconds) return;
-
-        // Only one thread wins the CAS; others skip this cycle.
-        if (Interlocked.CompareExchange(ref _lastFullScanTs, nowTs, lastScan) != lastScan) return;
-
-        var storeRoot = _posters.PosterStoreDirPath;
-        if (!Directory.Exists(storeRoot)) return;
-
-        List<string> allDirs;
-        try
-        {
-            allDirs = Directory.GetDirectories(storeRoot, "*", SearchOption.TopDirectoryOnly)
-                .Select(Path.GetFileName)
-                .Where(n => !string.IsNullOrWhiteSpace(n))
-                .Select(n => n!)
-                .ToList();
-        }
-        catch (Exception ex)
-        {
-            _log.LogWarning(ex, "Poster store full-scan GC: failed to enumerate directories");
-            return;
-        }
-
-        if (allDirs.Count == 0) return;
-
-        var (purged, failed) = CleanupOrphanStoreDirs(allDirs);
-        if (purged > 0 || failed > 0)
-            _log.LogInformation(
-                "Poster store full-scan GC completed purged={Purged} failed={Failed}", purged, failed);
     }
 
     private (int purged, int failedDeletes) CleanupOrphanStoreDirs(IEnumerable<string> candidateStoreDirs)

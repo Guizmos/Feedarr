@@ -88,3 +88,12 @@ test("getVisibleMaintenanceProviderRows filters to configured providers and keep
     ["tmdb", "others"],
   );
 });
+
+test("payload preserves opt-ins and log retention without truthy-string activation", () => {
+  const safe = buildMaintenancePayload({ automaticHistoryPurgeEnabled: "true", automaticDerivedStoreEvictionEnabled: "false" });
+  assert.equal(safe.automaticHistoryPurgeEnabled, false); assert.equal(safe.automaticDerivedStoreEvictionEnabled, false);
+  assert.equal(safe.technicalLogRetentionDays, 90);
+  const enabled = buildMaintenanceState({ automaticHistoryPurgeEnabled: true, automaticDerivedStoreEvictionEnabled: true, technicalLogRetentionDays: 120 });
+  assert.equal(enabled.automaticHistoryPurgeEnabled, true); assert.equal(enabled.automaticDerivedStoreEvictionEnabled, true);
+  assert.equal(enabled.technicalLogRetentionDays, 120);
+});

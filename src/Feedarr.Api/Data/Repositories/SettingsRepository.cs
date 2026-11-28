@@ -240,6 +240,12 @@ public sealed class SettingsRepository
             var loaded = JsonSerializer.Deserialize<MaintenanceSettings>(json, JsonOpts);
             if (loaded is null) return defaults;
 
+            if (json.Contains("technicalLogRetentionDays", StringComparison.OrdinalIgnoreCase) && loaded.TechnicalLogRetentionDays is >= 1 and <= 3650)
+                defaults.TechnicalLogRetentionDays = loaded.TechnicalLogRetentionDays;
+            if (json.Contains("automaticDerivedStoreEvictionEnabled", StringComparison.OrdinalIgnoreCase))
+                defaults.AutomaticDerivedStoreEvictionEnabled = loaded.AutomaticDerivedStoreEvictionEnabled;
+            if (json.Contains("automaticHistoryPurgeEnabled", StringComparison.OrdinalIgnoreCase))
+                defaults.AutomaticHistoryPurgeEnabled = loaded.AutomaticHistoryPurgeEnabled;
             if (json.Contains("maintenanceAdvancedOptionsEnabled", StringComparison.OrdinalIgnoreCase))
                 defaults.MaintenanceAdvancedOptionsEnabled = loaded.MaintenanceAdvancedOptionsEnabled;
             if (json.Contains("syncSourcesMaxConcurrency", StringComparison.OrdinalIgnoreCase) &&
@@ -285,6 +291,28 @@ public sealed class SettingsRepository
 
     public void SaveMaintenance(MaintenanceSettings settings)
         => Upsert("maintenance", JsonSerializer.Serialize(settings, JsonOpts));
+
+    // Serialize the activation check with restore's transaction. A stale form
+    // cannot re-enable deletion after restore without a fresh explicit acknowledgement.
+    public bool TrySaveMaintenance(MaintenanceSettings settings, bool activationConfirmed)
+    {
+        using var conn = _db.Open();
+        using var tx = conn.BeginTransaction(deferred: false);
+        var json = conn.ExecuteScalar<string?>("SELECT value_json FROM app_settings WHERE key='maintenance'", transaction: tx);
+        MaintenanceSettings current;
+        try { current = json is null ? new() : JsonSerializer.Deserialize<MaintenanceSettings>(json, JsonOpts) ?? new(); }
+        catch (JsonException) { current = new(); }
+        var activating = settings.AutomaticHistoryPurgeEnabled && !current.AutomaticHistoryPurgeEnabled
+            || settings.AutomaticDerivedStoreEvictionEnabled && !current.AutomaticDerivedStoreEvictionEnabled;
+        if (activating && !activationConfirmed) return false;
+        conn.Execute("""
+            INSERT INTO app_settings(key,value_json,updated_at_ts) VALUES('maintenance',@json,unixepoch())
+            ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at_ts=excluded.updated_at_ts
+            """, new { json = JsonSerializer.Serialize(settings, JsonOpts) }, tx);
+        tx.Commit();
+        return true;
+    }
+
 
     // --------------------
     // SECURITY

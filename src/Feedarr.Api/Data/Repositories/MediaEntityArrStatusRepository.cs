@@ -97,8 +97,10 @@ public sealed class MediaEntityArrStatusRepository
             FROM media_entities me
             LEFT JOIN media_entity_arr_status s
               ON s.entity_id = me.id
-            WHERE s.entity_id IS NULL
-               OR s.checked_at_ts < @minTs
+            WHERE (s.entity_id IS NULL OR s.checked_at_ts < @minTs)
+              AND (EXISTS(SELECT 1 FROM releases r WHERE r.entity_id=me.id)
+                OR me.request_tmdb_id IS NOT NULL OR COALESCE(me.request_tmdb_status,'')<>''
+                OR me.request_tmdb_updated_at_ts IS NOT NULL)
             ORDER BY me.updated_at_ts DESC, me.id DESC
             LIMIT @lim;
             """,

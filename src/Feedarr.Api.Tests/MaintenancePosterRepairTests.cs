@@ -94,7 +94,7 @@ public sealed class MaintenancePosterRepairTests
         var logger = new ListLogger<MaintenanceController>();
         var controller = context.CreateController(logger);
 
-        var result = controller.CleanupPosters();
+        var result = controller.CleanupPosters(context.Retention);
 
         Assert.IsType<OkObjectResult>(result);
         Assert.True(logger.Contains(LogLevel.Information, "CleanupPosters completed"));
@@ -232,6 +232,8 @@ public sealed class MaintenancePosterRepairTests
                 """,
                 new { ts });
         }
+
+        public RetentionService Retention => new(Releases, PosterFetch, new PosterFileStore(), NullLogger<RetentionService>.Instance);
 
         public Db Db { get; }
         public ReleaseRepository Releases { get; }
