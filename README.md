@@ -113,6 +113,10 @@ Use a separate data volume for beta. To move from V1, follow the [transition gui
 
 Authentication is mandatory. Create an administrator account if prompted. For remote access, use an HTTPS reverse proxy to container port 8080 (or host port 8888). Preserve the entire data directory, including encryption keys.
 
+### First administrator
+
+On a fresh installation, create the administrator within five minutes of the server starting. If the window expires, restart the container to reopen it. Refreshing the page does not extend the deadline. No initialization token or additional environment variable is required. Keep the instance inaccessible to untrusted users until the account is created; the time limit does not authenticate the first visitor. Existing administrators are unaffected.
+
 ### Private Docker/LAN integrations and SSRF
 
 Private destinations are blocked by default. Allow only required services using `App__Security__TrustedHosts__<Name>` with an exact host and port. The Prowlarr example in Compose is optional. Recreate the container after environment changes. Downloads through trusted integrations and direct RSS feeds follow different policies; see the network guide.
