@@ -49,6 +49,20 @@ public sealed class StartupDatabaseGuardTests : IDisposable
     }
 
     [Fact]
+    public void CompatibleBetaWithPendingAdministratorMigrationsIsAcceptedWithoutWrites()
+    {
+        var db = new Db(OptionsFactory.Create(new AppOptions { DataDir = root }));
+        new MigrationsRunner(db, NullLogger<MigrationsRunner>.Instance).Run();
+        using (var connection = db.Open())
+        {
+            connection.Execute("DROP TABLE instance_initialization; DROP TABLE security_transport_migration; ALTER TABLE web_sessions DROP COLUMN secure_only;");
+        }
+        var before = Fingerprints();
+        StartupDatabaseGuard.Validate(DatabasePath);
+        Assert.Equal(before, Fingerprints());
+    }
+
+    [Fact]
     public void EmptyExistingDatabaseIsRejectedRatherThanReset()
     {
         Directory.CreateDirectory(root);

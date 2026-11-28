@@ -24,13 +24,13 @@ public static class StartupDatabaseGuard
             }.ToString());
             connection.Open();
             // V1 also had sessions: require the V2 identity/provenance schema
-            // together with the current administrator and transport contracts.
+            // and session schema. Administrator/transport migrations may still
+            // be pending on an otherwise compatible beta V2 database.
             foreach (var (table, columns) in new (string, string[])[]
             {
                 ("media_entities", ["tmdb_media_type", "match_revision", "manual_match_provider"]),
                 ("releases", ["tmdb_media_type", "ext_snapshot_version"]),
-                ("web_sessions", ["token_hash", "generation"]),
-                ("instance_initialization", ["id", "initialized"])
+                ("web_sessions", ["token_hash", "generation"])
             })
             {
                 using var command = connection.CreateCommand();
