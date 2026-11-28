@@ -1,28 +1,31 @@
-# Upgrading from Feedarr 2.x to 3.0.0
+# Moving from Feedarr V1 to Feedarr 3.0
 
-> Draft — the final migration test and release approval are pending. Do not treat these instructions as a certification that every 2.x installation can upgrade without issues.
+> [!WARNING]
+> A fresh installation is required for legacy V1 users, including users of the previous stable Docker image. In-place migration is not supported. Never mount the V1 data directory into V3.
 
-## Before upgrading
+## Preserve your existing installation
 
-1. Disable automatic updates for this container during the migration. Record the current image digest, Compose configuration, environment and volume paths.
-2. Stop Feedarr and make a consistent copy of the entire persistent data directory (including SQLite database, any WAL/SHM files, posters, keys and other files). Keep the existing image available. Preserve permissions, ownership and any external master key.
-3. Test 3.0.0 on an isolated copy with a separate container name, host port and data volume. Avoid duplicate automatic syncs or external actions from the test instance.
-4. Review the [network security guide](network-security.md). Keep the actual trusted reverse proxy IP(s) and required private integration destinations. Use HTTPS for remote access.
+1. Disable automatic updates (including Watchtower) for the V1 container. Record its image digest, Compose configuration, environment and volume paths.
+2. Stop V1 and make a consistent backup of its entire persistent data directory, including SQLite and any WAL/SHM files, posters, keys and other files. Preserve permissions, ownership and any external master key.
+3. Keep the old image available and pin it by its recorded digest if you want to continue using V1. Do not delete the original volume.
 
-## Authentication and configuration changes
+## Start fresh with V3
 
-Feedarr 3 uses an administrator account and web sessions. If the application requests an initial administrator, create it from a trusted connection before exposing the service. Check login, logout, PWA access and any clients using Basic authentication. Verify HTTPS policy in the security settings.
+1. Once V3 is published, use `guizmos/feedarr:v3.0.0` and a **new, empty host data directory**, for example `./data-v3:/app/data`. Use a separate container name and port if keeping V1 running.
+2. Restrict access to a trusted administrator until the initial account has been created. Use HTTPS for remote access and configure the actual trusted reverse proxy and required integration destinations as described in the [network security guide](network-security.md).
+3. Reconfigure sources, providers and integrations. Let Feedarr rebuild its library from available feeds; historical releases, manual matches and activity are not carried over. Avoid duplicate external actions if both instances run simultaneously.
+4. Verify startup logs, health, login/logout, integrations and posters before exposing the new installation. Leave automatic history cleanup disabled during initial validation.
 
-Legacy deployment options `FEEDARR_BOOTSTRAP_SECRET`, `Security__TrustedReverseProxyTls`, `Security__RequireHttpsForBasicAuth` and experimental movie matching rollout flags are not part of the recommended 3.0 deployment. Keep the original Compose file for rollback. The V2 matching pipeline is the default.
+Do not copy the V1 database, keys or poster files into the new volume. Old bootstrap/authentication and experimental matching rollout variables are not part of the recommended V3 Compose.
 
-The password-encrypted configuration archive (`.feedarr`) is **not** a full data backup. It contains settings, connections and secrets, not releases, entities, artwork, administrator credentials, sessions, transport policy or logs. Legacy full-backup archive formats are not supported by the new configuration restore. Do not use configuration restore as a substitute for a consistent volume copy.
+## Configuration backups and existing V2 beta users
 
-## Update
+The new encrypted `.feedarr` configuration archive contains settings, connections and secrets, not releases, artwork, administrator credentials, sessions, transport policy or logs. Legacy full-backup archives are unsupported. V1 users must configure V3 again.
 
-After the official version is published and the isolated migration is validated, update the image to the explicit `guizmos/feedarr:v3.0.0` tag, retain the original persistent volume and recreate the container. Check startup logs, health, administrator access, integrations, library and poster availability. Verify counts and representative manual matches against the pre-upgrade copy. Leave automatic history cleanup and derived-store eviction disabled during validation.
+Existing V2 beta users are a separate case: preserve a consistent full backup, check that their specific database is supported by the final release and test on an isolated copy before reusing the original volume. Compatibility is not guaranteed for every historical beta.
 
-## Rollback
+## Return to V1
 
-Stop the new container. Restore the complete pre-upgrade data directory to a clean target, restore the original Compose settings and run the previous image by its recorded digest. Do not run a 2.x image against the upgraded database or merge old and new SQLite files. Changes made after the backup will not be preserved by this rollback.
+Stop V3 and restart the original V1 image using the untouched original V1 volume and Compose settings. If necessary restore the complete V1 backup. Never run V1 against a V3 database. Changes made in V3 will not transfer back.
 
-Only re-enable automatic updates after validation.
+Only re-enable automatic updates when you are ready for the selected release channel.
