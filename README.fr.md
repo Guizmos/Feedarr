@@ -15,6 +15,11 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/Guizmos/Feedarr" alt="License" /></a>
 </p>
 
+> [!WARNING]
+> **Feedarr 3.0 nécessite une installation neuve pour les utilisateurs de l'ancien moteur V1 (y compris l'ancienne image Docker stable). La migration sur place n'est pas prise en charge.** Désactivez les mises à jour automatiques, conservez intégralement votre ancien dossier de données et votre image, puis déployez V3 avec un nouveau dossier vide. Ne montez jamais le volume V1 dans V3. Les utilisateurs de la beta V2 doivent sauvegarder leurs données et vérifier la compatibilité avant de réutiliser leur volume.
+>
+> [Guide de transition](docs/upgrade-v3.fr.md)
+
 ## Fonctionnalités
 
 - Agrégation de flux Torznab, Jackett et Prowlarr.
@@ -68,12 +73,13 @@ services:
       # App__Security__TrustedNetworks__0: "10.50.0.0/24"
 
     volumes:
-      - ./data:/app/data
+      # Nouveau dossier vide pour la transition V1 → V3.
+      - ./data-v3:/app/data
     ports:
       - "8888:8080"
 ```
 
-Seul `App__DataDir` est renseigné dans cet exemple pour rendre le chemin persistant explicite (valeur par défaut de l'image : `/app/data`). Aucune variable d'environnement supplémentaire n'est obligatoire pour un démarrage standard. Conservez le volume de données existant lors d'une mise à niveau.
+Seul `App__DataDir` est renseigné dans cet exemple pour rendre le chemin persistant explicite (valeur par défaut de l'image : `/app/data`). Aucune variable d'environnement supplémentaire n'est obligatoire pour un démarrage standard. Pour passer de V1 à V3, utilisez un nouveau dossier de données vide.
 
 | Variable optionnelle | Utilisation |
 | --- | --- |
@@ -99,7 +105,7 @@ Ouvrez **http://localhost:8888** pour accéder à Feedarr (remplacez localhost p
 | `guizmos/feedarr:latest` | Dernière version stable publiée |
 | `guizmos/feedarr:beta` | Canal de test des prochaines évolutions |
 
-Feedarr 3 introduit le moteur de matching V2. Utilisez un volume distinct pour la beta. Avant de mettre à niveau une installation 2.x, consultez le [guide de migration](docs/upgrade-v3.fr.md) et sauvegardez intégralement le volume de données.
+Utilisez un volume distinct pour la beta. Pour quitter V1, suivez le [guide de transition](docs/upgrade-v3.fr.md).
 
 [Notes de version 3.0.0](docs/release-3.0.0.fr.md) · [Versions GitHub](https://github.com/Guizmos/Feedarr/releases) · [Docker Hub](https://hub.docker.com/r/guizmos/feedarr/tags)
 
