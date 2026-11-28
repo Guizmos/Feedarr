@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.0.0 (unreleased)
+
+- V2 matching engine across supported media categories.
+- Administrator onboarding and web sessions.
+- Encrypted configuration-only backups and transactional restore.
+- Opt-in historical maintenance, poster-store protection and SQLite metrics.
+- Release details, library, synchronization and performance improvements.
+- Hardened outbound security and guarded Docker publication.
+
+[Full draft release notes](docs/release-3.0.0.md) · [Upgrade guide](docs/upgrade-v3.md)
+
 ## [2.5.5](https://github.com/Guizmos/Feedarr/compare/v2.5.4...v2.5.5) (2026-04-05)
 
 
