@@ -27,7 +27,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git fetch origin main --tags
+          git fetch --no-tags origin '+refs/heads/main:refs/remotes/origin/main' '+refs/tags/*:refs/tags/*'
           git merge-base --is-ancestor HEAD origin/main
           python3 .github/scripts/docker-version.py stable >> "$GITHUB_OUTPUT"
 
@@ -47,7 +47,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git fetch origin main --tags
+          git fetch --no-tags origin '+refs/heads/main:refs/remotes/origin/main' '+refs/tags/*:refs/tags/*'
           git merge-base --is-ancestor HEAD origin/main
           python3 .github/scripts/docker-version.py stable
       - uses: docker/setup-qemu-action@v3

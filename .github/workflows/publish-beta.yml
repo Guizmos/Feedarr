@@ -25,7 +25,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git fetch origin beta --tags
+          git fetch --no-tags origin '+refs/heads/beta:refs/remotes/origin/beta' '+refs/tags/*:refs/tags/*'
           test "$(git rev-parse origin/beta)" = "$GITHUB_SHA"
           python3 .github/scripts/docker-version.py beta >> "$GITHUB_OUTPUT"
           echo "docker_tag=beta-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
