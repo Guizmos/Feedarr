@@ -5,7 +5,7 @@
 <h1 align="center">Feedarr</h1>
 
 <p align="center">
-  <strong>Feedarr v2 — Architecture Monolithique</strong><br/>
+  <strong>Agrégateur RSS auto-hébergé — conteneur unique</strong><br/>
   Feedarr fonctionne désormais en conteneur unique.<br/>
   L’ancienne architecture séparée (<code>feedarr-api</code> + <code>feedarr-web</code>) est obsolète.
 </p>
@@ -15,12 +15,12 @@
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> | Français (par défaut)
+  <a href="README.md">English</a> | Français
 </p>
 
 <p align="center">
-  <a href="https://github.com/Guizmos/Feedarr/actions/workflows/docker-release.yml">
-    <img src="https://github.com/Guizmos/Feedarr/actions/workflows/docker-release.yml/badge.svg" alt="Statut Build" />
+  <a href="https://github.com/Guizmos/Feedarr/actions/workflows/ci.yml">
+    <img src="https://github.com/Guizmos/Feedarr/actions/workflows/ci.yml/badge.svg" alt="Statut Build" />
   </a>
   <a href="https://github.com/Guizmos/Feedarr/releases">
     <img src="https://img.shields.io/github/v/release/Guizmos/Feedarr" alt="Dernière Release" />
@@ -60,6 +60,25 @@
 
 ---
 
+## Versions et canaux de publication
+
+Feedarr utilise une architecture à conteneur unique. Le **moteur de matching V2**, distinct de cette évolution architecturale, est actuellement en validation : il vise à améliorer l'identification des releases et leur association aux métadonnées.
+
+| Canal | Usage |
+| --- | --- |
+| `guizmos/feedarr:latest` | Dernière image stable publiée, recommandée pour une utilisation normale. |
+| `guizmos/feedarr:beta` | Dernière image de test publiée, pour découvrir le moteur V2. |
+| `guizmos/feedarr:legacy-auth` | Image historique conservée pour les comparaisons avec le moteur V1. |
+
+Les branches Git et les images Docker évoluent indépendamment. Les publications Docker sont temporairement suspendues pendant la transition CI/CD ; les images déjà publiées restent utilisables. Il n'existe pas de canal Docker `:main` ou `:dev` prévu par ce cycle.
+
+> [!WARNING]
+> Le moteur V2 est en cours de validation, notamment pour le matching et l'authentification. Testez la beta sur une instance isolée avec son propre volume de données. Sauvegardez vos données avant toute mise à niveau ; un retour à une ancienne image ne garantit pas la compatibilité de la base SQLite.
+
+[Versions GitHub](https://github.com/Guizmos/Feedarr/releases) · [Images Docker Hub](https://hub.docker.com/r/guizmos/feedarr/tags)
+
+---
+
 ## Installation
 
 ### Docker Compose (Monolithique)
@@ -70,8 +89,6 @@ Prérequis :
 - Docker Compose ou Portainer
 
 ```yaml
-version: "3.9"
-
 services:
   feedarr:
     container_name: FEEDARR
@@ -81,7 +98,7 @@ services:
       ASPNETCORE_URLS: http://+:8080
       App__DataDir: /app/data
     volumes:
-      - /volume1/Docker/Feedarr/data:/app/data
+      - ./data:/app/data
     ports:
       - "8888:8080"
 ```
@@ -183,6 +200,13 @@ Un `403` portant le code `ssrf_blocked` est un refus de sécurité, pas un éche
 
 ## Développement
 
+Le développement suit le cycle `dev → beta → main` :
+
+- [`dev`](https://github.com/Guizmos/Feedarr/tree/dev) : développement et nouvelles fonctionnalités.
+- [`beta`](https://github.com/Guizmos/Feedarr/tree/beta) : validation des changements.
+- [`main`](https://github.com/Guizmos/Feedarr/tree/main) : référence du code stable ; les images stables sont publiées séparément via des tags de version.
+- [`engine_v1`](https://github.com/Guizmos/Feedarr/tree/engine_v1) : archive du moteur V1.
+
 ### Prérequis
 
 - .NET SDK 8.x
@@ -209,7 +233,7 @@ dotnet run --project src/Feedarr.Api/Feedarr.Api.csproj
 4. Conserver le volume `/app/data`
 5. Redémarrer
 
-Aucune migration de données requise.
+Sauvegardez le volume avant toute mise à niveau. Cette procédure concerne uniquement le passage de deux conteneurs à un seul, pas la compatibilité des données entre moteurs V1 et V2.
 
 ---
 
