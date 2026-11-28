@@ -1,234 +1,133 @@
-import React from "react";
-import Modal from "../../ui/Modal.jsx";
-import { fmtBytes, fmtDateFromTs } from "./settingsUtils.js";
-import AppIcon from "../../ui/AppIcon.jsx";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { useSubbarSetter } from "../../layout/useSubbar.js";
+import { configurationFileError, configurationRequest, configurationUpload, downloadConfiguration } from "../../components/backup/configurationBackupApi.js";
+import { loadUiSettingsData } from "./hooks/useUiSettings.js";
+import { applyTheme } from "../../app/theme.js";
+import { applyUiLanguage } from "../../app/locale.js";
+import SubAction from "../../ui/SubAction.jsx";
+import InlineNotice from "./InlineNotice.jsx";
 
-function BackupIconBtn({ icon, title, onClick, disabled, className, spinning }) {
-  return (
-    <button
-      className={`iconbtn${className ? ` ${className}` : ""}${spinning ? " iconbtn--spin" : ""}`}
-      onClick={onClick}
-      disabled={disabled}
-      title={title}
-      style={{ flexShrink: 0 }}
-    >
-      <AppIcon name={spinning ? "progress_activity" : icon} />
-    </button>
-  );
-}
+export default function SettingsBackup() {
+  const setContent = useSubbarSetter();
+  const [password, setPassword] = useState("");
+  const [confirmation, setConfirmation] = useState("");
+  const [file, setFile] = useState(null);
+  const [restorePassword, setRestorePassword] = useState("");
+  const [preview, setPreview] = useState(null);
+  const [busy, setBusy] = useState("");
+  const [notice, setNotice] = useState(null);
+  const request = useRef(null);
+  const fileInput = useRef(null);
+  const refresh = useCallback(() => {
+    if (request.current) return;
+    setPassword(""); setConfirmation(""); setRestorePassword("");
+    setFile(null); setPreview(null); setNotice(null);
+    if (fileInput.current) fileInput.current.value = "";
+  }, []);
+  useEffect(() => {
+    setContent(<div className="settings-subbar-content">
+      <SubAction icon="refresh" label="Rafraîchir" onClick={refresh} disabled={!!busy} />
+    </div>);
+    return () => setContent(null);
+  }, [setContent, refresh, busy]);
+  useEffect(() => () => { request.current?.abort(); request.current = null; }, []);
 
-export default function SettingsBackup({
-  backupCreateOpen,
-  backupCreateLoading,
-  backups,
-  backupsLoading,
-  backupDownloadName,
-  backupRestoreOpen,
-  backupRestoreTarget,
-  backupRestoreLoading,
-  backupRestorePreview,
-  backupRestorePreviewLoading,
-  backupDeleteOpen,
-  backupDeleteTarget,
-  backupDeleteLoading,
-  backupError,
-  backupNotice,
-  backupState,
-  closeBackupCreate,
-  handleBackupCreate,
-  handleBackupDownload,
-  openBackupRestore,
-  closeBackupRestore,
-  handleBackupRestore,
-  openBackupDelete,
-  closeBackupDelete,
-  handleBackupDelete,
-}) {
-  const operationBusy = !!backupState?.isBusy;
-  const restartRequired = !!backupState?.needsRestart;
-  const isBusy = restartRequired || operationBusy || backupCreateLoading || backupRestoreLoading || backupDeleteLoading || !!backupDownloadName;
-  const wouldReencrypt = Number(backupRestorePreview?.wouldReencrypt ?? 0);
-  const wouldClear = Number(backupRestorePreview?.wouldClear ?? 0);
-  const restoreReady = !!backupRestorePreview?.dryRun && !backupRestorePreviewLoading;
-
-  return (
-    <>
-      {backupError && (
-        <div className="onboarding__error" style={{ marginBottom: 12, gridColumn: "1 / -1" }}>
-          {backupError}
-        </div>
-      )}
-      {backupNotice && (
-        <div className="onboarding__ok" style={{ marginBottom: 12, gridColumn: "1 / -1" }}>
-          {backupNotice}
-        </div>
-      )}
-      {restartRequired && (
-        <div className="onboarding__warn" style={{ marginBottom: 12, gridColumn: "1 / -1" }}>
-          Redemarrage requis apres restauration. Les actions de sauvegarde sont verrouillees jusqu'au redemarrage.
-        </div>
-      )}
-      {operationBusy && (
-        <div className="onboarding__warn" style={{ marginBottom: 12, gridColumn: "1 / -1" }}>
-          Opération en cours: <strong>{backupState?.operation || "backup"}</strong> ({backupState?.phase || "running"}).
-          Les actions de sauvegarde sont temporairement verrouillées.
-        </div>
-      )}
-      <div className="indexer-list" style={{ gridColumn: "1 / -1" }}>
-        {backupsLoading ? (
-          <div className="indexer-card">
-            <div className="indexer-row">
-              <span className="indexer-url muted">Chargement...</span>
-            </div>
-          </div>
-        ) : backups.length === 0 ? (
-          <div className="indexer-card">
-            <div className="indexer-row">
-              <span className="indexer-url muted">Aucune sauvegarde présente</span>
-            </div>
-          </div>
-        ) : (
-          backups.map((item, idx) => {
-            const sizeLabel = fmtBytes(item?.sizeBytes ?? item?.size_bytes ?? 0) || "-";
-            const dateLabel = fmtDateFromTs(item?.createdAtTs ?? item?.created_at_ts ?? 0) || "-";
-            const isDownloading = backupDownloadName === item.name;
-            return (
-              <div
-                key={item.name}
-                className="settings-rowcard settings-rowcard--backup"
-              >
-                <span className="backup-row__dot" />
-                <span className="backup-row__idx">
-                  {idx + 1}
-                </span>
-                <span className="backup-row__name" title={item.name}>
-                  {item.name}
-                </span>
-                <div className="backup-row__meta">
-                  <span className="pill pill-muted">
-                    {sizeLabel}
-                  </span>
-                  <span className="pill pill-muted">
-                    {dateLabel}
-                  </span>
-                </div>
-                <div className="backup-row__actions">
-                  <BackupIconBtn
-                    icon="download"
-                    title={isDownloading ? "Téléchargement..." : "Télécharger"}
-                    onClick={() => handleBackupDownload(item.name)}
-                    disabled={isBusy}
-                    spinning={isDownloading}
-                  />
-                  <BackupIconBtn
-                    icon="restore"
-                    title="Restaurer"
-                    onClick={() => openBackupRestore(item)}
-                    disabled={isBusy}
-                    className="iconbtn--warn"
-                  />
-                  <BackupIconBtn
-                    icon="delete"
-                    title="Supprimer"
-                    onClick={() => openBackupDelete(item)}
-                    disabled={isBusy}
-                    className="iconbtn--danger"
-                  />
-                </div>
+  async function run(action, operation) {
+    if (request.current) return;
+    const controller = new AbortController(); request.current = controller;
+    setBusy(action); setNotice(null);
+    try { await operation(controller.signal); }
+    catch (error) { if (!controller.signal.aborted) setNotice({ variant: "error", message: error.message || "L’opération a échoué." }); }
+    finally { if (request.current === controller) { request.current = null; setBusy(""); } }
+  }
+  function exportBackup(event) {
+    event.preventDefault();
+    if (password !== confirmation) { setNotice({ variant: "error", message: "Les mots de passe ne correspondent pas." }); return; }
+    void run("export", async signal => {
+      const blob = await configurationRequest("export", { body: { password, confirmation }, binary: true, signal });
+      downloadConfiguration(blob); setPassword(""); setConfirmation("");
+      setNotice({ variant: "success", message: "Sauvegarde chiffrée créée. Le téléchargement a été lancé." });
+    });
+  }
+  function analyse(event) {
+    event.preventDefault(); setPreview(null);
+    void run("preview", async signal => {
+      const result = await configurationRequest("preview", { body: configurationUpload(file, restorePassword), signal });
+      setPreview(result);
+    });
+  }
+  function restore() {
+    if (!preview) return;
+    void run("restore", async signal => {
+      const body = configurationUpload(file, restorePassword); body.append("expectedState", preview.expectedState); body.append("confirm", "true");
+      // A failed or interrupted application requires a fresh analysis before retrying.
+      setPreview(null);
+      const result = await configurationRequest("restore", { body, signal });
+      if (!result?.applied) throw new Error("Le serveur n’a pas confirmé la restauration.");
+      try {
+        const { ui } = await loadUiSettingsData();
+        applyTheme(ui.theme, true); applyUiLanguage(ui.uiLanguage, true);
+      } catch { /* The restore is committed; UI preferences can reload on the next visit. */ }
+      setRestorePassword(""); setFile(null); if (fileInput.current) fileInput.current.value = "";
+      setNotice({ variant: "success", message: result.restartRequired ? "Configuration restaurée. Redémarrez Feedarr pour appliquer tous les paramètres." : "Configuration restaurée. Vos connexions utilisent les nouveaux paramètres." });
+    });
+  }
+  const fileError = file ? configurationFileError(file) : "";
+  return <div className="page page--settings">
+    <div className="pagehead"><div><h1>Sauvegarde / Restauration</h1><div className="muted">Conservez et retrouvez votre configuration</div></div></div>
+    <div className="pagehead__divider" />
+    {notice && <InlineNotice {...notice} />}
+    <div className="settings-grid">
+      <section className="settings-card">
+        <div className="settings-card__title">Sauvegarder</div>
+        <p className="settings-help settings-help--spaced">Téléchargez vos paramètres et connexions dans un fichier chiffré. Conservez son mot de passe : il sera nécessaire pour le restaurer. Après restauration, la purge automatique et l’éviction des copies dérivées sont désactivées ; leur réactivation demande une confirmation dans Maintenance.</p>
+        <form onSubmit={exportBackup}>
+          <fieldset disabled={!!busy} className="indexer-list configuration-backup-fields">
+            <div className="indexer-card">
+              <div className="indexer-row indexer-row--settings">
+                <label className="indexer-title" htmlFor="backup-password">Mot de passe</label>
+                <div className="indexer-actions"><input id="backup-password" type="password" autoComplete="new-password" required minLength={12} maxLength={1024} value={password} onChange={e => setPassword(e.target.value)} /></div>
               </div>
-            );
-          })
-        )}
-      </div>
-
-      <Modal open={backupCreateOpen} title="Nouvelle sauvegarde" onClose={closeBackupCreate} width={520}>
-        <div style={{ padding: 12 }}>
-          <div style={{ fontWeight: 700, marginBottom: 8 }}>Créer une nouvelle sauvegarde ?</div>
-          <div className="muted" style={{ marginBottom: 12 }}>
-            Cette action crée une archive ZIP locale contenant la base de données et les métadonnées de configuration
-            (sans exposer les secrets en clair dans `config.json`).
-          </div>
-          <div className="formactions">
-            <button
-              className="btn btn-accent"
-              type="button"
-              onClick={handleBackupCreate}
-              disabled={backupCreateLoading || isBusy}
-            >
-              {backupCreateLoading ? "Sauvegarde..." : "Créer"}
-            </button>
-            <button className="btn" type="button" onClick={closeBackupCreate} disabled={backupCreateLoading}>
-              Annuler
-            </button>
-          </div>
-        </div>
-      </Modal>
-
-      <Modal open={backupRestoreOpen} title="Restaurer une sauvegarde" onClose={closeBackupRestore} width={640}>
-        <div className="backup-confirm-modal__content">
-          <div className="backup-confirm-modal__lead">Confirmer la restauration ?</div>
-          <div className="muted backup-confirm-modal__text">
-            Cette action remplace la base actuelle par la sauvegarde :
-            <strong className="backup-confirm-modal__name">{backupRestoreTarget?.name || "-"}</strong>
-            Un redémarrage de l'application sera requis après restauration.
-          </div>
-          {backupRestorePreviewLoading ? (
-            <div className="muted backup-confirm-modal__text">
-              Analyse de la sauvegarde en cours...
             </div>
-          ) : backupRestorePreview ? (
-            <>
-              <div className="backup-confirm-modal__text">
-                <strong>{wouldReencrypt}</strong> credential(s) seront re-chiffrees avec le trousseau courant.
+            <div className="indexer-card">
+              <div className="indexer-row indexer-row--settings">
+                <label className="indexer-title" htmlFor="backup-confirmation">Confirmer le mot de passe</label>
+                <div className="indexer-actions"><input id="backup-confirmation" type="password" autoComplete="new-password" required minLength={12} maxLength={1024} value={confirmation} onChange={e => setConfirmation(e.target.value)} /></div>
               </div>
-              <div className="backup-confirm-modal__text">
-                <strong>{wouldClear}</strong> credential(s) indechiffrables seront effacees.
-              </div>
-              {backupRestorePreview?.warning ? (
-                <div className="onboarding__warn" style={{ marginBottom: 12 }}>
-                  {backupRestorePreview.warning}
-                </div>
-              ) : null}
-            </>
-          ) : (
-            <div className="muted backup-confirm-modal__text">
-              Analyse de la sauvegarde indisponible. La restauration reste bloquee tant que la previsualisation n&apos;est pas chargee.
             </div>
-          )}
-          <div className="formactions">
-            <button
-              className="btn btn-danger"
-              type="button"
-              onClick={handleBackupRestore}
-              disabled={backupRestoreLoading || backupRestorePreviewLoading || isBusy || !restoreReady}
-            >
-              {backupRestoreLoading ? "Restauration..." : "Confirmer la restauration"}
-            </button>
-            <button className="btn" type="button" onClick={closeBackupRestore} disabled={backupRestoreLoading}>
-              Annuler
-            </button>
-          </div>
-        </div>
-      </Modal>
-
-      <Modal open={backupDeleteOpen} title="Supprimer une sauvegarde" onClose={closeBackupDelete} width={640}>
-        <div className="backup-confirm-modal__content">
-          <div className="backup-confirm-modal__lead">Confirmer la suppression ?</div>
-          <div className="muted backup-confirm-modal__text">
-            Cette action va supprimer la sauvegarde :
-            <strong className="backup-confirm-modal__name">{backupDeleteTarget?.name || "-"}</strong>
-            Cette action est définitive.
-          </div>
-          <div className="formactions">
-            <button className="btn btn-danger" type="button" onClick={handleBackupDelete} disabled={backupDeleteLoading || isBusy}>
-              {backupDeleteLoading ? "Suppression..." : "Supprimer"}
-            </button>
-            <button className="btn" type="button" onClick={closeBackupDelete} disabled={backupDeleteLoading}>
-              Annuler
-            </button>
-          </div>
-        </div>
-      </Modal>
-    </>
-  );
+            <div className="formactions"><button className="btn btn-accent" type="submit">{busy === "export" ? "Création…" : "Télécharger la sauvegarde"}</button></div>
+          </fieldset>
+        </form>
+      </section>
+      <section className="settings-card">
+        <div className="settings-card__title">Restaurer</div>
+        <p className="settings-help settings-help--spaced">Le compte administrateur, la politique HTTP/HTTPS et votre bibliothèque restent conservés.</p>
+        <form onSubmit={analyse}>
+          <fieldset disabled={!!busy} className="indexer-list configuration-backup-fields">
+            <div className="indexer-card">
+              <div className="indexer-row indexer-row--settings">
+                <label className="indexer-title" htmlFor="restore-file">Sauvegarde .feedarr</label>
+                <div className="indexer-actions"><input ref={fileInput} id="restore-file" type="file" accept=".feedarr" required onChange={e => { setFile(e.target.files?.[0] || null); setPreview(null); }} /></div>
+              </div>
+            </div>
+            <div className="indexer-card">
+              <div className="indexer-row indexer-row--settings">
+                <label className="indexer-title" htmlFor="restore-password">Mot de passe de la sauvegarde</label>
+                <div className="indexer-actions"><input id="restore-password" type="password" autoComplete="off" required minLength={12} maxLength={1024} value={restorePassword} onChange={e => { setRestorePassword(e.target.value); setPreview(null); }} /></div>
+              </div>
+            </div>
+            {fileError && <InlineNotice variant="error" message={fileError} />}
+            <div className="formactions"><button className="btn" type="submit" disabled={!!fileError}>{busy === "preview" ? "Analyse…" : "Analyser"}</button></div>
+          </fieldset>
+        </form>
+        {preview && <div className="indexer-card configuration-backup-summary" role="status">
+          <p>{preview.configuration.settings} sections de paramètres · {preview.configuration.sources} sources · {preview.configuration.indexerProviders} indexeurs · {preview.configuration.externalProviders + preview.configuration.applications} connexions</p>
+          <p className="settings-help settings-help--spaced">{preview.matchedSources} sources mises à jour · {preview.newSources} ajoutées · {preview.disabledSources} désactivées. Les données associées sont conservées.</p>
+          {preview.configuration.missingSecrets > 0 && <InlineNotice variant="warning" message="Certaines connexions n’ont pas de secret configuré dans cette sauvegarde." />}
+          <div className="formactions"><button className="btn btn-accent" type="button" disabled={!!busy} onClick={restore}>Confirmer la restauration</button><button className="btn" type="button" disabled={!!busy} onClick={() => setPreview(null)}>Annuler</button></div>
+        </div>}
+        {busy === "restore" && <InlineNotice variant="info" message="Restauration en cours…" />}
+      </section>
+    </div>
+  </div>;
 }

@@ -49,48 +49,80 @@ test("logout renders a touch-sized icon action with translated tooltip and acces
   } finally { globalThis.fetch = originalFetch; globalThis.document = originalDocument; await server.close(); }
 });
 
-test("rendered auth gate leaves incomplete setup mounted and unknown/error states stable", async () => {
-  const server = await createServer({ server: { middlewareMode: true, hmr: false, watch: null }, logLevel: "silent" });
-  const originalFetch = globalThis.fetch;
-  try {
-    const session = await server.ssrLoadModule("/src/auth/session.js");
-    const { default: AuthGate } = await server.ssrLoadModule("/src/auth/AuthGate.jsx");
-    const { Routes, Route } = await import("react-router-dom");
-    const render = () => renderToStaticMarkup(React.createElement(MemoryRouter, { initialEntries: ["/setup"] },
-      React.createElement(Routes, null, React.createElement(Route, { element: React.createElement(AuthGate) },
-        React.createElement(Route, { path: "/setup", element: React.createElement("div", null, "wizard-content") })))));
-    session.lockSession();
-    assert.match(render(), /Vérification de la session/);
-    assert.doesNotMatch(render(), /wizard-content/);
-    for (const authMode of ["strict", "smart"]) for (const authConfigured of [false, true]) {
-      globalThis.fetch = async () => new Response(JSON.stringify({ authRequired: true, authConfigured, authenticated: false, setupCompleted: false, authMode }));
-      await session.refreshSession();
-      assert.match(render(), /wizard-content/);
-    }
-    session.lockSession();
-    globalThis.fetch = async () => new Response("unavailable", { status: 500 });
-    await assert.rejects(session.refreshSession());
-    assert.match(render(), /Réessayer/);
-    assert.doesNotMatch(render(), /wizard-content/);
-  } finally { globalThis.fetch = originalFetch; await server.close(); }
-});
-
-test("configured incomplete setup shows wizard and reused login form together without leaving setup", async () => {
+test("auth gate keeps unknown and network failure states explicit", async () => {
   const server = await createServer({ server: { middlewareMode: true, hmr: false, watch: null }, logLevel: "silent" });
   const original = globalThis.fetch;
   try {
     const session = await server.ssrLoadModule("/src/auth/session.js");
-    globalThis.fetch = async () => new Response(JSON.stringify({ authRequired: true, authConfigured: true, authenticated: false, setupCompleted: false, webSessionAvailable: true }));
-    await session.refreshSession();
-    const { default: AuthGate } = await server.ssrLoadModule("/src/auth/AuthGate.jsx");
-    const { default: SetupShell } = await server.ssrLoadModule("/src/layout/SetupShell.jsx");
-    const { Routes, Route } = await import("react-router-dom");
-    const html = renderToStaticMarkup(React.createElement(MemoryRouter, { initialEntries: ["/setup"] }, React.createElement(Routes, null,
-      React.createElement(Route, { element: React.createElement(AuthGate) }, React.createElement(Route, { path: "/setup", element: React.createElement(SetupShell) },
-        React.createElement(Route, { index: true, element: React.createElement("div", null, "wizard-content") }))))));
-    assert.match(html, /wizard-content/);
-    assert.match(html, /auth-setup-login/);
-    assert.match(html, /action="\/api\/auth\/login"/);
-    assert.match(html, /autoComplete="current-password"/);
+    const { default: Gate } = await server.ssrLoadModule("/src/auth/AuthGate.jsx");
+    session.lockSession();
+    const render = () => renderToStaticMarkup(React.createElement(MemoryRouter, null, React.createElement(Gate)));
+    assert.match(render(), /Vérification de la session/);
+    globalThis.fetch = async () => new Response("offline", { status: 503 });
+    await assert.rejects(session.refreshSession());
+    assert.match(render(), /Réessayer/);
   } finally { globalThis.fetch = original; await server.close(); }
+});
+
+test("initial administrator shows a fixed-size countdown without the legacy wizard", async () => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false, watch: null }, logLevel: "silent" });
+  const original = globalThis.fetch;
+  try {
+    const session = await server.ssrLoadModule("/src/auth/session.js");
+    globalThis.fetch = async () => new Response(JSON.stringify({ authRequired: true, authConfigured: false, authenticated: false, initialAdminRequired: true, initializationRemainingSeconds: 300, secureTransport: true }));
+    await session.refreshSession();
+    const { default: Login } = await server.ssrLoadModule("/src/pages/Login.jsx");
+    const html = renderToStaticMarkup(React.createElement(Login, { createAdmin: true }));
+    assert.match(html, /Créer votre compte administrateur/);
+    assert.match(html, /action="\/api\/auth\/create-admin"/);
+    assert.match(html, /name="confirmation"/);
+    assert.doesNotMatch(html, /name="ownershipToken"/);
+    assert.match(html, /role="timer"/);
+    assert.match(html, /05:00/);
+    assert.match(html, /aria-valuemax="300"/);
+    assert.doesNotMatch(html, /is-expired/);
+    assert.doesNotMatch(html, /bootstrap|secret initial/i);
+    assert.doesNotMatch(html, /name="rememberMe"/);
+  } finally { globalThis.fetch = original; await server.close(); }
+});
+
+
+test("expired initialization renders restart instructions in French and English with an inert form", async () => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false, watch: null }, logLevel: "silent" });
+  const originalFetch = globalThis.fetch, originalDocument = globalThis.document;
+  try {
+    const session = await server.ssrLoadModule("/src/auth/session.js");
+    globalThis.fetch = async () => new Response(JSON.stringify({ authRequired: true, authConfigured: false, authenticated: false, initialAdminRequired: true, initializationRemainingSeconds: 0 }));
+    await session.refreshSession();
+    const { default: Login } = await server.ssrLoadModule("/src/pages/Login.jsx");
+    for (const [language, title] of [["fr-FR", "Initialisation expirée"], ["en-US", "Initialization expired"]]) {
+      globalThis.document = { documentElement: { getAttribute: () => language } };
+      const html = renderToStaticMarkup(React.createElement(Login, { createAdmin: true }));
+      assert.ok(html.includes(title));
+      assert.match(html, /is-expired/);
+      assert.match(html, /00:00/);
+      assert.match(html, /aria-hidden="true" inert=""/);
+      assert.match(html, /Docker/);
+      assert.doesNotMatch(html, /name="ownershipToken"/);
+    }
+  } finally { globalThis.fetch = originalFetch; globalThis.document = originalDocument; await server.close(); }
+});
+
+
+test("mounted countdown transitions to expiry, focuses its title, and refresh cannot reopen it", async () => {
+  const { fixture, app } = await import("../test/authDomFixture.mjs");
+  const { act } = await import("react");
+  const started = performance.now();
+  const fetcher = async () => new Response(JSON.stringify({ authRequired: true, authConfigured: false, authenticated: false, initialAdminRequired: true, initializationRemainingSeconds: performance.now() - started < 1000 ? 1 : 0 }));
+  const f = await fixture(fetcher, "/create-admin");
+  try {
+    await f.waitFor(() => document.querySelector('[role="timer"]')?.textContent === "00:01");
+    await f.waitFor(() => document.querySelector(".auth-initialization-body.is-expired"));
+    assert.equal(document.querySelector('[role="timer"]').textContent, "00:00");
+    assert.equal(document.activeElement.id, "login-title");
+    assert.ok(document.querySelector("form").hasAttribute("inert"));
+    await act(async () => { await app.refreshSession({ force: true }); });
+    assert.ok(document.querySelector(".auth-initialization-body.is-expired"));
+    assert.equal(app.getSessionSnapshot().state.initializationRemainingSeconds, 0);
+  } finally { await f.close(); }
 });

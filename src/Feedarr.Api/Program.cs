@@ -1,4 +1,5 @@
-using Microsoft.Extensions.Options;
+using Feedarr.Api.Services.Matching;
+using Feedarr.Api.Services.Matching.Replay;
 using Dapper;
 using Feedarr.Api.Data;
 using Feedarr.Api.Data.Repositories;
@@ -34,6 +35,7 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.DataProtection.XmlEncryption;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.Extensions.Options;
 using System.Data;
 using System.Diagnostics;
 using System.Globalization;
@@ -43,10 +45,9 @@ using System.Text.Json;
 using System.Threading.RateLimiting;
 using Feedarr.Api.Services.Resilience;
 
+var initializationStartedTimestamp = TimeProvider.System.GetTimestamp();
 var builder = WebApplication.CreateBuilder(args);
-// Default false: in a reverse-proxy setup the proxy owns TLS.
-// Set App:Security:EnforceHttps=true only if ASP.NET Core terminates TLS directly.
-var enforceHttps = builder.Configuration.GetValue("App:Security:EnforceHttps", false);
+// The persisted transport policy controls private access, independently of TLS termination.
 var emitSecurityHeaders = builder.Configuration.GetValue("App:Security:EmitSecurityHeaders", true);
 // Allows self-signed / invalid TLS certs for internal services (Sonarr, Radarr, Jackett, etc.).
 // SECURITY: leave false in production. Only enable on home-lab setups with self-signed certs.
@@ -64,6 +65,14 @@ var configuredDataDir = builder.Configuration.GetValue<string>("App:DataDir") ??
 var dataDirPath = Path.IsPathRooted(configuredDataDir)
     ? configuredDataDir
     : Path.GetFullPath(Path.Combine(builder.Environment.ContentRootPath, configuredDataDir));
+// Inspect existing data before locks, keys, migrations or any data-directory writes.
+StartupDatabaseGuard.Validate(Path.Combine(dataDirPath,
+    builder.Configuration.GetValue<string>("App:DbFileName") ?? "feedarr.db"));
+if (args.Contains("--check-data-compatibility", StringComparer.Ordinal)) return;
+// Must precede DataProtection, DI construction, migrations, workers and HTTP.
+Directory.CreateDirectory(dataDirPath);
+using var databaseProcessLease = new FileStream(Path.Combine(dataDirPath, "feedarr.process.lock"),
+    FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
 var keysPath = Path.Combine(dataDirPath, "keys");
 Directory.CreateDirectory(keysPath);
 MigrateLegacyDataProtectionKeys(Path.Combine(AppContext.BaseDirectory, "Data", "keys"), keysPath);
@@ -74,6 +83,8 @@ var dataProtectionBuilder = builder.Services.AddDataProtection()
 
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
 {
+    options.KnownProxies.Clear();
+    options.KnownNetworks.Clear();
     options.ForwardedHeaders =
         ForwardedHeaders.XForwardedFor |
         ForwardedHeaders.XForwardedProto |
@@ -94,6 +105,10 @@ builder.Services.Configure<ForwardedHeadersOptions>(options =>
 
         options.KnownNetworks.Add(parsedNetwork);
     }
+
+    // Empty trust lists mean trust-all in ASP.NET Core: disable processing instead.
+    if (options.KnownProxies.Count == 0 && options.KnownNetworks.Count == 0)
+        options.ForwardedHeaders = ForwardedHeaders.None;
 });
 
 // Chiffrement des master keys selon la plateforme
@@ -138,7 +153,8 @@ SqlMapper.AddTypeHandler(new SqliteInt32Handler());
 SqlMapper.AddTypeHandler(new SqliteNullableInt32Handler());
 
 // Options + DB
-builder.Services.Configure<AppOptions>(builder.Configuration.GetSection("App"));
+builder.Services.AddOptions<AppOptions>().Bind(builder.Configuration.GetSection("App"))
+    .ValidateOnStart();
 builder.Services.Configure<PosterFetchOptions>(builder.Configuration.GetSection("PosterFetch"));
 builder.Services.Configure<ProviderStatsFlushOptions>(builder.Configuration.GetSection("App:ProviderStatsFlush"));
 builder.Services.Configure<UpdatesOptions>(builder.Configuration.GetSection("App:Updates"));
@@ -147,6 +163,7 @@ builder.Services.Configure<BasicAuthThrottleOptions>(builder.Configuration.GetSe
 builder.Services.AddSingleton<Db>();
 builder.Services.AddSingleton<MigrationsRunner>();
 builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddSingleton(new InitialAdminWindow(TimeProvider.System, initializationStartedTimestamp));
 
 // Security - API Key Encryption
 builder.Services.AddSingleton<IApiKeyProtectionService, ApiKeyProtectionService>();
@@ -178,12 +195,11 @@ builder.Services.AddSingleton<SystemStatusCacheService>();
 builder.Services.AddSingleton<ProviderStatsService>();
 builder.Services.AddSingleton<ApiRequestMetricsService>();
 builder.Services.AddSingleton<BackupExecutionCoordinator>();
-builder.Services.AddSingleton<BackupValidationService>();
-builder.Services.AddSingleton<BackupService>();
+builder.Services.AddSingleton<Feedarr.Api.Services.Backup.Configuration.ConfigurationArchiveService>();
+builder.Services.AddSingleton<Feedarr.Api.Services.Backup.Configuration.ConfigurationRestoreService>();
 builder.Services.AddSingleton<UnifiedCategoryService>();
 builder.Services.AddSingleton<UnifiedCategoryResolver>();
 builder.Services.AddMemoryCache();
-builder.Services.AddSingleton<BootstrapTokenService>();
 builder.Services.AddSingleton<WebSessionService>();
 builder.Services.AddSingleton<AuthThrottleService>();
 builder.Services.AddSingleton<CategoryRecommendationService>();
@@ -191,7 +207,6 @@ builder.Services.AddSingleton<ExternalProviderRegistry>();
 builder.Services.AddSingleton<ActiveExternalProviderConfigResolver>();
 builder.Services.AddSingleton<IExternalProviderLimiter, ExternalProviderLimiter>();
 builder.Services.AddSingleton<ExternalProviderTestService>();
-builder.Services.AddHostedService<BasicAuthTransportSecurityStartupService>();
 builder.Services.AddHostedService<ExternalProvidersBootstrapService>();
 builder.Services.AddHostedService<RssSyncHostedService>();
 builder.Services.AddHostedService<ProviderStatsFlushHostedService>();
@@ -203,6 +218,8 @@ builder.Services.AddSingleton<AudioMatchingStrategy>();
 builder.Services.AddSingleton<GenericMatchingStrategy>();
 builder.Services.AddSingleton<PosterMatchingOrchestrator>();
 builder.Services.AddSingleton<PosterThumbService>();
+builder.Services.AddSingleton<MatchingReplayReader>();
+builder.Services.AddSingleton<MatchingReplayService>();
 builder.Services.AddSingleton<PosterFetchService>();
 builder.Services.AddSingleton<IPosterFileStore, PosterFileStore>();
 builder.Services.AddSingleton<PosterMatchCacheService>();
@@ -228,6 +245,8 @@ builder.Services.AddSingleton<RequestTmdbResolverService>();
 builder.Services.AddSingleton<RequestTmdbBackfillService>();
 builder.Services.AddSingleton<TmdbMetadataBackfillService>();
 builder.Services.AddSingleton<RetentionService>();
+builder.Services.AddSingleton<HistoryMaintenanceWorker>();
+builder.Services.AddHostedService<HistoryMaintenanceWorker>(sp => sp.GetRequiredService<HistoryMaintenanceWorker>());
 builder.Services.AddSingleton<ReleaseInfoService>();
 builder.Services.AddSingleton<SetupStateService>();
 builder.Services.AddSingleton<StorageUsageCacheService>();
@@ -237,7 +256,7 @@ builder.Services.AddHttpClient("github-updates", c =>
 {
     c.Timeout = TimeSpan.FromSeconds(30);
     c.DefaultRequestHeaders.UserAgent.ParseAdd("Feedarr/1.0");
-});
+}).UsePublicProviderTransport();
 
 builder.Services.AddHttpClient("torrent-download", c =>
 {
@@ -248,19 +267,30 @@ builder.Services.AddHttpClient("torrent-download", c =>
     AllowAutoRedirect = false,
     UseProxy = false,
     ConnectCallback = (connection, ct) => sp.GetRequiredService<ValidatedOutboundConnector>()
-        .ConnectAsync(connection.DnsEndPoint.Host, connection.DnsEndPoint.Port, OutboundDestinationContext.Strict, ct),
+        .ConnectAsync(connection.DnsEndPoint.Host, connection.DnsEndPoint.Port, OutboundDestinationContext.TrustedIntegration, ct),
     SslOptions = new System.Net.Security.SslClientAuthenticationOptions
     {
         RemoteCertificateValidationCallback = allowInvalidCerts ? (_, _, _, _) => true : null
     }
-}).AddHttpMessageHandler<ProtocolDowngradeRedirectHandler>()
-  .AddHttpMessageHandler<SsrfGuardHandler>();
+}).AddHttpMessageHandler(sp => new ProtocolDowngradeRedirectHandler(sp.GetRequiredService<OutboundDestinationPolicy>(), OutboundDestinationContext.TrustedIntegration))
+  .AddHttpMessageHandler(sp => new SsrfGuardHandler(sp.GetRequiredService<OutboundDestinationPolicy>(), sp.GetRequiredService<IOutboundDnsResolver>(), OutboundDestinationContext.TrustedIntegration));
+
+// RSS downloads remain public-only even when private integrations are trusted elsewhere.
+builder.Services.AddHttpClient("rss-torrent-download", c =>
+{
+    c.Timeout = TimeSpan.FromSeconds(60);
+    c.DefaultRequestHeaders.UserAgent.ParseAdd("Feedarr/1.0");
+}).RemoveAllLoggers().ConfigurePrimaryHttpMessageHandler(sp => new SocketsHttpHandler
+{
+    AllowAutoRedirect = false,
+    UseProxy = false,
+    ConnectCallback = (connection, ct) => sp.GetRequiredService<ValidatedOutboundConnector>()
+        .ConnectAsync(connection.DnsEndPoint.Host, connection.DnsEndPoint.Port, OutboundDestinationContext.Strict, ct)
+}).AddHttpMessageHandler(sp => new ProtocolDowngradeRedirectHandler(sp.GetRequiredService<OutboundDestinationPolicy>(), OutboundDestinationContext.Strict))
+  .AddHttpMessageHandler(sp => new SsrfGuardHandler(sp.GetRequiredService<OutboundDestinationPolicy>(), sp.GetRequiredService<IOutboundDnsResolver>(), OutboundDestinationContext.Strict));
 
 // Resilience: transient retry handler for external HTTP clients
 builder.Services.AddTransient<TransientHttpRetryHandler>();
-builder.Services.AddTransient<ProtocolDowngradeRedirectHandler>();
-// SSRF guard: DNS re-validates the destination before each call on user-configurable clients
-builder.Services.AddTransient<SsrfGuardHandler>();
 builder.Services.AddOptions<OutboundSecurityOptions>()
     .Bind(builder.Configuration.GetSection("App:Security")).ValidateOnStart();
 builder.Services.AddSingleton<Microsoft.Extensions.Options.IValidateOptions<OutboundSecurityOptions>, OutboundSecurityOptionsValidator>();
@@ -303,14 +333,40 @@ builder.Services.AddHttpClient<TorznabClient>(c =>
   .AddHttpMessageHandler(sp => new ProtocolDowngradeRedirectHandler(sp.GetRequiredService<OutboundDestinationPolicy>(), OutboundDestinationContext.TrustedIntegration))
   .AddHttpMessageHandler(sp => new SsrfGuardHandler(sp.GetRequiredService<OutboundDestinationPolicy>(), sp.GetRequiredService<IOutboundDnsResolver>(), OutboundDestinationContext.TrustedIntegration));
 
+builder.Services.AddSingleton<DirectRssRepository>();
+builder.Services.AddTransient<Feedarr.Api.Services.DirectRss.DirectRssSyncService>();
+// Direct RSS uses the strict destination policy and never logs signed request URIs.
+builder.Services.AddSingleton<Feedarr.Api.Services.DirectRss.DirectRssParser>();
+builder.Services.AddHttpClient<Feedarr.Api.Services.DirectRss.DirectRssClient>(c =>
+{
+    c.Timeout = TimeSpan.FromSeconds(45);
+    c.DefaultRequestHeaders.UserAgent.ParseAdd("Feedarr/1.0");
+}).RemoveAllLoggers().ConfigurePrimaryHttpMessageHandler(sp => new SocketsHttpHandler
+{
+    AllowAutoRedirect = false,
+    UseProxy = false,
+    ConnectCallback = (connection, ct) => sp.GetRequiredService<ValidatedOutboundConnector>()
+        .ConnectAsync(connection.DnsEndPoint.Host, connection.DnsEndPoint.Port, OutboundDestinationContext.Strict, ct)
+}).AddHttpMessageHandler(sp => new ProtocolDowngradeRedirectHandler(sp.GetRequiredService<OutboundDestinationPolicy>(), OutboundDestinationContext.Strict))
+  .AddHttpMessageHandler(sp => new SsrfGuardHandler(sp.GetRequiredService<OutboundDestinationPolicy>(), sp.GetRequiredService<IOutboundDnsResolver>(), OutboundDestinationContext.Strict));
+
 // TMDB
 builder.Services.AddHttpClient<TmdbClient>(c =>
 {
     c.Timeout = TimeSpan.FromSeconds(30);
     c.BaseAddress = new Uri("https://api.themoviedb.org/3/");
     c.DefaultRequestHeaders.UserAgent.ParseAdd("Feedarr/1.0");
-}).AddHttpMessageHandler<ProviderCircuitBreakerHandler>()
+}).RemoveAllLoggers().UsePublicProviderTransport()
+  .AddHttpMessageHandler<ProviderCircuitBreakerHandler>()
   .AddHttpMessageHandler<TransientHttpRetryHandler>();
+
+// Diagnostic replay only: same SSRF/validated connector policy, no statistics, retries or URL logging.
+builder.Services.AddTransient<ReplayBudgetHandler>();
+builder.Services.AddHttpClient("tmdb-matching-replay", c =>
+{
+    c.Timeout = TimeSpan.FromSeconds(20);
+    c.DefaultRequestHeaders.UserAgent.ParseAdd("Feedarr/1.0");
+}).RemoveAllLoggers().UsePublicProviderTransport().AddHttpMessageHandler<ReplayBudgetHandler>();
 
 // Fanart
 builder.Services.AddHttpClient<FanartClient>(c =>
@@ -318,15 +374,18 @@ builder.Services.AddHttpClient<FanartClient>(c =>
     c.Timeout = TimeSpan.FromSeconds(25);
     c.BaseAddress = new Uri("https://webservice.fanart.tv/v3/");
     c.DefaultRequestHeaders.UserAgent.ParseAdd("Feedarr/1.0");
-}).AddHttpMessageHandler<ProviderCircuitBreakerHandler>()
+}).UsePublicProviderTransport()
+  .AddHttpMessageHandler<ProviderCircuitBreakerHandler>()
   .AddHttpMessageHandler<TransientHttpRetryHandler>();
 
 // IGDB
+builder.Services.AddSingleton<IgdbMatchingState>();
 builder.Services.AddHttpClient<IgdbClient>(c =>
 {
     c.Timeout = TimeSpan.FromSeconds(25);
     c.DefaultRequestHeaders.UserAgent.ParseAdd("Feedarr/1.0");
-}).AddHttpMessageHandler<ProviderCircuitBreakerHandler>()
+}).UsePublicProviderTransport()
+  .AddHttpMessageHandler<ProviderCircuitBreakerHandler>()
   .AddHttpMessageHandler<TransientHttpRetryHandler>();
 
 // TVmaze
@@ -335,7 +394,8 @@ builder.Services.AddHttpClient<TvMazeClient>(c =>
     c.Timeout = TimeSpan.FromSeconds(20);
     c.BaseAddress = new Uri("https://api.tvmaze.com/");
     c.DefaultRequestHeaders.UserAgent.ParseAdd("Feedarr/1.0");
-}).AddHttpMessageHandler<ProviderCircuitBreakerHandler>()
+}).UsePublicProviderTransport()
+  .AddHttpMessageHandler<ProviderCircuitBreakerHandler>()
   .AddHttpMessageHandler<TransientHttpRetryHandler>();
 
 // Jikan
@@ -344,7 +404,8 @@ builder.Services.AddHttpClient<JikanClient>(c =>
     c.Timeout = TimeSpan.FromSeconds(20);
     c.BaseAddress = new Uri("https://api.jikan.moe/v4/");
     c.DefaultRequestHeaders.UserAgent.ParseAdd("Feedarr/1.0");
-}).AddHttpMessageHandler<ProviderCircuitBreakerHandler>()
+}).UsePublicProviderTransport()
+  .AddHttpMessageHandler<ProviderCircuitBreakerHandler>()
   .AddHttpMessageHandler<TransientHttpRetryHandler>();
 
 // Google Books
@@ -353,7 +414,8 @@ builder.Services.AddHttpClient<GoogleBooksClient>(c =>
     c.Timeout = TimeSpan.FromSeconds(20);
     c.BaseAddress = new Uri("https://www.googleapis.com/books/v1/");
     c.DefaultRequestHeaders.UserAgent.ParseAdd("Feedarr/1.0");
-}).AddHttpMessageHandler<ProviderCircuitBreakerHandler>()
+}).UsePublicProviderTransport()
+  .AddHttpMessageHandler<ProviderCircuitBreakerHandler>()
   .AddHttpMessageHandler<TransientHttpRetryHandler>();
 
 // TheAudioDB
@@ -362,7 +424,8 @@ builder.Services.AddHttpClient<TheAudioDbClient>(c =>
     c.Timeout = TimeSpan.FromSeconds(20);
     c.BaseAddress = new Uri("https://www.theaudiodb.com/api/v1/json/");
     c.DefaultRequestHeaders.UserAgent.ParseAdd("Feedarr/1.0");
-}).AddHttpMessageHandler<ProviderCircuitBreakerHandler>()
+}).UsePublicProviderTransport()
+  .AddHttpMessageHandler<ProviderCircuitBreakerHandler>()
   .AddHttpMessageHandler<TransientHttpRetryHandler>();
 
 // Comic Vine
@@ -371,7 +434,8 @@ builder.Services.AddHttpClient<ComicVineClient>(c =>
     c.Timeout = TimeSpan.FromSeconds(20);
     c.BaseAddress = new Uri("https://comicvine.gamespot.com/api/");
     c.DefaultRequestHeaders.UserAgent.ParseAdd("Feedarr/1.0");
-}).AddHttpMessageHandler<ProviderCircuitBreakerHandler>()
+}).UsePublicProviderTransport()
+  .AddHttpMessageHandler<ProviderCircuitBreakerHandler>()
   .AddHttpMessageHandler<TransientHttpRetryHandler>();
 
 // Open Library — free, no API key required
@@ -381,7 +445,8 @@ builder.Services.AddHttpClient<OpenLibraryClient>(c =>
     c.BaseAddress = new Uri("https://openlibrary.org/");
     c.DefaultRequestHeaders.UserAgent.ParseAdd("Feedarr/1.0 ( https://github.com/Guizmos/feedarr )");
     c.DefaultRequestHeaders.Accept.ParseAdd("application/json");
-}).AddHttpMessageHandler<ProviderCircuitBreakerHandler>()
+}).UsePublicProviderTransport()
+  .AddHttpMessageHandler<ProviderCircuitBreakerHandler>()
   .AddHttpMessageHandler<TransientHttpRetryHandler>();
 
 // MusicBrainz — no API key required, User-Agent mandatory
@@ -390,8 +455,14 @@ builder.Services.AddHttpClient<MusicBrainzClient>(c =>
     c.Timeout = TimeSpan.FromSeconds(25);
     c.DefaultRequestHeaders.UserAgent.ParseAdd("Feedarr/1.0 ( https://github.com/Guizmos/feedarr )");
     c.DefaultRequestHeaders.Accept.ParseAdd("application/json");
-}).AddHttpMessageHandler<ProviderCircuitBreakerHandler>()
+}).UsePublicProviderTransport()
+  .AddHttpMessageHandler<ProviderCircuitBreakerHandler>()
   .AddHttpMessageHandler<TransientHttpRetryHandler>();
+
+builder.Services.AddSingleton<RawgAuthenticationState>();
+
+// Authenticated RAWG URLs must never reach HttpClient's default URI loggers.
+builder.Services.AddHttpClient("rawg-connection-test").RemoveAllLoggers().UsePublicProviderTransport();
 
 // RAWG — free tier API key required (rawg.io/apidocs)
 builder.Services.AddHttpClient<RawgClient>(c =>
@@ -399,7 +470,8 @@ builder.Services.AddHttpClient<RawgClient>(c =>
     c.Timeout = TimeSpan.FromSeconds(20);
     c.BaseAddress = new Uri("https://api.rawg.io/api/");
     c.DefaultRequestHeaders.UserAgent.ParseAdd("Feedarr/1.0");
-}).AddHttpMessageHandler<ProviderCircuitBreakerHandler>()
+}).RemoveAllLoggers().UsePublicProviderTransport()
+  .AddHttpMessageHandler<ProviderCircuitBreakerHandler>()
   .AddHttpMessageHandler<TransientHttpRetryHandler>();
 
 // Sonarr
@@ -555,25 +627,11 @@ builder.Services.AddRateLimiter(options =>
         }
     };
 
-    // Strict rate limit on bootstrap-token issuance: 5 per minute per IP.
-    // Prevents brute-forcing the X-Bootstrap-Secret header.
-    var bootstrapTokenRateLimit = Math.Max(1, builder.Configuration.GetValue("App:RateLimit:BootstrapToken:PermitLimit", 5));
-    var bootstrapTokenWindowSeconds = Math.Clamp(builder.Configuration.GetValue("App:RateLimit:BootstrapToken:WindowSeconds", 60), 10, 3600);
-    options.AddPolicy("bootstrap-token", httpContext =>
-    {
-        var ip = httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
-        return RateLimitPartition.GetFixedWindowLimiter(
-            $"bootstrap:{ip}",
-            _ => new FixedWindowRateLimiterOptions
-            {
-                PermitLimit = bootstrapTokenRateLimit,
-                Window = TimeSpan.FromSeconds(bootstrapTokenWindowSeconds),
-                QueueLimit = 0,
-                AutoReplenishment = true
-            });
-    });
-
     WebSessionSecurity.AddLoginRateLimit(options);
+
+    options.AddPolicy("configuration-backup", httpContext => RateLimitPartition.GetFixedWindowLimiter(
+        httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 6, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
 
     options.AddPolicy("stats-heavy", httpContext =>
     {
@@ -622,27 +680,11 @@ builder.Services.AddRateLimiter(options =>
 
 var app = builder.Build();
 
-var forwardedOptions = app.Services.GetRequiredService<IOptions<ForwardedHeadersOptions>>().Value;
-app.Use((context, next) =>
-{
-    SmartAuthPolicy.CaptureConnection(context, forwardedOptions);
-    return next(context);
-});
 app.UseForwardedHeaders();
 
 // Correlation ID: must run early so downstream middleware and controllers
 // can read HttpContext.Items[CorrelationIdKey] and find it in log scopes.
 app.UseMiddleware<Feedarr.Api.Middleware.CorrelationIdMiddleware>();
-
-if (!app.Environment.IsDevelopment())
-{
-    app.UseHsts();
-}
-
-if (enforceHttps)
-{
-    app.UseHttpsRedirection();
-}
 
 if (emitSecurityHeaders)
 {
@@ -774,7 +816,7 @@ app.UseMiddleware<BasicAuthMiddleware>();
 // origins/referers, and requires an explicit trusted header for non-browser clients.
 app.UseMiddleware<AntiCsrfOriginMiddleware>();
 
-// Diagnostics may only observe requests already authorized by Basic/Smart Auth.
+// Diagnostics may only observe requests already authorized by administrator authentication.
 app.UseMiddleware<Feedarr.Api.Middleware.DownloadDiagnosticsMiddleware>();
 
 // Response compression (Brotli preferred, Gzip fallback).
@@ -790,9 +832,9 @@ var db = app.Services.GetRequiredService<Db>();
 db.EnsureWalMode();
 app.Services.GetRequiredService<MigrationsRunner>().Run();
 
+
 // Migrate existing API keys to encrypted format
 await app.Services.GetRequiredService<ApiKeyMigrationService>().MigrateAsync();
-app.Services.GetRequiredService<BackupService>().InitializeForStartup();
 
 // Build fingerprint — visible dans les logs au démarrage pour confirmer que le bon binaire tourne.
 // Chercher : [BUILD] CATS_STANDARDONLY_V2

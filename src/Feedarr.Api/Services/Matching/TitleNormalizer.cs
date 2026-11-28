@@ -68,6 +68,11 @@ public static class TitleNormalizer
         return result;
     }
 
+    // Comparison variant only: preserve canonical keys and the existing spaced form
+    // (l.ecluse / l'écluse) while also supporting omissions (Handmaids / Handmaid's).
+    internal static string NormalizeApostropheOmissions(string input) => NormalizeTitleStrict(
+        Regex.Replace(input, @"(?<=\p{L})['’ʼ](?=\p{L})", ""));
+
     /// <summary>
     /// Retourne des variantes utiles pour le matching (stricte + agressive).
     /// </summary>
@@ -88,7 +93,7 @@ public static class TitleNormalizer
     public static string RemoveDiacritics(string input)
     {
         if (string.IsNullOrEmpty(input)) return input;
-        var normalized = input.Normalize(NormalizationForm.FormD);
+        var normalized = input.Replace("œ", "oe").Replace("Œ", "OE").Normalize(NormalizationForm.FormD);
         var sb = new StringBuilder(normalized.Length);
         foreach (var c in normalized)
         {

@@ -1,5 +1,9 @@
-import React from "react";
+import React, { useState } from "react";
+import MatchingReplayPanel from "./MatchingReplayPanel.jsx";
+import HistoryRetentionMaintenance from "./HistoryRetentionMaintenance.jsx";
+import AutomaticHistoryMaintenance from "./AutomaticHistoryMaintenance.jsx";
 import Modal from "../../ui/Modal.jsx";
+import StatTab from "../../ui/StatTab.jsx";
 import AppIcon from "../../ui/AppIcon.jsx";
 import { fmtBytes } from "./settingsUtils.js";
 import { getMaintenancePerformanceNotice, getVisibleMaintenanceProviderRows } from "./hooks/useMaintenanceSettings.js";
@@ -24,7 +28,6 @@ function ActionRow({ label, description, buttonLabel, loadingLabel, loading, dis
       <div className="indexer-row indexer-row--settings">
         <div>
           <span className="indexer-title">{label}</span>
-          {description && <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>{description}</div>}
           {result && <div className="muted" style={{ fontSize: 12, marginTop: 4, color: "var(--success, #4caf50)" }}>{result}</div>}
         </div>
         <div className="indexer-actions">
@@ -34,6 +37,7 @@ function ActionRow({ label, description, buttonLabel, loadingLabel, loading, dis
           </button>
         </div>
       </div>
+      {description && <p className="settings-help">{description}</p>}
     </div>
   );
 }
@@ -58,7 +62,6 @@ function AdvancedSelectRow({
             {title}
             {suffix && <span className="maintenance-advanced__suffix">{suffix}</span>}
           </span>
-          {hint && <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>{hint}</div>}
         </div>
         <div className="indexer-actions">
           {dirty && <span className="indexer-status">À sauvegarder</span>}
@@ -71,6 +74,7 @@ function AdvancedSelectRow({
           </select>
         </div>
       </div>
+      {hint && <p className="settings-help">{hint}</p>}
       {error && <div className="settings-help" style={{ color: "var(--danger, #ef4444)" }}>{error}</div>}
     </div>
   );
@@ -92,6 +96,34 @@ const MANUAL_PROVIDER_ROWS = [
   { key: "tvmaze", title: "TVMaze", max: 2, errorKey: "providerConcurrencyManual.tvmaze" },
   { key: "others", title: "Autres", max: 2, errorKey: "providerConcurrencyManual.others", alwaysVisible: true },
 ];
+
+const maintenanceTabs = [
+  ["general", "Général", "2 sections", "État et automatisation"],
+  ["database", "Base de données", "SQLite", "Stockage et optimisation"],
+  ["posters", "Posters", "Affiches locales", "Cache et nettoyage"],
+  ["history", "Historique", "Rétention", "Entités et cache"],
+  ["advanced", "Avancés", "Diagnostics", "Outils techniques"],
+];
+
+function MaintenanceCard({ title, children }) {
+  return <section className="settings-card">
+    <div className="settings-card__title">{title}</div>
+    <div className="indexer-list">{children}</div>
+  </section>;
+}
+
+function StatisticsRows({ loading, items }) {
+  if (loading) return <p className="settings-help">Chargement…</p>;
+  if (!items) return <p className="settings-help">Statistiques indisponibles.</p>;
+  return items.map(([label, value]) => (
+    <div className="indexer-card" key={label}>
+      <div className="indexer-row indexer-row--settings">
+        <span className="indexer-title">{label}</span>
+        <div className="indexer-actions">{value}</div>
+      </div>
+    </div>
+  ));
+}
 
 export default function SettingsMaintenance({
   // Cache
@@ -115,6 +147,7 @@ export default function SettingsMaintenance({
   duplicatesPurgeOpen, setDuplicatesPurgeOpen, duplicatesPurgeLoading, handlePurgeDuplicates,
   // Advanced maintenance settings
   maintenanceSettings,
+  maintenanceSettingsLoaded,
   setMaintenanceSettings,
   initialMaintenanceSettings,
   maintenanceFieldErrors,
@@ -122,9 +155,12 @@ export default function SettingsMaintenance({
   maintenancePulseKinds,
   restoreRecommendedDefaults,
 }) {
-  const anyLoading = clearCacheLoading || purgeSelectiveLoading || vacuumLoading
+  const [activeTab, setActiveTab] = useState("general");
+  const [historyBusy, setHistoryBusy] = useState(false);
+  const otherLoading = clearCacheLoading || purgeSelectiveLoading || vacuumLoading
     || cleanupPostersLoading || testProvidersLoading || reparseLoading
     || duplicatesLoading || duplicatesPurgeLoading;
+  const anyLoading = otherLoading || historyBusy;
   const notice = getMaintenancePerformanceNotice(maintenanceSettings);
   const advancedEnabled = !!maintenanceSettings?.maintenanceAdvancedOptionsEnabled;
   const manualRateLimits = maintenanceSettings?.providerRateLimitMode === "manual";
@@ -177,153 +213,46 @@ export default function SettingsMaintenance({
   };
 
   return (
-    <>
-      {advancedEnabled && (
-        <div className="settings-card settings-card--full" id="maintenance-advanced">
-          <div className="settings-card__head">
-            <div>
-              <div className="settings-card__title">Performance &amp; Concurrence</div>
-              <div className="maintenance-advanced__intro">
-                <span className="maintenance-advanced__badge">Avancé</span>
-                <span className="maintenance-advanced__introText">Ajuste ces paramètres par petits pas. Des valeurs agressives peuvent augmenter la charge SQLite, réseau et disque.</span>
-              </div>
-            </div>
-            <div className="settings-card__actions">
-              <button className="btn" type="button" onClick={restoreRecommendedDefaults}>
-                Restaurer valeurs recommandées
-              </button>
-            </div>
-          </div>
+    <section className="system-section settings-grid">
+      <div className="card-row card-row-fourth" style={{ marginBottom: 0 }}>
+        {maintenanceTabs.map(([id, label, value, sub]) => (
+          <StatTab key={id} id={id} label={label} value={value} sub={sub} active={activeTab} onClick={setActiveTab} />
+        ))}
+      </div>
 
-          {maintenanceSaveError && (
-            <div className="errorbox" style={{ marginBottom: 12 }}>
-              <div className="errorbox__title">Erreur</div>
-              <div className="muted">{maintenanceSaveError}</div>
-            </div>
-          )}
-
-          <div className="indexer-list">
-            <AdvancedSelectRow
-              title="Sync sources max concurrency"
-              hint="Pilote directement la sync parallèle des sources déjà active côté backend."
-              value={maintenanceSettings.syncSourcesMaxConcurrency}
-              onChange={(e) => setMaintenanceSettings((current) => ({ ...current, syncSourcesMaxConcurrency: Number(e.target.value) }))}
-              options={[1, 2, 3, 4].map((value) => ({ value, label: String(value) }))}
-              dirty={isDirty("maintenance.syncSourcesMaxConcurrency")}
-              pulseClass={pulseClass("maintenance.syncSourcesMaxConcurrency")}
-              error={maintenanceFieldErrors?.syncSourcesMaxConcurrency}
-            />
-
-            <AdvancedSelectRow
-              title="Poster workers"
-              hint="Valeur persistée pour les prochaines étapes, sans effet runtime pour l'instant."
-              value={maintenanceSettings.posterWorkers}
-              onChange={(e) => setMaintenanceSettings((current) => ({ ...current, posterWorkers: Number(e.target.value) }))}
-              options={[1, 2].map((value) => ({ value, label: String(value) }))}
-              dirty={isDirty("maintenance.posterWorkers")}
-              pulseClass={pulseClass("maintenance.posterWorkers")}
-              error={maintenanceFieldErrors?.posterWorkers}
-            />
-
-            <AdvancedSelectRow
-              title="Rate-limit providers"
-              hint="Mode simple global pour préparer les limiteurs par provider."
-              value={maintenanceSettings.providerRateLimitMode}
-              onChange={(e) => setMaintenanceSettings((current) => ({ ...current, providerRateLimitMode: e.target.value }))}
-              options={[
-                { value: "auto", label: "Auto" },
-                { value: "manual", label: "Manuel" },
-              ]}
-              dirty={isDirty("maintenance.providerRateLimitMode")}
-              pulseClass={pulseClass("maintenance.providerRateLimitMode")}
-              error={maintenanceFieldErrors?.providerRateLimitMode}
-            />
-
-            {manualRateLimits && (
-              <>
-                {showEmptyConfiguredProviders ? (
-                  <div className="indexer-card">
-                    <div className="indexer-row indexer-row--settings">
-                      <div>
-                        <span className="indexer-title">Providers manuels</span>
-                        <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
-                          Aucun provider configuré. Ajoute un provider pour afficher ces options.
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                ) : (
-                  visibleManualProviders.map((provider) => (
-                    <AdvancedSelectRow
-                      key={provider.key}
-                      title={provider.title}
-                      value={maintenanceSettings.providerConcurrencyManual[provider.key]}
-                      onChange={(e) => setManualValue(provider.key, e.target.value)}
-                      options={Array.from({ length: provider.max }, (_, index) => ({ value: index + 1, label: String(index + 1) }))}
-                      dirty={isDirty(`maintenance.providerConcurrencyManual.${provider.key}`)}
-                      pulseClass={pulseClass(`maintenance.providerConcurrencyManual.${provider.key}`)}
-                      error={maintenanceFieldErrors?.[provider.errorKey]}
-                    />
-                  ))
-                )}
-              </>
-            )}
-
-            <AdvancedSelectRow
-              title="Sync run timeout minutes"
-              hint="Préparation du budget global de sync. Persisté maintenant, appliqué plus tard."
-              value={maintenanceSettings.syncRunTimeoutMinutes}
-              onChange={(e) => setMaintenanceSettings((current) => ({ ...current, syncRunTimeoutMinutes: Number(e.target.value) }))}
-              options={[3, 5, 10, 15, 20, 25, 30].map((value) => ({ value, label: String(value) }))}
-              dirty={isDirty("maintenance.syncRunTimeoutMinutes")}
-              pulseClass={pulseClass("maintenance.syncRunTimeoutMinutes")}
-              error={maintenanceFieldErrors?.syncRunTimeoutMinutes}
-            />
-          </div>
-
-          <AdvancedNotice notice={notice} />
-        </div>
-      )}
-
-      {/* MAINTENANCE ACTIONS CARD */}
-      <div className="settings-card settings-card--full" id="maintenance">
-        <div className="settings-card__title">Actions de maintenance</div>
-
-        {/* 1. Vider cache posters */}
-        <ActionRow
-          label="Supprimer tous les posters en cache"
-          description="Supprime tous les posters téléchargés localement"
-          loading={clearCacheLoading}
-          loadingLabel="Suppression..."
-          onClick={() => setClearCacheOpen(true)}
-          disabled={anyLoading || (stats && stats.posterCount === 0)}
+      <div className="settings-grid">
+        <AutomaticHistoryMaintenance
+          panel={activeTab} databaseSize={stats?.dbSizeMB}
+          settings={maintenanceSettings} initialSettings={initialMaintenanceSettings}
+          settingsLoaded={maintenanceSettingsLoaded} setSettings={setMaintenanceSettings}
+          disabled={anyLoading} saveError={maintenanceSaveError} fieldErrors={maintenanceFieldErrors}
         />
-
-        {/* 2. Optimiser DB */}
-        <ActionRow
-          label="Optimiser la base de données"
-          description="Compacte la base SQLite (VACUUM) pour récupérer de l'espace"
-          loading={vacuumLoading}
-          loadingLabel="Optimisation..."
-          onClick={() => setVacuumOpen(true)}
-          disabled={anyLoading}
-          result={vacuumResult ? `${vacuumResult.dbSizeBefore} MB → ${vacuumResult.dbSizeAfter} MB (${vacuumResult.savedMB} MB récupérés)` : null}
-        />
-
-        {advancedEnabled && (
-          <>
-            {/* 3. Purger logs (sélectif) */}
-            <ActionRow
-              label="Purger logs"
-              description="Supprime les logs d'activité (tous, historique ou logs uniquement)"
-              loading={purgeSelectiveLoading}
-              loadingLabel="Suppression..."
-              onClick={() => setPurgeSelectiveOpen(true)}
-              disabled={anyLoading || (stats && stats.activityCount === 0)}
-              result={purgeSelectiveResult?.deleted >= 0 ? `${purgeSelectiveResult.deleted} entrées supprimées` : null}
-            />
-
-            {/* 4. Nettoyer posters orphelins */}
+        {activeTab === "database" && <MaintenanceCard title="Optimisation">
+          <ActionRow
+            label="Optimiser la base de données"
+            description="Lance un VACUUM pour récupérer de l’espace."
+            loading={vacuumLoading}
+            loadingLabel="Optimisation..."
+            onClick={() => setVacuumOpen(true)}
+            disabled={anyLoading}
+            result={vacuumResult ? `${vacuumResult.dbSizeBefore} MB → ${vacuumResult.dbSizeAfter} MB (${vacuumResult.savedMB} MB récupérés)` : null}
+          />
+        </MaintenanceCard>}
+        {activeTab === "posters" && <MaintenanceCard title="Stockage et nettoyage des posters">
+          <StatisticsRows loading={statsLoading} items={stats && [
+            ["Posters en cache", `${stats.posterCount ?? 0} (${stats.posterSizeMB ?? 0} MB)`],
+            ["Posters manquants", stats.missingPosterCount?.toLocaleString() ?? "0"],
+            ["Posters orphelins", stats.orphanedPosterCount?.toLocaleString() ?? "0"],
+          ]} />
+          <ActionRow
+            label="Supprimer tous les posters en cache"
+            description="Supprime les posters téléchargés localement."
+            loading={clearCacheLoading}
+            loadingLabel="Suppression..."
+            onClick={() => setClearCacheOpen(true)}
+            disabled={anyLoading || (stats && stats.posterCount === 0)}
+          />
+          {advancedEnabled && (
             <ActionRow
               label="Nettoyer posters orphelins"
               description="Supprime les fichiers de posters non référencés en base"
@@ -333,123 +262,210 @@ export default function SettingsMaintenance({
               disabled={anyLoading || (stats && stats.orphanedPosterCount === 0)}
               result={cleanupPostersResult ? `${cleanupPostersResult.deleted} supprimés / ${cleanupPostersResult.scanned} scannés (${fmtBytes(cleanupPostersResult.freedBytes) || "0 B"} libérés)` : null}
             />
-
-            {/* 5. Tester providers */}
-            <div className="indexer-card">
-              <div className="indexer-row indexer-row--settings">
-                <div>
-                  <span className="indexer-title">Tester connectivité providers</span>
-                  <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>Vérifie la connexion TMDB, TvMaze, Fanart, IGDB</div>
-                  {testProvidersResults && (
-                    <div style={{ marginTop: 6, display: "flex", gap: 12, flexWrap: "wrap" }}>
-                      {testProvidersResults.map((r) => (
-                        <span key={r.provider} style={{
-                          fontSize: 12,
-                          padding: "2px 8px",
-                          borderRadius: 4,
-                          background: r.ok ? "var(--success-bg, rgba(76,175,80,0.15))" : "var(--danger-bg, rgba(244,67,54,0.15))",
-                          color: r.ok ? "var(--success, #4caf50)" : "var(--danger, #f44336)",
-                        }}>
-                          {r.provider.toUpperCase()} {r.ok ? "OK" : "ERREUR"} ({r.elapsedMs}ms)
-                        </span>
-                      ))}
+          )}
+        </MaintenanceCard>}
+        <div hidden={activeTab !== "history"}>
+          <div className="settings-grid">
+            <MaintenanceCard title="Historique et rétention">
+              <StatisticsRows loading={statsLoading} items={stats && [
+                ["Releases en base", stats.releasesCount?.toLocaleString() ?? "—"],
+                ["Sources", `${stats.activeSourcesCount ?? 0} actives / ${stats.sourcesCount ?? 0} total`],
+                ["Cache de matching", `${stats.matchCacheCount?.toLocaleString() ?? 0} entrées`],
+                ["Entités média", stats.mediaEntityCount?.toLocaleString() ?? "0"],
+                ["Logs d’activité", stats.activityCount?.toLocaleString() ?? "0"],
+                ...(stats.releasesPerCategory?.length ? [["Par catégorie",
+                  stats.releasesPerCategory.map(c => <span key={c.category} className="cat-bubble">{c.category}: {c.count}</span>)]] : []),
+              ]} />
+              <HistoryRetentionMaintenance disabled={otherLoading} onBusyChange={setHistoryBusy} />
+              {advancedEnabled && (
+                <ActionRow
+                  label="Purger logs"
+                  description="Supprime les logs d'activité (tous, historique ou logs uniquement)"
+                  loading={purgeSelectiveLoading}
+                  loadingLabel="Suppression..."
+                  onClick={() => setPurgeSelectiveOpen(true)}
+                  disabled={anyLoading || (stats && stats.activityCount === 0)}
+                  result={purgeSelectiveResult?.deleted >= 0 ? `${purgeSelectiveResult.deleted} entrées supprimées` : null}
+                />
+              )}
+            </MaintenanceCard>
+          </div>
+        </div>
+        <div hidden={activeTab !== "advanced"}>
+          <div className="settings-grid">
+            <MaintenanceCard title="Diagnostics et opérations techniques">
+              <StatisticsRows loading={statsLoading} items={stats && [
+                ["Doublons détectés", stats.duplicateCount?.toLocaleString() ?? "0"],
+                ["Temps depuis le démarrage", fmtUptime(stats.uptimeSeconds)],
+              ]} />
+              {advancedEnabled ? <>
+                <div className="indexer-card">
+                  <div className="indexer-row indexer-row--settings">
+                    <div>
+                      <span className="indexer-title">Tester connectivité providers</span>
+                      <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>Vérifie la connexion TMDB, TvMaze, Fanart, IGDB</div>
+                      {testProvidersResults && (
+                        <div style={{ marginTop: 6, display: "flex", gap: 12, flexWrap: "wrap" }}>
+                          {testProvidersResults.map((r) => (
+                            <span key={r.provider} style={{
+                              fontSize: 12,
+                              padding: "2px 8px",
+                              borderRadius: 4,
+                              background: r.ok ? "var(--success-bg, rgba(76,175,80,0.15))" : "var(--danger-bg, rgba(244,67,54,0.15))",
+                              color: r.ok ? "var(--success, #4caf50)" : "var(--danger, #f44336)",
+                            }}>
+                              {r.provider.toUpperCase()} {r.ok ? "OK" : "ERREUR"} ({r.elapsedMs}ms)
+                            </span>
+                          ))}
+                        </div>
+                      )}
                     </div>
-                  )}
-                </div>
-                <div className="indexer-actions">
-                  <button className="btn" type="button" onClick={handleTestProviders} disabled={testProvidersLoading || anyLoading}>
-                    {testProvidersLoading && <BtnSpinner />}
-                    {testProvidersLoading ? "Test..." : "Tester"}
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            {/* 6. Re-parser les titres */}
-            <ActionRow
-              label="Re-parser les titres"
-              description="Recalcule les métadonnées de toutes les releases (titre, saison, résolution...)"
-              loading={reparseLoading}
-              loadingLabel="Re-parsing..."
-              onClick={() => setReparseOpen(true)}
-              disabled={anyLoading || (stats && stats.releasesCount === 0)}
-              result={reparseResult ? `${reparseResult.updated} / ${reparseResult.total} releases mises à jour` : null}
-            />
-
-            {/* 7. Doublons */}
-            <div className="indexer-card">
-              <div className="indexer-row indexer-row--settings">
-                <div>
-                  <span className="indexer-title">Détecter les doublons</span>
-                  <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>Identifie et supprime les releases en double par source</div>
-                  {duplicatesResult && !duplicatesResult.purged && (
-                    <div className="muted" style={{ fontSize: 12, marginTop: 4, color: "var(--warning, #ff9800)" }}>
-                      {duplicatesResult.groupsFound} groupes, {duplicatesResult.duplicatesCount} doublons détectés
+                    <div className="indexer-actions">
+                      <button className="btn" type="button" onClick={handleTestProviders} disabled={testProvidersLoading || anyLoading}>
+                        {testProvidersLoading && <BtnSpinner />}
+                        {testProvidersLoading ? "Test..." : "Tester"}
+                      </button>
                     </div>
-                  )}
-                  {duplicatesResult?.purged && (
-                    <div className="muted" style={{ fontSize: 12, marginTop: 4, color: "var(--success, #4caf50)" }}>
-                      {duplicatesResult.deleted} doublons supprimés
-                    </div>
-                  )}
+                  </div>
                 </div>
-                <div className="indexer-actions" style={{ display: "flex", gap: 6 }}>
-                  <button className="btn" type="button" onClick={handleDetectDuplicates} disabled={duplicatesLoading || anyLoading}>
-                    {duplicatesLoading && <BtnSpinner />}
-                    {duplicatesLoading ? "Analyse..." : "Analyser"}
-                  </button>
-                  {duplicatesResult && duplicatesResult.duplicatesCount > 0 && !duplicatesResult.purged && (
-                    <button className="btn btn-danger" type="button" onClick={() => setDuplicatesPurgeOpen(true)} disabled={duplicatesPurgeLoading || anyLoading}>
-                      Purger
-                    </button>
-                  )}
-                </div>
-              </div>
-            </div>
-          </>
-        )}
-      </div>
 
-      {/* STATS CARD */}
-      <div className="settings-card settings-card--full" id="maintenance-stats">
-        <div className="settings-card__title">Statistiques</div>
-        {statsLoading && <div className="muted" style={{ padding: "8px 0" }}>Chargement...</div>}
-        {!statsLoading && stats && (
-          <div className="stats-table table">
-            <div className="thead">
-              <div className="th">Métrique</div>
-              <div className="th td-value">Valeur</div>
-            </div>
-            {[
-              ["Releases en base", stats.releasesCount?.toLocaleString() ?? "—"],
-              ["Sources", `${stats.activeSourcesCount ?? 0} actives / ${stats.sourcesCount ?? 0} total`],
-              ["Taille base de données", `${stats.dbSizeMB ?? 0} MB`],
-              ["Posters en cache", `${stats.posterCount ?? 0} (${stats.posterSizeMB ?? 0} MB)`],
-              ["Posters manquants", stats.missingPosterCount?.toLocaleString() ?? "0"],
-              ["Posters orphelins", stats.orphanedPosterCount?.toLocaleString() ?? "0"],
-              ["Cache de matching", `${stats.matchCacheCount?.toLocaleString() ?? 0} entrées`],
-              ["Entités média", stats.mediaEntityCount?.toLocaleString() ?? "0"],
-              ["Doublons détectés", stats.duplicateCount?.toLocaleString() ?? "0"],
-              ["Logs d'activité", stats.activityCount?.toLocaleString() ?? "0"],
-              ["Uptime serveur", fmtUptime(stats.uptimeSeconds)],
-            ].map(([label, value]) => (
-              <div className="trow" key={label}>
-                <div className="td">{label}</div>
-                <div className="td td-value">{value}</div>
-              </div>
-            ))}
-            {stats.releasesPerCategory?.length > 0 && (
-              <div className="trow">
-                <div className="td">Par catégorie</div>
-                <div className="td td-categories">
-                  {stats.releasesPerCategory.map((c) => (
-                    <span key={c.category} className="cat-bubble">{c.category}: {c.count}</span>
-                  ))}
+                {/* 6. Re-parser les titres */}
+                <ActionRow
+                  label="Re-parser les titres"
+                  description="Recalcule les métadonnées de toutes les releases (titre, saison, résolution...)"
+                  loading={reparseLoading}
+                  loadingLabel="Re-parsing..."
+                  onClick={() => setReparseOpen(true)}
+                  disabled={anyLoading || (stats && stats.releasesCount === 0)}
+                  result={reparseResult ? `${reparseResult.updated} / ${reparseResult.total} releases mises à jour` : null}
+                />
+
+                {/* 7. Doublons */}
+                <div className="indexer-card">
+                  <div className="indexer-row indexer-row--settings">
+                    <div>
+                      <span className="indexer-title">Détecter les doublons</span>
+                      <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>Identifie et supprime les releases en double par source</div>
+                      {duplicatesResult && !duplicatesResult.purged && (
+                        <div className="muted" style={{ fontSize: 12, marginTop: 4, color: "var(--warning, #ff9800)" }}>
+                          {duplicatesResult.groupsFound} groupes, {duplicatesResult.duplicatesCount} doublons détectés
+                        </div>
+                      )}
+                      {duplicatesResult?.purged && (
+                        <div className="muted" style={{ fontSize: 12, marginTop: 4, color: "var(--success, #4caf50)" }}>
+                          {duplicatesResult.deleted} doublons supprimés
+                        </div>
+                      )}
+                    </div>
+                    <div className="indexer-actions" style={{ display: "flex", gap: 6 }}>
+                      <button className="btn" type="button" onClick={handleDetectDuplicates} disabled={duplicatesLoading || anyLoading}>
+                        {duplicatesLoading && <BtnSpinner />}
+                        {duplicatesLoading ? "Analyse..." : "Analyser"}
+                      </button>
+                      {duplicatesResult && duplicatesResult.duplicatesCount > 0 && !duplicatesResult.purged && (
+                        <button className="btn btn-danger" type="button" onClick={() => setDuplicatesPurgeOpen(true)} disabled={duplicatesPurgeLoading || anyLoading}>
+                          Purger
+                        </button>
+                      )}
+                    </div>
+                  </div>
                 </div>
-              </div>
+              </> : <p className="settings-help">Activez « Options avancées » dans la barre d’actions pour accéder aux opérations techniques.</p>}
+            </MaintenanceCard>
+            {advancedEnabled && <MatchingReplayPanel />}
+            {advancedEnabled && (
+              <MaintenanceCard title="Performance et concurrence">
+                {maintenanceSaveError && <p className="settings-help" role="alert">{maintenanceSaveError}</p>}
+                <div className="indexer-card">
+                  <div className="indexer-row indexer-row--settings">
+                    <span className="indexer-title">Valeurs recommandées</span>
+                    <div className="indexer-actions">
+                      <button className="btn" type="button" onClick={restoreRecommendedDefaults}>Restaurer</button>
+                    </div>
+                  </div>
+                  <p className="settings-help">Des valeurs élevées peuvent augmenter la charge SQLite, réseau et disque.</p>
+                </div>
+                <AdvancedSelectRow
+                  title="Sync sources max concurrency"
+                  hint="Pilote directement la sync parallèle des sources déjà active côté backend."
+                  value={maintenanceSettings.syncSourcesMaxConcurrency}
+                  onChange={(e) => setMaintenanceSettings((current) => ({ ...current, syncSourcesMaxConcurrency: Number(e.target.value) }))}
+                  options={[1, 2, 3, 4].map((value) => ({ value, label: String(value) }))}
+                  dirty={isDirty("maintenance.syncSourcesMaxConcurrency")}
+                  pulseClass={pulseClass("maintenance.syncSourcesMaxConcurrency")}
+                  error={maintenanceFieldErrors?.syncSourcesMaxConcurrency}
+                />
+
+                <AdvancedSelectRow
+                  title="Poster workers"
+                  hint="Valeur persistée pour les prochaines étapes, sans effet runtime pour l'instant."
+                  value={maintenanceSettings.posterWorkers}
+                  onChange={(e) => setMaintenanceSettings((current) => ({ ...current, posterWorkers: Number(e.target.value) }))}
+                  options={[1, 2].map((value) => ({ value, label: String(value) }))}
+                  dirty={isDirty("maintenance.posterWorkers")}
+                  pulseClass={pulseClass("maintenance.posterWorkers")}
+                  error={maintenanceFieldErrors?.posterWorkers}
+                />
+
+                <AdvancedSelectRow
+                  title="Rate-limit providers"
+                  hint="Mode simple global pour préparer les limiteurs par provider."
+                  value={maintenanceSettings.providerRateLimitMode}
+                  onChange={(e) => setMaintenanceSettings((current) => ({ ...current, providerRateLimitMode: e.target.value }))}
+                  options={[
+                    { value: "auto", label: "Auto" },
+                    { value: "manual", label: "Manuel" },
+                  ]}
+                  dirty={isDirty("maintenance.providerRateLimitMode")}
+                  pulseClass={pulseClass("maintenance.providerRateLimitMode")}
+                  error={maintenanceFieldErrors?.providerRateLimitMode}
+                />
+
+                {manualRateLimits && (
+                  <>
+                    {showEmptyConfiguredProviders ? (
+                      <div className="indexer-card">
+                        <div className="indexer-row indexer-row--settings">
+                          <div>
+                            <span className="indexer-title">Providers manuels</span>
+                            <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
+                              Aucun provider configuré. Ajoute un provider pour afficher ces options.
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      visibleManualProviders.map((provider) => (
+                        <AdvancedSelectRow
+                          key={provider.key}
+                          title={provider.title}
+                          value={maintenanceSettings.providerConcurrencyManual[provider.key]}
+                          onChange={(e) => setManualValue(provider.key, e.target.value)}
+                          options={Array.from({ length: provider.max }, (_, index) => ({ value: index + 1, label: String(index + 1) }))}
+                          dirty={isDirty(`maintenance.providerConcurrencyManual.${provider.key}`)}
+                          pulseClass={pulseClass(`maintenance.providerConcurrencyManual.${provider.key}`)}
+                          error={maintenanceFieldErrors?.[provider.errorKey]}
+                        />
+                      ))
+                    )}
+                  </>
+                )}
+
+                <AdvancedSelectRow
+                  title="Sync run timeout minutes"
+                  hint="Préparation du budget global de sync. Persisté maintenant, appliqué plus tard."
+                  value={maintenanceSettings.syncRunTimeoutMinutes}
+                  onChange={(e) => setMaintenanceSettings((current) => ({ ...current, syncRunTimeoutMinutes: Number(e.target.value) }))}
+                  options={[3, 5, 10, 15, 20, 25, 30].map((value) => ({ value, label: String(value) }))}
+                  dirty={isDirty("maintenance.syncRunTimeoutMinutes")}
+                  pulseClass={pulseClass("maintenance.syncRunTimeoutMinutes")}
+                  error={maintenanceFieldErrors?.syncRunTimeoutMinutes}
+                />
+                <AdvancedNotice notice={notice} />
+              </MaintenanceCard>
             )}
           </div>
-        )}
+        </div>
       </div>
 
       {/* MODAL: CLEAR CACHE */}
@@ -559,8 +575,8 @@ export default function SettingsMaintenance({
         <div style={{ padding: 12 }}>
           <div style={{ fontWeight: 700, marginBottom: 8 }}>Confirmer la suppression des doublons ?</div>
           <div className="muted" style={{ marginBottom: 12 }}>
-            Cette action va supprimer {duplicatesResult?.duplicatesCount ?? 0} releases en double.
-            Pour chaque groupe de doublons, seule la release la plus récente sera conservée.
+            Cette action supprimera les doublons encore confirmés, jusqu’à {duplicatesResult?.duplicatesCount ?? 0} releases.
+            La release conservée est choisie pour préserver les métadonnées et associations existantes.
             Cette action est définitive.
           </div>
           <div className="formactions">
@@ -571,6 +587,6 @@ export default function SettingsMaintenance({
           </div>
         </div>
       </Modal>
-    </>
+    </section>
   );
 }

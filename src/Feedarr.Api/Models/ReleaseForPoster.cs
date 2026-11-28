@@ -7,6 +7,7 @@ public sealed class ReleaseForPoster
 {
     public long Id { get; set; }
     public long SourceId { get; set; }
+    public bool IsDirectRss { get; set; }
     public long? EntityId { get; set; }
     public string? Title { get; set; }
     public string? TitleClean { get; set; }
@@ -22,6 +23,11 @@ public sealed class ReleaseForPoster
     public string? MediaType { get; set; }
 
     // IDs externes
+    public string? TmdbMediaType { get; set; }
+    public string? ManualMatchProvider { get; set; }
+    public string? ManualMatchType { get; set; }
+    public string? ManualMatchId { get; set; }
+    public string? MatchRevision { get; set; }
     public int? TmdbId { get; set; }
     public int? TvdbId { get; set; }
 
@@ -40,6 +46,7 @@ public sealed class ReleaseForPoster
     public string? PosterLastError { get; set; }
 
     // Détails externes
+    public int? ExtSnapshotVersion { get; set; }
     public string? ExtProvider { get; set; }
     public string? ExtProviderId { get; set; }
     public string? ExtTitle { get; set; }

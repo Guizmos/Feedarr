@@ -29,6 +29,8 @@ public sealed class PosterMatchingOrchestrator
         PosterFetchRoutingContext context,
         CancellationToken ct)
     {
+        if (context.VideoType is "movie" or "tv")
+            return core.FetchVideoV2Async(context, ct);
         return context.UnifiedCategory switch
         {
             UnifiedCategory.JeuWindows => _gameMatchingStrategy.FetchPosterAsync(core, context, ct),
@@ -37,11 +39,9 @@ public sealed class PosterMatchingOrchestrator
             UnifiedCategory.Book => _genericMatchingStrategy.FetchPosterAsync(core, context, ct),
             UnifiedCategory.Comic => _genericMatchingStrategy.FetchPosterAsync(core, context, ct),
             UnifiedCategory.Film => _videoMatchingStrategy.FetchPosterAsync(core, context, ct),
-            UnifiedCategory.Serie => _videoMatchingStrategy.FetchPosterAsync(core, context, ct),
-            UnifiedCategory.Emission => _videoMatchingStrategy.FetchPosterAsync(core, context, ct),
             UnifiedCategory.Spectacle => _videoMatchingStrategy.FetchPosterAsync(core, context, ct),
             UnifiedCategory.Animation => _videoMatchingStrategy.FetchPosterAsync(core, context, ct),
-            _ => _videoMatchingStrategy.FetchPosterAsync(core, context, ct)
+            _ => Task.FromResult(new PosterFetchResult(false, 422, new { error = "matching_v2_abstained", reason = "video_type_unproven_or_conflicting" }, context.SourceId))
         };
     }
 }

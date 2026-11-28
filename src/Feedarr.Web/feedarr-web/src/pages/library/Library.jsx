@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import LibraryWelcome from "./components/LibraryWelcome.jsx";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { apiGet, apiPost } from "@api/client.js";
 import Loader from "@ui/Loader.jsx";
 import ErrorBoundary from "@ui/ErrorBoundary.jsx";
@@ -10,7 +11,7 @@ import { useSubbarSetter } from "@layout/useSubbar.js";
 import useArrApps from "@hooks/useArrApps.js";
 import { triggerPosterPolling } from "@hooks/usePosterPollingService.js";
 import { normalizeRequestMode } from "@utils/appTypes.js";
-import { LayoutGrid } from "lucide-react";
+import { ChevronLeft, ChevronRight, LayoutGrid } from "lucide-react";
 import { getActiveUiLanguage } from "../../app/locale.js";
 import { normalizeCategoryGroupKey } from "../../domain/categories/index.js";
 import { useScrollContainer } from "../../context/ScrollContainerContext.js";
@@ -27,11 +28,11 @@ import {
   normalizeTitleKey,
   sortManualResultsBySize,
 } from "./utils/helpers.js";
-import { buildFeedParams } from "./utils/feedParams.js";
+import { buildFeedParams, loadLibraryPage } from "./utils/feedParams.js";
 import { ARR_STATUS_TTL_MS, ARR_STATUS_BATCH_SIZE } from "./utils/constants.js";
 import useLibraryFilters from "./hooks/useLibraryFilters.js";
 import useLibrarySelection from "./hooks/useLibrarySelection.js";
-import useLibraryDerivedData from "./hooks/useLibraryDerivedData.js";
+import useLibraryDerivedData, { matchesApplicationFilter } from "./hooks/useLibraryDerivedData.js";
 import LibraryGrid from "./components/LibraryGrid.jsx";
 import LibraryList from "./components/LibraryList.jsx";
 import LibraryBanner from "./components/LibraryBanner.jsx";
@@ -228,6 +229,9 @@ export default function Library() {
 
   // Sources
   const [sources, setSources] = useState([]);
+  const [sourcesError, setSourcesError] = useState("");
+  const [sourcesLoading, setSourcesLoading] = useState(true);
+  const [sourcesRetry, setSourcesRetry] = useState(0);
   const enabledSources = useMemo(
     () => (sources || []).filter((s) => Number(s.enabled ?? 1) === 1),
     [sources]
@@ -273,11 +277,17 @@ export default function Library() {
   const arrRequestIdRef = useRef(0);
   const loadAbortRef = useRef(null);
   const loadRequestIdRef = useRef(0);
+  const loadInFlightRef = useRef(false);
   const manualSearchAbortRef = useRef(null);
   const manualSearchRequestIdRef = useRef(0);
 
   // Items
   const [items, setItems] = useState([]);
+  const [facets, setFacets] = useState(null);
+  const [totalCount, setTotalCount] = useState(null);
+  const pageCacheRef = useRef(new Map());
+  const [page, setPage] = useState({ cursor: null, nextCursor: null, previous: [] });
+  const pageParamsRef = useRef(null);
 
   // Refs
   const posterRefreshRef = useRef({ attempts: 0, timer: null });
@@ -320,16 +330,24 @@ export default function Library() {
     };
   }, []);
 
-  // Load sources
+  // Load sources; an unavailable source registry must not look like an empty library.
   useEffect(() => {
+    const controller = new AbortController();
     (async () => {
-      const src = await executeAsync(
-        () => apiGet("/api/sources"),
-        { context: "Failed to load sources for library page" }
-      );
-      if (Array.isArray(src)) setSources(src);
+      setSourcesLoading(true);
+      setSourcesError("");
+      try {
+        const src = await apiGet("/api/sources", { signal: controller.signal });
+        if (!Array.isArray(src)) throw new Error("Invalid source response");
+        if (!controller.signal.aborted) setSources(src);
+      } catch {
+        if (!controller.signal.aborted) setSourcesError("Impossible de charger les sources. Réessayez.");
+      } finally {
+        if (!controller.signal.aborted) setSourcesLoading(false);
+      }
     })();
-  }, []);
+    return () => controller.abort();
+  }, [sourcesRetry]);
 
   // Build arr status map
   const buildArrStatusMap = useCallback(
@@ -363,11 +381,20 @@ export default function Library() {
   );
 
   // Load items
-  const load = useCallback(async () => {
+  const filterApplicationType = useMemo(() => {
+    if (!filters.applicationId) return "";
+    if (filters.applicationId === "__hide_apps__") return "__hide_apps__";
+    const row = installedApps.find((app) => String(app.id) === String(filters.applicationId));
+    return row?.type ? String(row.type).toLowerCase() : "";
+  }, [filters.applicationId, installedApps]);
+
+  const load = useCallback(async (cursor = null, previous = [], reuseParams = false) => {
+    if (typeof cursor !== "string") cursor = null;
     if (loadAbortRef.current) loadAbortRef.current.abort();
     const abortController = new AbortController();
     loadAbortRef.current = abortController;
     const requestId = ++loadRequestIdRef.current;
+    loadInFlightRef.current = true;
     const isLatestRequest = () =>
       loadRequestIdRef.current === requestId && !abortController.signal.aborted;
 
@@ -377,68 +404,79 @@ export default function Library() {
     }
     setErr("");
 
-    const baseLimit = filters.limit === "all" ? 500 : Math.max(1, Number(filters.limit) || 100);
-    const fetchLimit = filters.limit === "all" ? 1500 : Math.min(baseLimit * 3, 1500);
-    const sid = Number(filters.sourceId);
+    const windowSize = filters.limit === "all" ? 100 : Math.min(1000, Math.max(1, Number(filters.limit) || 100));
+    if (!reuseParams) pageCacheRef.current.clear();
+    if (!reuseParams || !pageParamsRef.current) pageParamsRef.current = buildFeedParams({
+      sourceId: filters.sourceId, q: filters.q, seen: filters.seen,
+      categoryId: filters.categoryId, quality: filters.quality, maxAgeDays: filters.maxAgeDays,
+      viewMode: filters.viewMode, sortBy: filters.sortBy,
+      listSortBy: filters.listSortBy, listSortDir: filters.listSortDir,
+    });
     setLoading(true);
-
     try {
-      if (!Number.isFinite(sid) || sid <= 0) {
-        if (enabledSources.length === 0) {
-          if (isLatestRequest()) setItems([]);
-          return;
-        }
-        const params = buildFeedParams(filters.q, filters.seen, fetchLimit);
-
-        const all = await Promise.allSettled(
-          enabledSources.map(async (s) => {
-            const id = s.id ?? s.sourceId;
-            if (!id) return [];
-            const data = await apiGet(`/api/feed/${id}?${params.toString()}`, {
-              signal: abortController.signal,
-            });
-            return Array.isArray(data)
-              ? data.map((it) => ({ ...it, sourceId: it.sourceId ?? id }))
-              : [];
-          })
-        );
-        if (!isLatestRequest()) return;
-
-        const merged = all
-          .filter((r) => r.status === "fulfilled")
-          .flatMap((r) => r.value)
-          .map((it) => ({
-            ...it,
-            size: fmtBytes(it.sizeBytes),
-            date: fmtDateFromTs(it.publishedAt),
-          }));
-
-        merged.sort((a, b) => Number(b.publishedAt || 0) - Number(a.publishedAt || 0));
-        if (isLatestRequest()) setItems(merged);
-      } else {
-        const params = buildFeedParams(filters.q, filters.seen, fetchLimit);
-
-        const data = await apiGet(`/api/feed/${sid}?${params.toString()}`, {
-          signal: abortController.signal,
-        });
-        if (!isLatestRequest()) return;
-        const mapped = (Array.isArray(data) ? data : []).map((it) => ({
-          ...it,
-          sourceId: it.sourceId ?? sid,
-          size: fmtBytes(it.sizeBytes),
-          date: fmtDateFromTs(it.publishedAt),
-        }));
-        if (isLatestRequest()) setItems(mapped);
+      if (!enabledSources.length) {
+        if (isLatestRequest()) { setItems([]); setFacets(null); setTotalCount(0); setPage({ cursor: null, nextCursor: null, previous: [] }); }
+        return;
       }
-    } catch (e) {
-      if (e?.name === "AbortError") return;
+      const selectItems = filterApplicationType ? async (rows, signal) => {
+        const selected = [];
+        for (let i = 0; i < rows.length; i += ARR_STATUS_BATCH_SIZE) {
+          const batch = rows.slice(i, i + ARR_STATUS_BATCH_SIZE);
+          const response = await apiPost("/api/arr/status", { items: batch.map(it => ({
+            releaseId: it.id, tvdbId: it.tvdbId || null, tmdbId: it.tmdbId || null,
+            mediaType: isSeriesItem(it) ? "series" : "movie", title: it.titleClean || it.title || null,
+          })) }, { signal });
+          if (!Array.isArray(response?.results) || response.results.length !== batch.length)
+            throw new Error("Incomplete application status response");
+          const statuses = new Map(response.results.map(row => [Number(row.releaseId), row]));
+          for (const item of batch) {
+            const status = statuses.get(Number(item.id));
+            if (!status) throw new Error("Missing application status");
+            if (matchesApplicationFilter(item, status, filterApplicationType))
+              selected.push({ ...item, libraryArrStatus: status });
+          }
+        }
+        return selected;
+      } : null;
+      const result = pageCacheRef.current.get(cursor) ?? await loadLibraryPage(pageParamsRef.current, {
+        cursor, limit: windowSize, signal: abortController.signal, fetchFeed: apiGet, selectItems,
+      });
       if (!isLatestRequest()) return;
-      setErr(e?.message || "Erreur chargement feed");
-      setItems([]);
+      pageCacheRef.current.set(cursor, result);
+      const incoming = result.items.map(it => ({ ...it, size: fmtBytes(it.sizeBytes), date: fmtDateFromTs(it.publishedAt) }));
+      setItems(incoming);
+      setTotalCount(result.totalCount);
+      if (result.facets) setFacets(result.facets);
+      setArrStatusMap(Object.fromEntries(result.items.filter(it => it.libraryArrStatus).map(it => [it.id, it.libraryArrStatus])));
+      setPage({ cursor, nextCursor: result.nextCursor, previous });
+    } catch (e) {
+      if (!isLatestRequest()) return;
+      setErr("Impossible de charger les releases. Réessayez."); setItems([]);
     } finally {
-      if (loadRequestIdRef.current === requestId) setLoading(false);
+      if (isLatestRequest()) {
+        loadInFlightRef.current = false;
+        setLoading(false);
+      }
     }
-  }, [filters.sourceId, enabledSources, filters.limit, filters.q, filters.seen, setErr, setLoading]);
+  }, [filters.sourceId, enabledSources, filters.limit, filters.q, filters.seen,
+    filters.categoryId, filters.quality, filters.maxAgeDays, filters.viewMode,
+    filters.sortBy, filters.listSortBy, filters.listSortDir, filterApplicationType, setErr, setLoading]);
+
+  // Lock synchronously: a second click can arrive before React disables the buttons.
+  const navigatePage = (direction) => {
+    if (loading || loadInFlightRef.current) return;
+    if (direction === "previous") {
+      if (!page.previous.length) return;
+      void load(page.previous.at(-1), page.previous.slice(0, -1), true);
+    } else if (page.nextCursor) {
+      void load(page.nextCursor, [...page.previous, page.cursor], true);
+    }
+  };
+
+  // Wait until the new list has mounted before resetting its scroll container.
+  useLayoutEffect(() => {
+    if (!loading) scrollRef?.current?.scrollTo({ top: 0, behavior: "instant" });
+  }, [page, loading, scrollRef]);
 
   useEffect(() => {
     posterRefreshRef.current.attempts = 0;
@@ -604,43 +642,13 @@ export default function Library() {
   // Filtered items
   const getUnifiedLabel = useCallback((it) => it?.unifiedCategoryLabel || "", []);
 
-  // Destructure filter properties for stable dependencies
   const filterCategoryId = filters.categoryId;
   const filterApplicationId = filters.applicationId;
   const filterQuality = filters.quality;
-  const filterSeen = filters.seen;
-  const filterSortBy = filters.sortBy;
-  const filterMaxAgeDays = filters.maxAgeDays;
-  const filterQ = filters.q;
-  const filterViewMode = filters.viewMode;
-  const filterListSortBy = filters.listSortBy;
-  const filterListSortDir = filters.listSortDir;
-  const filterLimit = filters.limit;
-  const filterApplicationType = useMemo(() => {
-    if (!filterApplicationId) return "";
-    if (filterApplicationId === "__hide_apps__") return "__hide_apps__";
-    const row = installedApps.find((app) => String(app.id) === String(filterApplicationId));
-    return row?.type ? String(row.type).toLowerCase() : "";
-  }, [filterApplicationId, installedApps]);
-
-  const { visibleItems, categoriesForDropdown, qualityOptions } = useLibraryDerivedData({
-    items,
-    sourceNameById,
-    filterCategoryId,
-    filterApplicationType,
-    filterQuality,
-    filterSeen,
-    filterSortBy,
-    filterMaxAgeDays,
-    filterQ,
-    filterViewMode,
-    filterListSortBy,
-    filterListSortDir,
-    filterLimit,
-    arrStatusById: arrStatusMap,
+  const { qualityOptions, visibleItems, categoriesForDropdown } = useLibraryDerivedData({
+    items, facets, filterCategoryId, filterQuality,
   });
 
-  // Reset category if it no longer exists
   const setFilterCategoryId = filters.setCategoryId;
   const setFilterApplicationId = filters.setApplicationId;
   const setFilterQuality = filters.setQuality;
@@ -821,10 +829,11 @@ export default function Library() {
           : prev
       );
       closeRename();
+      await load();
     } catch (e) {
       setErr(e?.message || "Erreur renommage");
     }
-  }, [renameTarget, renameValue, closeRename, setErr, setSelectedItem]);
+  }, [renameTarget, renameValue, closeRename, setErr, setSelectedItem, load]);
 
   // Destructure selection for stable references
   const selectionSelectedIds = selection.selectedIds;
@@ -854,7 +863,8 @@ export default function Library() {
       selectionSelectedIds.has(x.id) ? { ...x, seen: value ? 1 : 0 } : x
     ));
     selectionExitMode();
-  }, [selectionSelectedIds, selectionExitMode]);
+    await load();
+  }, [selectionSelectedIds, selectionExitMode, load]);
 
   const searchManualTimerRef = useRef(null);
   const searchManual = useCallback((query, mediaType) => {
@@ -984,9 +994,10 @@ export default function Library() {
         payload = { provider: "rawg", providerId: result.providerId || null, posterPath };
       } else {
         if (!result.posterPath) return;
-        payload = { provider: "tmdb", tmdbId: result.tmdbId, posterPath: result.posterPath };
+        payload = { provider: "tmdb", tmdbId: result.tmdbId, mediaType: result.mediaType, posterPath: result.posterPath };
       }
       const res = await apiPost(`/api/posters/release/${manualTarget.id}/manual`, payload);
+      const posterRevision = crypto.randomUUID();
       const responseEntityId = Number(res?.entityId || manualTarget.entityId || 0) || null;
       const posterUpdatedAtTs = Number(res?.posterUpdatedAtTs || 0) || null;
       const posterFile = res?.posterFile || null;
@@ -1016,7 +1027,7 @@ export default function Library() {
           entityId: responseEntityId || row.entityId,
           posterFile: posterFile || row.posterFile,
           posterUpdatedAtTs: updatedTs,
-          posterUrl,
+          posterUrl: `${posterUrl}${posterUrl.includes("?") ? "&" : "?"}revision=${posterRevision}`,
           posterLastError: null,
         };
       };
@@ -1026,10 +1037,11 @@ export default function Library() {
       triggerPosterPolling("manual-set");
       closeManualPoster();
       selectionClearSelection();
+      if (filters.viewMode === "missing") await load();
     } catch (e) {
       setManualErr(e?.message || "Erreur poster manuel");
     }
-  }, [manualTarget, closeManualPoster, selectionClearSelection, setManualErr, setSelectedItem]);
+  }, [manualTarget, closeManualPoster, selectionClearSelection, setManualErr, setSelectedItem, filters.viewMode, load]);
 
   // Déstructurer les propriétés pour éviter les re-renders infinis dans useEffect
   const {
@@ -1168,7 +1180,7 @@ export default function Library() {
         <div>
           <h1>{selectedSourceName}</h1>
           <div className="muted">
-            {err ? "—" : `Résultats: ${visibleItems.length}`}
+            {err || totalCount === null ? "Résultats : —" : `Résultats : ${totalCount.toLocaleString(getActiveUiLanguage())}${filterApplicationType ? " (avant filtre Applications)" : ""}`}
           </div>
         </div>
         {(viewMode === "grid" || viewMode === "missing" || viewMode === "poster") && (
@@ -1206,16 +1218,21 @@ export default function Library() {
         )}
       </div>
 
-      {loading && <Loader label="Chargement du feed…" />}
+      {(loading || sourcesLoading) && <Loader label="Chargement du feed…" />}
 
-      {!loading && err && (
+      {!loading && !sourcesLoading && !sourcesError && !err && sources.length === 0 && (
+        <LibraryWelcome />
+      )}
+
+      {!loading && !sourcesLoading && (err || sourcesError) && (
         <div className="errorbox">
           <div className="errorbox__title">Erreur</div>
-          <div className="muted">{err}</div>
+          <div className="muted">{sourcesError || err}</div>
+          <button className="btn" type="button" onClick={() => sourcesError ? setSourcesRetry(value => value + 1) : load()}>Réessayer</button>
         </div>
       )}
 
-      {!loading && !err && (viewMode === "grid" || viewMode === "missing") && (
+      {!loading && !sourcesLoading && !sourcesError && !err && (viewMode === "grid" || viewMode === "missing") && (
         <LibraryGrid
           items={visibleItems}
           onDownload={download}
@@ -1234,7 +1251,7 @@ export default function Library() {
         />
       )}
 
-      {!loading && !err && viewMode === "poster" && (
+      {!loading && !sourcesLoading && !sourcesError && !err && viewMode === "poster" && (
         <LibraryPoster
           items={visibleItems}
           onOpen={openDetails}
@@ -1251,7 +1268,7 @@ export default function Library() {
         />
       )}
 
-      {!loading && !err && viewMode === "list" && (
+      {!loading && !sourcesLoading && !sourcesError && !err && viewMode === "list" && (
         <LibraryList
           items={visibleItems}
           selectionMode={selectionMode}
@@ -1268,7 +1285,7 @@ export default function Library() {
         />
       )}
 
-      {!loading && !err && viewMode === "banner" && (
+      {!loading && !sourcesLoading && !sourcesError && !err && viewMode === "banner" && (
         <LibraryBanner
           items={visibleItems}
           selectionMode={selectionMode}
@@ -1278,6 +1295,20 @@ export default function Library() {
           sourceNameById={sourceNameById}
           sourceColorById={sourceColorById}
         />
+      )}
+
+      {!sourcesLoading && !sourcesError && !err && totalCount !== null && filters.limit === "all" && (
+        <nav className="library-pagination" aria-label="Pagination de la bibliothèque" aria-busy={loading}>
+          <button type="button" className="btn library-pagination__button" disabled={loading || !page.previous.length}
+            aria-label="Page précédente" title="Page précédente" onClick={() => navigatePage("previous")}>
+            <ChevronLeft size={18} aria-hidden="true" />
+          </button>
+          <span className="muted" aria-live="polite">Page {page.previous.length + 1} sur {Math.max(1, Math.ceil(totalCount / 100))}</span>
+          <button type="button" className="btn library-pagination__button" disabled={loading || !page.nextCursor}
+            aria-label="Page suivante" title="Page suivante" onClick={() => navigatePage("next")}>
+            <ChevronRight size={18} aria-hidden="true" />
+          </button>
+        </nav>
       )}
 
       <ReleaseModal

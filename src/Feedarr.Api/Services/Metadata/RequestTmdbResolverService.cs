@@ -45,6 +45,10 @@ public sealed class RequestTmdbResolverService
     public async Task<RequestTmdbResolveResult> ResolveAsync(RequestTmdbResolveInput input, CancellationToken ct)
     {
         var releaseId = input.ReleaseId.HasValue && input.ReleaseId.Value > 0 ? input.ReleaseId.Value : (long?)null;
+        var matchingSnapshot = releaseId.HasValue ? _releases.GetForPoster(releaseId.Value) : null;
+        using var matching = matchingSnapshot is null ? null : _releases.BeginMatching(matchingSnapshot);
+        if (matchingSnapshot?.ManualMatchProvider == "tmdb" && int.TryParse(matchingSnapshot.ManualMatchId, out var manualId))
+            return new RequestTmdbResolveResult(manualId, matchingSnapshot.TvdbId, StatusFromExistingTmdb, false);
         var seed = releaseId.HasValue ? _releases.GetRequestTmdbSeed(releaseId.Value) : null;
         var mediaType = NormalizeMediaType(input.MediaType ?? seed?.MediaType);
 
@@ -87,7 +91,7 @@ public sealed class RequestTmdbResolverService
             }
         }
 
-        var searchedTmdb = await TryResolveFromTitleSearchAsync(title, year, tvdbId, ct).ConfigureAwait(false);        if (searchedTmdb.HasValue)
+        var searchedTmdb = await TryResolveFromTitleSearchAsync(title, year, tvdbId, ct, matchingSnapshot?.Season, matchingSnapshot?.Episode).ConfigureAwait(false);        if (searchedTmdb.HasValue)
         {
             Persist(releaseId, searchedTmdb.Value, StatusResolvedTitleSearch, persistMainTmdb: true);
             return new RequestTmdbResolveResult(searchedTmdb, tvdbId, StatusResolvedTitleSearch, false);
@@ -109,7 +113,7 @@ public sealed class RequestTmdbResolverService
         }
     }
 
-    private async Task<int?> TryResolveFromTitleSearchAsync(string? title, int? year, int? expectedTvdbId, CancellationToken ct)
+    private async Task<int?> TryResolveFromTitleSearchAsync(string? title, int? year, int? expectedTvdbId, CancellationToken ct, int? season = null, int? episode = null)
     {
         if (string.IsNullOrWhiteSpace(title))
             return null;
@@ -154,8 +158,14 @@ public sealed class RequestTmdbResolverService
 
         foreach (var row in deduped)
         {
-            if (row.Score < minScore)
-                break;
+            if (row.Score < minScore) break;
+            var decision = TmdbMatchPolicy.Evaluate(title, year, UnifiedCategory.Serie,
+                TitleAmbiguityEvaluator.Evaluate(title, "series", year), row.Candidate, row.Score, false, minScore, 0.75f, season, episode);
+            if (!decision.Accepted)
+            {
+                _logger.LogInformation("Request TMDB candidate rejected tmdbId={TmdbId} reason={Reason}", row.Candidate.TmdbId, decision.Reason);
+                continue;
+            }
 
             if (expectedTvdbId.HasValue && expectedTvdbId.Value > 0)
             {

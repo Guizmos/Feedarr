@@ -15,7 +15,7 @@ using PosterServices = Feedarr.Api.Services.Posters;
 
 namespace Feedarr.Api.Data.Repositories;
 
-public sealed class ReleaseRepository
+public sealed partial class ReleaseRepository
 {
     private readonly Db _db;
     private readonly TitleParser _parser;
@@ -63,6 +63,8 @@ public sealed class ReleaseRepository
     private const long DefaultMissingPosterHardFailCooldownSeconds = 24 * 60 * 60;
     private const string SqlTmdbMediaTypeNormalizedExpr = """
         CASE
+          WHEN COALESCE(me.tmdb_media_type, r.tmdb_media_type) = 'tv' THEN 'series'
+          WHEN COALESCE(me.tmdb_media_type, r.tmdb_media_type) = 'movie' THEN 'movie'
           WHEN lower(trim(COALESCE(r.media_type, ''))) IN ('series', 'tv', 'show') THEN 'series'
           WHEN lower(trim(COALESCE(r.media_type, ''))) IN ('movie', 'film') THEN 'movie'
           WHEN lower(trim(COALESCE(r.unified_category, ''))) IN ('serie', 'series', 'emission') THEN 'series'
@@ -100,6 +102,20 @@ public sealed class ReleaseRepository
         var itemList = items as IList<TorznabItem> ?? items.ToList();
         var now = createdAtTs ?? DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
+        // Only release-owned snapshots are cleared. Shared entities/files stay intact.
+        var identityColumns = new[]
+        {
+            "entity_id", "tmdb_id", "tmdb_media_type", "tvdb_id",
+            "poster_file", "poster_path", "poster_key", "poster_store_dir", "poster_updated_at_ts",
+            "poster_provider", "poster_provider_id", "poster_hash", "poster_lang", "poster_size",
+            "poster_last_attempt_ts", "poster_last_error",
+            "ext_snapshot_version", "ext_provider", "ext_provider_id", "ext_title", "ext_overview", "ext_tagline",
+            "ext_genres", "ext_release_date", "ext_runtime_minutes", "ext_rating", "ext_votes",
+            "ext_directors", "ext_writers", "ext_cast", "ext_updated_at_ts",
+            "title_clean", "year", "season", "episode", "resolution", "source", "codec", "release_group", "media_type"
+        };
+        var resetIdentitySql = $"UPDATE releases SET {string.Join(",", identityColumns.Select(column => column + "=NULL"))} WHERE source_id=@sourceId AND guid=@guid";
+
         var sql = $"""
         INSERT INTO releases(
           source_id, guid, title, link, tracker_page_url, published_at_ts,
@@ -115,15 +131,16 @@ public sealed class ReleaseRepository
                     @size, @seed, @leech, @grabs, @hash, @dl, @cat,
                     @stdCat, @specCat, @unifiedCat, @catIds,
                     @titleNormalized, @dedupeKey, @topCategoryKey,
-          NULL, {defaultSeen}, @now,
+          @rssEvidence, {defaultSeen}, @now,
 
           @titleClean, @year, @season, @episode, @resolution, @source, @codec, @group, @mediaType
         )
         ON CONFLICT(source_id, guid) DO UPDATE SET
           title = CASE
-                    WHEN COALESCE(releases.title_manual_override, 0) = 1 THEN releases.title
+                    WHEN (COALESCE(releases.title_manual_override, 0) = 1 OR @preserveIdentity = 1) THEN releases.title
                     ELSE excluded.title
                   END,
+          raw_json = excluded.raw_json,
           link = excluded.link,
           tracker_page_url = COALESCE(excluded.tracker_page_url, releases.tracker_page_url),
           published_at_ts = excluded.published_at_ts,
@@ -133,50 +150,50 @@ public sealed class ReleaseRepository
                     grabs = COALESCE(excluded.grabs, releases.grabs),
           info_hash = COALESCE(excluded.info_hash, releases.info_hash),
           download_url = COALESCE(excluded.download_url, releases.download_url),
-          category_id = COALESCE(excluded.category_id, releases.category_id),
-          std_category_id = COALESCE(excluded.std_category_id, releases.std_category_id),
-          spec_category_id = COALESCE(excluded.spec_category_id, releases.spec_category_id),
-          unified_category = COALESCE(excluded.unified_category, releases.unified_category),
-          category_ids = COALESCE(excluded.category_ids, releases.category_ids),
-          title_normalized = COALESCE(excluded.title_normalized, releases.title_normalized),
-          dedupe_key = COALESCE(excluded.dedupe_key, releases.dedupe_key),
-          top_category_key = COALESCE(excluded.top_category_key, releases.top_category_key),
+          category_id = CASE WHEN (COALESCE(releases.title_manual_override, 0) = 1 OR @preserveIdentity = 1) THEN releases.category_id ELSE COALESCE(excluded.category_id, releases.category_id) END,
+          std_category_id = CASE WHEN (COALESCE(releases.title_manual_override, 0) = 1 OR @preserveIdentity = 1) THEN releases.std_category_id ELSE COALESCE(excluded.std_category_id, releases.std_category_id) END,
+          spec_category_id = CASE WHEN (COALESCE(releases.title_manual_override, 0) = 1 OR @preserveIdentity = 1) THEN releases.spec_category_id ELSE COALESCE(excluded.spec_category_id, releases.spec_category_id) END,
+          unified_category = CASE WHEN (COALESCE(releases.title_manual_override, 0) = 1 OR @preserveIdentity = 1) THEN releases.unified_category ELSE COALESCE(excluded.unified_category, releases.unified_category) END,
+          category_ids = CASE WHEN (COALESCE(releases.title_manual_override, 0) = 1 OR @preserveIdentity = 1) THEN releases.category_ids ELSE COALESCE(excluded.category_ids, releases.category_ids) END,
+          title_normalized = CASE WHEN (COALESCE(releases.title_manual_override, 0) = 1 OR @preserveIdentity = 1) THEN releases.title_normalized ELSE COALESCE(excluded.title_normalized, releases.title_normalized) END,
+          dedupe_key = CASE WHEN (COALESCE(releases.title_manual_override, 0) = 1 OR @preserveIdentity = 1) THEN releases.dedupe_key ELSE COALESCE(excluded.dedupe_key, releases.dedupe_key) END,
+          top_category_key = CASE WHEN (COALESCE(releases.title_manual_override, 0) = 1 OR @preserveIdentity = 1) THEN releases.top_category_key ELSE COALESCE(excluded.top_category_key, releases.top_category_key) END,
 
           title_clean = CASE
-                          WHEN COALESCE(releases.title_manual_override, 0) = 1 THEN releases.title_clean
+                          WHEN (COALESCE(releases.title_manual_override, 0) = 1 OR @preserveIdentity = 1) THEN releases.title_clean
                           ELSE COALESCE(excluded.title_clean, releases.title_clean)
                         END,
           year = CASE
-                   WHEN COALESCE(releases.title_manual_override, 0) = 1 THEN releases.year
-                   ELSE COALESCE(excluded.year, releases.year)
+                   WHEN (COALESCE(releases.title_manual_override, 0) = 1 OR @preserveIdentity = 1) THEN releases.year
+                          ELSE COALESCE(excluded.year, releases.year)
                  END,
           season = CASE
-                     WHEN COALESCE(releases.title_manual_override, 0) = 1 THEN releases.season
-                     ELSE COALESCE(excluded.season, releases.season)
+                     WHEN (COALESCE(releases.title_manual_override, 0) = 1 OR @preserveIdentity = 1) THEN releases.season
+                          ELSE COALESCE(excluded.season, releases.season)
                    END,
           episode = CASE
-                      WHEN COALESCE(releases.title_manual_override, 0) = 1 THEN releases.episode
-                      ELSE COALESCE(excluded.episode, releases.episode)
+                      WHEN (COALESCE(releases.title_manual_override, 0) = 1 OR @preserveIdentity = 1) THEN releases.episode
+                          ELSE COALESCE(excluded.episode, releases.episode)
                     END,
           resolution = CASE
-                         WHEN COALESCE(releases.title_manual_override, 0) = 1 THEN releases.resolution
-                         ELSE COALESCE(excluded.resolution, releases.resolution)
+                         WHEN (COALESCE(releases.title_manual_override, 0) = 1 OR @preserveIdentity = 1) THEN releases.resolution
+                          ELSE COALESCE(excluded.resolution, releases.resolution)
                        END,
           source = CASE
-                     WHEN COALESCE(releases.title_manual_override, 0) = 1 THEN releases.source
-                     ELSE COALESCE(excluded.source, releases.source)
+                     WHEN (COALESCE(releases.title_manual_override, 0) = 1 OR @preserveIdentity = 1) THEN releases.source
+                          ELSE COALESCE(excluded.source, releases.source)
                    END,
           codec = CASE
-                    WHEN COALESCE(releases.title_manual_override, 0) = 1 THEN releases.codec
-                    ELSE COALESCE(excluded.codec, releases.codec)
+                    WHEN (COALESCE(releases.title_manual_override, 0) = 1 OR @preserveIdentity = 1) THEN releases.codec
+                          ELSE COALESCE(excluded.codec, releases.codec)
                   END,
           release_group = CASE
-                            WHEN COALESCE(releases.title_manual_override, 0) = 1 THEN releases.release_group
-                            ELSE COALESCE(excluded.release_group, releases.release_group)
+                            WHEN (COALESCE(releases.title_manual_override, 0) = 1 OR @preserveIdentity = 1) THEN releases.release_group
+                          ELSE COALESCE(excluded.release_group, releases.release_group)
                           END,
           media_type = CASE
-                         WHEN COALESCE(releases.title_manual_override, 0) = 1 THEN releases.media_type
-                         ELSE COALESCE(excluded.media_type, releases.media_type)
+                         WHEN (COALESCE(releases.title_manual_override, 0) = 1 OR @preserveIdentity = 1) THEN releases.media_type
+                          ELSE COALESCE(excluded.media_type, releases.media_type)
                        END;
         """;
 
@@ -223,6 +240,7 @@ public sealed class ReleaseRepository
                     sourceId = sourceId,
                     Guid = stableGuid,
                     Title = it.Title,
+                    RssEvidence = System.Text.Json.JsonSerializer.Serialize(RssMatchingEvidence.From(it)),
                     Link = it.Link,
                     TrackerPageUrl = TrackerPageUrlQualifier.Qualify(it.TrackerPageUrl),
                     PublishedAtTs = it.PublishedAtTs,
@@ -263,18 +281,27 @@ public sealed class ReleaseRepository
 
         // Chunked query pour éviter la limite SQLite ~999 items par clause IN
         var existing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var identities = new Dictionary<string, RssIdentityRow>(StringComparer.Ordinal);
         foreach (var chunk in SqlChunkHelper.Chunk(guidList, 500))
         {
-            var rows = conn.Query<string>(
-                "SELECT guid FROM releases WHERE source_id = @sid AND guid IN @guids",
+            var rows = conn.Query<RssIdentityRow>(
+                """
+                SELECT r.id Id,r.guid Guid,r.title Title,COALESCE(r.title_clean,r.title) TitleClean,r.year Year,r.media_type MediaType,
+                    r.title_manual_override ManualTitleOverride,me.manual_match_provider ManualMatchProvider,
+                    r.unified_category UnifiedCategory,r.category_id CategoryId,r.std_category_id StdCategoryId,
+                    r.spec_category_id SpecCategoryId,r.category_ids CategoryIds,r.season Season,r.episode Episode
+                FROM releases r LEFT JOIN media_entities me ON me.id=r.entity_id
+                WHERE r.source_id=@sid AND r.guid IN @guids
+                """,
                 new { sid = sourceId, guids = chunk },
                 tx);
-            foreach (var g in rows) existing.Add(g);
+            foreach (var row in rows) { existing.Add(row.Guid); identities[row.Guid] = row; }
         }
 
         var insertedNew = guidList.Count - existing.Count;
 
-        ExecuteUpsertPrepared(conn, tx, sql, rowsPayload);
+        PrepareRssIdentityChanges(conn, tx, rowsPayload, identities);
+        ExecuteUpsertPrepared(conn, tx, sql, resetIdentitySql, rowsPayload);
 
         EnsureMediaEntitiesForReleases(conn, tx, sourceId, guidList, now);
 
@@ -304,6 +331,7 @@ public sealed class ReleaseRepository
         IDbConnection conn,
         IDbTransaction tx,
         string sql,
+        string resetIdentitySql,
         IReadOnlyList<UpsertRow> rows)
     {
         if (rows.Count == 0)
@@ -321,6 +349,7 @@ public sealed class ReleaseRepository
         AddParameter(cmd, "@sourceId", SqliteType.Integer);
         AddParameter(cmd, "@guid", SqliteType.Text);
         AddParameter(cmd, "@title", SqliteType.Text);
+        AddParameter(cmd, "@rssEvidence", SqliteType.Text);
         AddParameter(cmd, "@link", SqliteType.Text);
         AddParameter(cmd, "@trackerPageUrl", SqliteType.Text);
         AddParameter(cmd, "@pub", SqliteType.Integer);
@@ -348,14 +377,22 @@ public sealed class ReleaseRepository
         AddParameter(cmd, "@codec", SqliteType.Text);
         AddParameter(cmd, "@group", SqliteType.Text);
         AddParameter(cmd, "@mediaType", SqliteType.Text);
+        AddParameter(cmd, "@preserveIdentity", SqliteType.Integer);
 
         cmd.Prepare();
+        using var reset = sqliteConn.CreateCommand();
+        reset.Transaction = sqliteTx;
+        reset.CommandText = resetIdentitySql;
+        AddParameter(reset, "@sourceId", SqliteType.Integer);
+        AddParameter(reset, "@guid", SqliteType.Text);
+        reset.Prepare();
 
         foreach (var row in rows)
         {
             SetParameterValue(cmd, "@sourceId", row.sourceId);
             SetParameterValue(cmd, "@guid", row.Guid);
             SetParameterValue(cmd, "@title", row.Title);
+            SetParameterValue(cmd, "@rssEvidence", row.RssEvidence);
             SetParameterValue(cmd, "@link", row.Link);
             SetParameterValue(cmd, "@trackerPageUrl", row.TrackerPageUrl);
             SetParameterValue(cmd, "@pub", row.PublishedAtTs);
@@ -383,8 +420,18 @@ public sealed class ReleaseRepository
             SetParameterValue(cmd, "@codec", row.Codec);
             SetParameterValue(cmd, "@group", row.ReleaseGroup);
             SetParameterValue(cmd, "@mediaType", row.MediaType);
+            SetParameterValue(cmd, "@preserveIdentity", row.PreserveIdentity ? 1 : 0);
 
+            if (row.IdentityChanged)
+            {
+                SetParameterValue(reset, "@sourceId", row.sourceId);
+                SetParameterValue(reset, "@guid", row.Guid);
+                reset.ExecuteNonQuery();
+            }
             cmd.ExecuteNonQuery();
+            if (row.RoutingChanged)
+                conn.Execute("UPDATE media_entities SET match_revision=lower(hex(randomblob(16))) WHERE id=(SELECT entity_id FROM releases WHERE source_id=@sid AND guid=@guid)",
+                    new { sid = row.sourceId, guid = row.Guid }, tx);
         }
     }
 
@@ -402,9 +449,13 @@ public sealed class ReleaseRepository
 
     private sealed class UpsertRow
     {
+        public bool IdentityChanged { get; set; }
+        public bool RoutingChanged { get; set; }
+        public bool PreserveIdentity { get; set; }
         public long sourceId { get; init; }
         public string Guid { get; init; } = "";
         public string? Title { get; init; }
+        public string? RssEvidence { get; init; }
         public string? Link { get; init; }
         public string? TrackerPageUrl { get; init; }
         public long? PublishedAtTs { get; init; }
@@ -576,6 +627,7 @@ public sealed class ReleaseRepository
     private static string BuildStableGuid(TorznabItem it, string? titleClean)
     {
         var guid = it.Guid?.Trim() ?? "";
+        if (it.PreserveGuid && !string.IsNullOrWhiteSpace(guid)) return guid;
         if (!string.IsNullOrWhiteSpace(guid) &&
             !string.Equals(guid, it.Title ?? "", StringComparison.OrdinalIgnoreCase))
         {
@@ -624,6 +676,7 @@ public sealed class ReleaseRepository
               unified_category,
               title_clean,
               year,
+              retention_origin,
               poster_file,
               poster_updated_at_ts,
               created_at_ts,
@@ -633,6 +686,7 @@ public sealed class ReleaseRepository
               r.unified_category,
               r.title_clean,
               r.year,
+              CASE WHEN COALESCE(r.title_manual_override,0)=1 THEN 'manual' ELSE 'automatic' END,
               NULL,
               NULL,
               @now,
@@ -646,7 +700,8 @@ public sealed class ReleaseRepository
               AND r.title_clean IS NOT NULL
               AND r.title_clean <> ''
             ON CONFLICT DO UPDATE SET
-              updated_at_ts = excluded.updated_at_ts;
+              updated_at_ts = excluded.updated_at_ts,
+              retention_origin = CASE WHEN excluded.retention_origin='manual' THEN 'manual' ELSE media_entities.retention_origin END;
             """,
             new { sid = sourceId, guids = guidList, now },
             tx
@@ -1319,6 +1374,8 @@ public sealed class ReleaseRepository
                 r.entity_id as EntityId,
                 CAST(COALESCE(me.tmdb_id, r.tmdb_id) AS INTEGER) as TmdbId,
                 CASE
+                  WHEN COALESCE(me.tmdb_media_type,r.tmdb_media_type) = 'tv' THEN 'series'
+                  WHEN COALESCE(me.tmdb_media_type,r.tmdb_media_type) = 'movie' THEN 'movie'
                   WHEN lower(trim(COALESCE(r.media_type, ''))) IN ('series', 'tv', 'show') THEN 'series'
                   WHEN lower(trim(COALESCE(r.media_type, ''))) IN ('movie', 'film') THEN 'movie'
                   ELSE NULL
@@ -1361,9 +1418,12 @@ public sealed class ReleaseRepository
             """
             WITH base AS (
               SELECT
+                CASE WHEN me.ext_provider IS NOT NULL THEN me.ext_snapshot_version ELSE r.ext_snapshot_version END as SnapshotVersion,
                 r.id as ReleaseId,
                 CAST(COALESCE(me.tmdb_id, r.tmdb_id) AS INTEGER) as TmdbId,
                 CASE
+                  WHEN COALESCE(me.tmdb_media_type,r.tmdb_media_type) = 'tv' THEN 'series'
+                  WHEN COALESCE(me.tmdb_media_type,r.tmdb_media_type) = 'movie' THEN 'movie'
                   WHEN lower(trim(COALESCE(r.media_type, ''))) IN ('series', 'tv', 'show') THEN 'series'
                   WHEN lower(trim(COALESCE(r.media_type, ''))) IN ('movie', 'film') THEN 'movie'
                   ELSE NULL
@@ -1408,6 +1468,8 @@ public sealed class ReleaseRepository
             WHERE TmdbId IN @ids
               AND MediaTypeNormalized IS NOT NULL
               AND ExtProvider = 'tmdb'
+              AND SnapshotVersion = 1
+              AND ExtProviderId = CAST(TmdbId AS TEXT)
               AND IFNULL(ExtUpdatedAtTs, 0) > 0
             ORDER BY TmdbId ASC, MediaTypeNormalized ASC, ExtUpdatedAtTs DESC, ReleaseId DESC;
             """,
@@ -1490,7 +1552,10 @@ public sealed class ReleaseRepository
                     LIMIT 1
                 )),
                 updated_at_ts = @now
-            WHERE (tmdb_id IS NULL OR tmdb_id <= 0 OR tvdb_id IS NULL OR tvdb_id <= 0)
+            WHERE manual_match_provider IS NULL
+              AND (SELECT COUNT(DISTINCT r.tmdb_id) FROM releases r WHERE r.entity_id=media_entities.id AND r.tmdb_id>0) <= 1
+              AND (SELECT COUNT(DISTINCT lower(r.media_type)) FROM releases r WHERE r.entity_id=media_entities.id) <= 1
+              AND (tmdb_id IS NULL OR tmdb_id <= 0 OR tvdb_id IS NULL OR tvdb_id <= 0)
               AND id IN (
                   SELECT id
                   FROM media_entities
@@ -1553,6 +1618,14 @@ public sealed class ReleaseRepository
         var done = row is null ? 0 : Convert.ToInt32(row.done ?? 0);
         var pending = Math.Max(0, total - done);
         return (total, done, pending);
+    }
+
+    public bool IsDirectRssRelease(long releaseId)
+    {
+        using var conn = _db.Open();
+        return conn.ExecuteScalar<bool>(
+            "SELECT EXISTS(SELECT 1 FROM releases r JOIN sources s ON s.id=r.source_id WHERE r.id=@releaseId AND s.source_kind='rss')",
+            new { releaseId });
     }
 
     public string? GetDownloadUrl(long releaseId)
@@ -1641,9 +1714,12 @@ public sealed class ReleaseRepository
 
         if (seed is null) return null;
 
+        var previousEntity = conn.ExecuteScalar<long?>("SELECT entity_id FROM releases WHERE id=@id", new { id }, tx);
+        if (previousEntity.HasValue) InvalidateMatchingTitles(conn, tx, previousEntity.Value);
         var unifiedCategory = ResolveUnifiedCategory(seed);
         var unifiedCategoryText = unifiedCategory.ToString();
         var parsed = _parser.Parse(newTitle, unifiedCategory);
+        var titleNormalized = TitleNormalizer.NormalizeTitleStrict(parsed.TitleClean ?? newTitle);
         var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
         conn.Execute(
@@ -1651,6 +1727,14 @@ public sealed class ReleaseRepository
             UPDATE releases
             SET title = @title,
                 title_manual_override = 1,
+                title_normalized = @titleNormalized,
+                dedupe_key = @dedupeKey,
+                tmdb_id=NULL, tmdb_media_type=NULL, tvdb_id=NULL,
+                poster_file=NULL, poster_path=NULL, poster_key=NULL, poster_store_dir=NULL,
+                poster_provider=NULL, poster_provider_id=NULL, poster_hash=NULL, poster_updated_at_ts=NULL,
+                ext_provider=NULL, ext_provider_id=NULL, ext_title=NULL, ext_overview=NULL, ext_tagline=NULL,
+                ext_genres=NULL, ext_release_date=NULL, ext_runtime_minutes=NULL, ext_rating=NULL, ext_votes=NULL,
+                ext_directors=NULL, ext_writers=NULL, ext_cast=NULL, ext_updated_at_ts=NULL,
                 title_clean = @titleClean,
                 year = @year,
                 season = @season,
@@ -1667,6 +1751,7 @@ public sealed class ReleaseRepository
               unified_category,
               title_clean,
               year,
+              retention_origin,
               created_at_ts,
               updated_at_ts
             )
@@ -1674,11 +1759,12 @@ public sealed class ReleaseRepository
               @unifiedCategory,
               @titleClean,
               @year,
+              'manual',
               @now,
               @now
             )
             ON CONFLICT(unified_category, title_clean, IFNULL(year, -1)) DO UPDATE SET
-              updated_at_ts = excluded.updated_at_ts;
+              updated_at_ts = excluded.updated_at_ts, retention_origin = 'manual';
 
             UPDATE releases
             SET entity_id = (
@@ -1695,6 +1781,8 @@ public sealed class ReleaseRepository
             {
                 id,
                 title = newTitle,
+                titleNormalized,
+                dedupeKey = $"title_year:{titleNormalized}|{(parsed.Year.HasValue ? parsed.Year.Value.ToString() : "-")}|{parsed.MediaType?.Trim().ToLowerInvariant() ?? string.Empty}",
                 titleClean = parsed.TitleClean,
                 year = parsed.Year,
                 season = parsed.Season,
@@ -1710,6 +1798,9 @@ public sealed class ReleaseRepository
             tx
         );
 
+        var correctedEntity = conn.ExecuteScalar<long?>("SELECT entity_id FROM releases WHERE id=@id", new { id }, tx);
+        if (correctedEntity.HasValue) InvalidateMatchingTitles(conn, tx, correctedEntity.Value);
+        conn.Execute("UPDATE media_entities SET match_revision=lower(hex(randomblob(16))) WHERE id=@entity", new { entity = correctedEntity }, tx);
         var result = conn.QueryFirstOrDefault<RenameRebindResult>(
             """
             SELECT
@@ -1787,8 +1878,14 @@ public sealed class ReleaseRepository
         return conn.QueryFirstOrDefault<ReleaseForPoster>(
             """
             SELECT
+                COALESCE(me.tmdb_media_type, releases.tmdb_media_type) as TmdbMediaType,
+                me.manual_match_provider as ManualMatchProvider,
+                me.manual_match_type as ManualMatchType,
+                me.manual_match_id as ManualMatchId,
+                me.match_revision as MatchRevision,
                 releases.id as Id,
                 releases.source_id as SourceId,
+                EXISTS(SELECT 1 FROM sources s WHERE s.id = releases.source_id AND s.source_kind = 'rss') as IsDirectRss,
                 releases.entity_id as EntityId,
                 releases.title as Title,
                 releases.title_clean as TitleClean,
@@ -1801,7 +1898,7 @@ public sealed class ReleaseRepository
                 spec_category_id as SpecCategoryId,
                 releases.unified_category as UnifiedCategory,
                 category_ids as CategoryIds,
-                media_type as MediaType,
+                CASE COALESCE(me.tmdb_media_type,releases.tmdb_media_type) WHEN 'tv' THEN 'series' WHEN 'movie' THEN 'movie' ELSE media_type END as MediaType,
                 COALESCE(me.tmdb_id, releases.tmdb_id) as TmdbId,
                 COALESCE(me.tvdb_id, releases.tvdb_id) as TvdbId,
                 poster_path as PosterPath,
@@ -1816,6 +1913,7 @@ public sealed class ReleaseRepository
                 COALESCE(releases.poster_updated_at_ts, me.poster_updated_at_ts, 0) as PosterUpdatedAtTs,
                 poster_last_attempt_ts as PosterLastAttemptTs,
                 poster_last_error as PosterLastError,
+                CASE WHEN me.ext_provider IS NOT NULL THEN me.ext_snapshot_version ELSE releases.ext_snapshot_version END as ExtSnapshotVersion,
                 COALESCE(me.ext_provider, releases.ext_provider) as ExtProvider,
                 COALESCE(me.ext_provider_id, releases.ext_provider_id) as ExtProviderId,
                 COALESCE(me.ext_title, releases.ext_title) as ExtTitle,
@@ -1842,58 +1940,58 @@ public sealed class ReleaseRepository
     }
 
 
-    public void SavePoster(long id, int? tmdbId, string? posterPath, string posterFile)
+    public void SavePoster(long id, int? tmdbId, string? posterPath, string posterFile, string? tmdbMediaType = null, string? identityProvider = null, string? identityProviderId = null)
     {
         if (string.IsNullOrWhiteSpace(posterFile))
             throw new ArgumentException("posterFile cannot be null or empty", nameof(posterFile));
-
         using var conn = _db.Open();
-        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-
-        var entityId = conn.ExecuteScalar<long?>(
-            "SELECT entity_id FROM releases WHERE id = @id",
-            new { id }
-        );
-
         using var tx = conn.BeginTransaction();
-        try
-        {
-            if (entityId.HasValue && entityId.Value > 0)
-            {
-                conn.Execute(
-                    """
-                    UPDATE media_entities
-                    SET tmdb_id = COALESCE(@tmdbId, tmdb_id),
-                        poster_file = @posterFile,
-                        poster_updated_at_ts = @ts,
-                        updated_at_ts = @ts
-                    WHERE id = @entityId;
-                    """,
-                    new { entityId, tmdbId, posterFile, ts = now },
-                    tx
-                );
-            }
+        SavePosterCore(conn, tx, id, tmdbId, posterPath, posterFile, tmdbMediaType, identityProvider, identityProviderId);
+        AdvanceMatchingSnapshot(conn, tx, id);
+        tx.Commit();
+    }
 
+    private void SavePosterCore(System.Data.IDbConnection conn, System.Data.IDbTransaction tx,
+        long id, int? tmdbId, string? posterPath, string posterFile, string? tmdbMediaType,
+        string? identityProvider = null, string? identityProviderId = null)
+    {
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var entityId = conn.ExecuteScalar<long?>("SELECT entity_id FROM releases WHERE id=@id", new { id }, tx);
+        tmdbMediaType = Feedarr.Api.Services.Matching.TmdbIdentity.NormalizeType(tmdbMediaType);
+        ValidateMatching(conn, tx, id, tmdbId, tmdbType: tmdbMediaType);
+        var provider = identityProvider ?? (tmdbId.HasValue ? "tmdb" : null);
+        var providerId = identityProviderId ?? tmdbId?.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (provider is not null && providerId is not null)
+            PrepareExternalIdentity(conn, tx, id, provider, providerId, tmdbMediaType, tmdbId, publishingPoster: true);
+        if (entityId.HasValue && entityId.Value > 0)
+        {
             conn.Execute(
                 """
-                UPDATE releases
-                SET tmdb_id = COALESCE(@tmdbId, tmdb_id),
-                    poster_path = COALESCE(@posterPath, poster_path),
+                UPDATE media_entities
+                SET tmdb_media_type = COALESCE(@tmdbMediaType, tmdb_media_type), tmdb_id = COALESCE(@tmdbId, tmdb_id),
                     poster_file = @posterFile,
-                    poster_updated_at_ts = @ts
-                WHERE id = @id;
+                    poster_updated_at_ts = @ts,
+                    updated_at_ts = @ts
+                WHERE id = @entityId;
                 """,
-                new { id, tmdbId, posterPath, posterFile, ts = now },
+                new { entityId, tmdbId, tmdbMediaType, posterFile, ts = now },
                 tx
             );
+        }
 
-            tx.Commit();
-        }
-        catch
-        {
-            tx.Rollback();
-            throw;
-        }
+        conn.Execute(
+            """
+            UPDATE releases
+            SET tmdb_media_type = COALESCE(@tmdbMediaType, tmdb_media_type), tmdb_id = COALESCE(@tmdbId, tmdb_id),
+                poster_path = COALESCE(@posterPath, poster_path),
+                poster_file = @posterFile,
+                poster_updated_at_ts = @ts
+            WHERE id = @id;
+            """,
+            new { id, tmdbId, tmdbMediaType, posterPath, posterFile, ts = now },
+            tx
+        );
+
     }
 
     public PosterMatch? GetPosterForTitleClean(long excludeId, string titleClean, string? normalizedTitle, string? mediaType, int? year)
@@ -2000,12 +2098,14 @@ LEFT JOIN media_entities me
         return result;
     }
 
-    public void SaveTmdbId(long id, int tmdbId)
+    public void SaveTmdbId(long id, int tmdbId, string? tmdbMediaType = null)
     {
         if (tmdbId <= 0) return;
 
         using var conn = _db.Open();
         using var tx = conn.BeginTransaction();
+        tmdbMediaType = Feedarr.Api.Services.Matching.TmdbIdentity.NormalizeType(tmdbMediaType);
+        ValidateMatching(conn, tx, id, tmdbId, tmdbType: tmdbMediaType);
         var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         var seed = conn.QueryFirstOrDefault<TmdbRebindReleaseSeedRow>(
             """
@@ -2025,17 +2125,18 @@ LEFT JOIN media_entities me
             return;
         }
 
+        PrepareExternalIdentity(conn, tx, id, "tmdb", tmdbId.ToString(System.Globalization.CultureInfo.InvariantCulture), tmdbMediaType ?? seed.MediaType, tmdbId, publishingPoster: false);
         var currentEntityId = seed.EntityId;
         if (currentEntityId.HasValue && currentEntityId.Value > 0)
         {
             conn.Execute(
                 """
                 UPDATE media_entities
-                SET tmdb_id = COALESCE(@tmdbId, tmdb_id),
+                SET tmdb_media_type = COALESCE(@tmdbMediaType, tmdb_media_type), tmdb_id = COALESCE(@tmdbId, tmdb_id),
                     updated_at_ts = @ts
                 WHERE id = @entityId;
                 """,
-                new { entityId = currentEntityId.Value, tmdbId, ts = now },
+                new { entityId = currentEntityId.Value, tmdbId, tmdbMediaType, ts = now },
                 tx
             );
         }
@@ -2043,22 +2144,24 @@ LEFT JOIN media_entities me
         conn.Execute(
             """
             UPDATE releases
-            SET tmdb_id = COALESCE(@tmdbId, tmdb_id)
+            SET tmdb_media_type = COALESCE(@tmdbMediaType, tmdb_media_type), tmdb_id = COALESCE(@tmdbId, tmdb_id)
             WHERE id = @id;
             """,
-            new { id, tmdbId },
+            new { id, tmdbId, tmdbMediaType },
             tx
         );
 
+        if (conn.ExecuteScalar<string>("SELECT manual_match_provider FROM media_entities WHERE id=@entity", new { entity = currentEntityId }, tx) is null)
         _ = TryRebindReleaseToCanonicalTmdbEntity(
             conn,
             tx,
             id,
             tmdbId,
             currentEntityId,
-            seed.MediaType,
+            tmdbMediaType ?? seed.MediaType,
             seed.UnifiedCategory);
 
+        AdvanceMatchingSnapshot(conn, tx, id);
         tx.Commit();
     }
 
@@ -2123,6 +2226,12 @@ LEFT JOIN media_entities me
                 ON me.id = r.entity_id
               WHERE IFNULL(CAST(COALESCE(me.tmdb_id, r.tmdb_id) AS INTEGER), 0) = @tmdbId
                 AND {SqlTmdbMediaTypeNormalizedExpr} = @mediaTypeNormalized
+                AND me.manual_match_provider IS NULL
+                AND NOT EXISTS (SELECT 1 FROM releases sibling WHERE sibling.entity_id=me.id
+                  AND COALESCE(me.tmdb_media_type,sibling.tmdb_media_type,CASE
+                    WHEN lower(sibling.media_type) IN ('series','tv','show') THEN 'tv'
+                    WHEN lower(sibling.media_type) IN ('movie','film') THEN 'movie' ELSE 'unknown' END)
+                    <> CASE @mediaTypeNormalized WHEN 'series' THEN 'tv' ELSE 'movie' END)
                 AND IFNULL(r.entity_id, 0) > 0
               GROUP BY me.id
             )
@@ -2173,9 +2282,11 @@ LEFT JOIN media_entities me
     public void SaveTvdbId(long id, int tvdbId)
     {
         using var conn = _db.Open();
+        using var tx = conn.BeginTransaction(deferred: false);
+        ValidateMatching(conn, tx, id);
         var entityId = conn.ExecuteScalar<long?>(
             "SELECT entity_id FROM releases WHERE id = @id",
-            new { id }
+            new { id }, tx
         );
 
         if (entityId.HasValue && entityId.Value > 0)
@@ -2187,14 +2298,15 @@ LEFT JOIN media_entities me
                     updated_at_ts = @ts
                 WHERE id = @entityId;
                 """,
-                new { entityId, tvdbId, ts = DateTimeOffset.UtcNow.ToUnixTimeSeconds() }
+                new { entityId, tvdbId, ts = DateTimeOffset.UtcNow.ToUnixTimeSeconds() }, tx
             );
         }
 
         conn.Execute(
             "UPDATE releases SET tvdb_id = @tvdbId WHERE id = @id;",
-            new { id, tvdbId }
+            new { id, tvdbId }, tx
         );
+        tx.Commit();
     }
 
     public void SaveRequestTmdbResolution(long releaseId, int? requestTmdbId, string status)
@@ -2202,9 +2314,11 @@ LEFT JOIN media_entities me
         if (releaseId <= 0) return;
 
         using var conn = _db.Open();
+        using var tx = conn.BeginTransaction(deferred: false);
+        ValidateMatching(conn, tx, releaseId, requestTmdbId);
         var entityId = conn.ExecuteScalar<long?>(
             "SELECT entity_id FROM releases WHERE id = @releaseId",
-            new { releaseId }
+            new { releaseId }, tx
         );
 
         if (!entityId.HasValue || entityId.Value <= 0)
@@ -2229,8 +2343,9 @@ LEFT JOIN media_entities me
                 requestTmdbId = value,
                 status = cleanStatus,
                 now
-            }
+            }, tx
         );
+        tx.Commit();
     }
 
     public void UpsertArrStatus(IEnumerable<ReleaseArrStatusRow> rows)
@@ -2283,6 +2398,8 @@ LEFT JOIN media_entities me
         string? hash)
     {
         using var conn = _db.Open();
+        using var tx = conn.BeginTransaction(deferred: false);
+        ValidateMatching(conn, tx, id);
         var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         conn.Execute(
             """
@@ -2296,8 +2413,9 @@ LEFT JOIN media_entities me
                 poster_last_error = NULL
             WHERE id = @id;
             """,
-            new { id, provider, providerId, lang, size, hash, ts = now }
+            new { id, provider, providerId, lang, size, hash, ts = now }, tx
         );
+        tx.Commit();
     }
 
     public void UpdatePosterAttemptFailure(
@@ -2309,6 +2427,8 @@ LEFT JOIN media_entities me
         string? error)
     {
         using var conn = _db.Open();
+        using var tx = conn.BeginTransaction(deferred: false);
+        ValidateMatching(conn, tx, id);
         var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         conn.Execute(
             """
@@ -2321,8 +2441,9 @@ LEFT JOIN media_entities me
                 poster_last_error = @error
             WHERE id = @id;
             """,
-            new { id, provider, providerId, lang, size, error, ts = now }
+            new { id, provider, providerId, lang, size, error, ts = now }, tx
         );
+        tx.Commit();
     }
 
     public void UpdateExternalDetails(
@@ -2339,14 +2460,41 @@ LEFT JOIN media_entities me
         int? votes,
         string? directors,
         string? writers,
-        string? cast)
+        string? cast,
+        string? tmdbMediaType = null)
     {
         using var conn = _db.Open();
+        using var tx = conn.BeginTransaction(deferred: false);
+        UpdateExternalDetailsCore(conn, tx, id, provider, providerId, title, overview, tagline, genres, releaseDate, runtimeMinutes, rating, votes, directors, writers, cast, tmdbMediaType);
+        AdvanceMatchingSnapshot(conn, tx, id);
+        tx.Commit();
+    }
+
+    private void UpdateExternalDetailsCore(System.Data.IDbConnection conn, System.Data.IDbTransaction tx,
+        long id,
+        string provider,
+        string providerId,
+        string? title,
+        string? overview,
+        string? tagline,
+        string? genres,
+        string? releaseDate,
+        int? runtimeMinutes,
+        double? rating,
+        int? votes,
+        string? directors,
+        string? writers,
+        string? cast,
+        string? tmdbMediaType, bool validate = true)
+    {
+        if (validate) ValidateMatching(conn, tx, id, provider: provider, providerId: providerId, tmdbType: Feedarr.Api.Services.Matching.TmdbIdentity.NormalizeType(tmdbMediaType));
+        PrepareExternalIdentity(conn, tx, id, provider, providerId, tmdbMediaType,
+            provider == "tmdb" && int.TryParse(providerId, out var parsedId) ? parsedId : null, publishingPoster: false);
         var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
         var entityId = conn.ExecuteScalar<long?>(
             "SELECT entity_id FROM releases WHERE id = @id",
-            new { id }
+            new { id }, tx
         );
 
         if (entityId.HasValue && entityId.Value > 0)
@@ -2354,19 +2502,19 @@ LEFT JOIN media_entities me
             conn.Execute(
                 """
                 UPDATE media_entities
-                SET ext_provider = @provider,
+                SET ext_snapshot_version = 1, ext_provider = @provider,
                     ext_provider_id = @providerId,
-                    ext_title = COALESCE(@title, ext_title),
-                    ext_overview = COALESCE(@overview, ext_overview),
-                    ext_tagline = COALESCE(@tagline, ext_tagline),
-                    ext_genres = COALESCE(@genres, ext_genres),
-                    ext_release_date = COALESCE(@releaseDate, ext_release_date),
-                    ext_runtime_minutes = COALESCE(@runtimeMinutes, ext_runtime_minutes),
-                    ext_rating = COALESCE(@rating, ext_rating),
-                    ext_votes = COALESCE(@votes, ext_votes),
-                    ext_directors = COALESCE(@directors, ext_directors),
-                    ext_writers = COALESCE(@writers, ext_writers),
-                    ext_cast = COALESCE(@cast, ext_cast),
+                    ext_title = @title,
+                    ext_overview = @overview,
+                    ext_tagline = @tagline,
+                    ext_genres = @genres,
+                    ext_release_date = @releaseDate,
+                    ext_runtime_minutes = @runtimeMinutes,
+                    ext_rating = @rating,
+                    ext_votes = @votes,
+                    ext_directors = @directors,
+                    ext_writers = @writers,
+                    ext_cast = @cast,
                     ext_updated_at_ts = @ts,
                     updated_at_ts = @ts
                 WHERE id = @entityId;
@@ -2388,32 +2536,33 @@ LEFT JOIN media_entities me
                     writers,
                     cast,
                     ts = now
-                }
+                }, tx
             );
         }
 
         conn.Execute(
             """
             UPDATE releases
-            SET ext_provider = @provider,
+            SET ext_snapshot_version = 1, ext_provider = @provider,
                 ext_provider_id = @providerId,
-                ext_title = COALESCE(@title, ext_title),
-                ext_overview = COALESCE(@overview, ext_overview),
-                ext_tagline = COALESCE(@tagline, ext_tagline),
-                ext_genres = COALESCE(@genres, ext_genres),
-                ext_release_date = COALESCE(@releaseDate, ext_release_date),
-                ext_runtime_minutes = COALESCE(@runtimeMinutes, ext_runtime_minutes),
-                ext_rating = COALESCE(@rating, ext_rating),
-                ext_votes = COALESCE(@votes, ext_votes),
-                ext_directors = COALESCE(@directors, ext_directors),
-                ext_writers = COALESCE(@writers, ext_writers),
-                ext_cast = COALESCE(@cast, ext_cast),
+                ext_title = @title,
+                ext_overview = @overview,
+                ext_tagline = @tagline,
+                ext_genres = @genres,
+                ext_release_date = @releaseDate,
+                ext_runtime_minutes = @runtimeMinutes,
+                ext_rating = @rating,
+                ext_votes = @votes,
+                ext_directors = @directors,
+                ext_writers = @writers,
+                ext_cast = @cast,
                 ext_updated_at_ts = @ts
-            WHERE id = @id;
+            WHERE id = @id OR (@entityId IS NOT NULL AND entity_id=@entityId);
             """,
             new
             {
                 id,
+                entityId,
                 provider,
                 providerId,
                 title,
@@ -2428,7 +2577,7 @@ LEFT JOIN media_entities me
                 writers,
                 cast,
                 ts = now
-            }
+            }, tx
         );
 
         // Invalidate the cached poster match for this release.
@@ -2440,7 +2589,7 @@ LEFT JOIN media_entities me
                    season as Season, episode as Episode
             FROM releases WHERE id = @id;
             """,
-            new { id }
+            new { id }, tx
         );
         if (titleKey.TitleClean is not null)
         {
@@ -2453,7 +2602,7 @@ LEFT JOIN media_entities me
                 titleKey.Episode));
             conn.Execute(
                 "DELETE FROM poster_matches WHERE fingerprint = @fp;",
-                new { fp }
+                new { fp }, tx
             );
         }
     }
@@ -2980,49 +3129,97 @@ LEFT JOIN media_entities me
     public DuplicateResult DetectDuplicates()
     {
         using var conn = _db.Open();
-        var duplicateIds = conn.Query<long>(
-            """
-            WITH ranked AS (
-                SELECT id,
-                       ROW_NUMBER() OVER (
-                           PARTITION BY source_id, title_clean
-                           ORDER BY COALESCE(published_at_ts, created_at_ts) DESC, id DESC
-                       ) AS rn
+        using var tx = conn.BeginTransaction(deferred: true);
+        var candidates = GetDuplicateCandidates(conn, tx);
+        tx.Commit();
+        return new DuplicateResult(candidates.Select(row => row.KeeperId).Distinct().Count(),
+            candidates.Count, candidates.Select(row => row.Id).ToList());
+    }
+
+    private sealed record DuplicateCandidate(long Id, long KeeperId);
+
+    private static List<DuplicateCandidate> GetDuplicateCandidates(SqliteConnection conn, SqliteTransaction tx)
+        => conn.Query<DuplicateCandidate>(BuildDuplicateCandidatesSql(conn, tx), transaction: tx).AsList();
+
+    internal static string BuildDuplicateCandidatesSql(SqliteConnection conn, SqliteTransaction tx)
+    {
+        // Preserve every persisted field by default, including future metadata columns.
+        // Transport aliases and observation counters are not payload/user metadata.
+        var ignored = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "id", "source_id", "guid", "info_hash", "title", "link", "download_url",
+            "created_at_ts", "published_at_ts", "seeders", "leechers", "grabs"
+        };
+        var columns = conn.Query("PRAGMA table_info(releases);", transaction: tx)
+            .Select(row => (string)row.name).Where(name => !ignored.Contains(name)).ToArray();
+        static string Quote(string name) => "\"" + name.Replace("\"", "\"\"") + "\"";
+        var usefulData = string.Join(" + ", columns.Select(name =>
+            $"CASE WHEN r.{Quote(name)} IS NOT NULL AND r.{Quote(name)} IS NOT '' THEN 1 ELSE 0 END"));
+        var preserved = string.Join(" AND ", columns.Select(name =>
+            $"(d.{Quote(name)} IS NULL OR d.{Quote(name)} IS '' OR d.{Quote(name)} IS k.{Quote(name)})"));
+        var statusColumns = conn.Query("PRAGMA table_info(release_arr_status);", transaction: tx)
+            .Select(row => (string)row.name).Where(name => name != "release_id");
+        var sameStatus = string.Join(" AND ", statusColumns.Select(name => $"ks.{Quote(name)} IS ds.{Quote(name)}"));
+        return $"""
+            WITH eligible AS (
+                SELECT id, source_id, title, lower(trim(info_hash)) AS hash
                 FROM releases
-                WHERE title_clean IS NOT NULL AND title_clean <> ''
+                WHERE length(trim(info_hash)) = 40
+                  AND lower(trim(info_hash)) NOT GLOB '*[^0-9a-f]*'
+                  AND length(replace(lower(trim(info_hash)), substr(lower(trim(info_hash)), 1, 1), '')) > 0
+                  AND trim(title) <> ''
+            ), ranked AS (
+                SELECT e.id,
+                       FIRST_VALUE(e.id) OVER (
+                           PARTITION BY e.source_id, e.hash, e.title
+                           ORDER BY ({usefulData}) DESC,
+                                    EXISTS(SELECT 1 FROM release_arr_status s WHERE s.release_id = e.id) DESC,
+                                    COALESCE(r.published_at_ts, r.created_at_ts) DESC, e.id DESC
+                       ) AS keeperId
+                FROM eligible e JOIN releases r ON r.id = e.id
             )
-            SELECT id FROM ranked WHERE rn > 1;
-            """
-        ).AsList();
-
-        var groupsFound = conn.ExecuteScalar<int>(
-            """
-            SELECT COUNT(1) FROM (
-                SELECT 1
-                FROM releases
-                WHERE title_clean IS NOT NULL AND title_clean <> ''
-                GROUP BY source_id, title_clean
-                HAVING COUNT(1) > 1
-            );
-            """
-        );
-
-        return new DuplicateResult(groupsFound, duplicateIds.Count, duplicateIds);
+            SELECT d.id AS Id, k.id AS KeeperId
+            FROM ranked p
+            JOIN releases d ON d.id = p.id
+            JOIN releases k ON k.id = p.keeperId
+            WHERE d.id <> k.id AND {preserved}
+              AND d.year IS k.year AND d.season IS k.season AND d.episode IS k.episode
+              AND d.resolution IS k.resolution AND d.release_group IS k.release_group
+              AND (d.download_url IS NULL OR d.download_url = '' OR COALESCE(k.download_url, '') <> '')
+              AND (d.link IS NULL OR d.link = '' OR COALESCE(k.link, '') <> '')
+              AND ((COALESCE(lower(d.download_url), '') NOT LIKE 'magnet:%' AND COALESCE(lower(k.download_url), '') NOT LIKE 'magnet:%') OR d.download_url IS k.download_url)
+              AND ((COALESCE(lower(d.link), '') NOT LIKE 'magnet:%' AND COALESCE(lower(k.link), '') NOT LIKE 'magnet:%') OR d.link IS k.link)
+              AND NOT EXISTS (
+                  SELECT 1 FROM release_arr_status ds WHERE ds.release_id = d.id
+                  AND NOT EXISTS (SELECT 1 FROM release_arr_status ks WHERE ks.release_id = k.id AND {sameStatus})
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM poster_store_refs ds WHERE ds.release_id = d.id
+                  AND NOT EXISTS (SELECT 1 FROM poster_store_refs ks WHERE ks.release_id = k.id AND ks.store_dir = ds.store_dir)
+              )
+            ORDER BY d.id;
+            """;
     }
 
     public int PurgeDuplicates(List<long> ids)
     {
         if (ids.Count == 0) return 0;
         using var conn = _db.Open();
-        using var tx = conn.BeginTransaction();
-
-        conn.Execute("DELETE FROM release_arr_status WHERE release_id IN @ids;", new { ids }, tx);
-        conn.Execute("DELETE FROM poster_store_refs WHERE release_id IN @ids;", new { ids }, tx);
-        var deleted = conn.Execute("DELETE FROM releases WHERE id IN @ids;", new { ids }, tx);
-
+        // IMMEDIATE reserves the SQLite writer before revalidating candidates.
+        // RSS updates, retention and other writers cannot change identity until commit.
+        using var tx = conn.BeginTransaction(deferred: false);
+        var requested = ids.ToHashSet();
+        var currentIds = GetDuplicateCandidates(conn, tx).Where(row => requested.Contains(row.Id))
+            .Select(row => row.Id).ToArray();
+        var deleted = 0;
+        foreach (var batch in currentIds.Chunk(500))
+        {
+            conn.Execute("DELETE FROM release_arr_status WHERE release_id IN @batch;", new { batch }, tx);
+            conn.Execute("DELETE FROM poster_store_refs WHERE release_id IN @batch;", new { batch }, tx);
+            deleted += conn.Execute("DELETE FROM releases WHERE id IN @batch;", new { batch }, tx);
+        }
         tx.Commit();
-        if (deleted > 0)
-            _badgeSignal?.Notify("releases");
+        if (deleted > 0) _badgeSignal?.Notify("releases");
         return deleted;
     }
 
@@ -3174,7 +3371,7 @@ LEFT JOIN media_entities me
               FROM releases r
               JOIN media_entities me
                 ON me.id = r.entity_id
-              WHERE IFNULL(r.entity_id, 0) > 0
+              WHERE me.manual_match_provider IS NULL AND IFNULL(r.entity_id, 0) > 0
                 AND IFNULL(CAST(COALESCE(me.tmdb_id, r.tmdb_id) AS INTEGER), 0) > 0
             )
             SELECT
@@ -3222,7 +3419,7 @@ LEFT JOIN media_entities me
                     FROM releases r
                     JOIN media_entities me
                       ON me.id = r.entity_id
-                    WHERE IFNULL(r.entity_id, 0) > 0
+                    WHERE me.manual_match_provider IS NULL AND IFNULL(r.entity_id, 0) > 0
                       AND IFNULL(CAST(COALESCE(me.tmdb_id, r.tmdb_id) AS INTEGER), 0) = @tmdbId
                       AND {SqlTmdbMediaTypeNormalizedExpr} = @mediaTypeNormalized
                     ORDER BY r.id ASC;
@@ -3305,6 +3502,7 @@ LEFT JOIN media_entities me
                 SELECT id AS Id, unified_category AS UnifiedCategory, title_clean AS TitleClean, year AS Year
                 FROM releases
                 WHERE needs_rebind = 1
+                  AND NOT EXISTS (SELECT 1 FROM media_entities locked WHERE locked.id=releases.entity_id AND locked.manual_match_provider IS NOT NULL)
                   AND id > @lastId
                   {sourceFilterSql}
                   AND unified_category IS NOT NULL AND unified_category <> ''
@@ -3321,20 +3519,26 @@ LEFT JOIN media_entities me
             var ids = rows.Select(r => r.Id).ToList();
 
             using var tx = conn.BeginTransaction();
+            ids = conn.Query<long>("""
+                SELECT id FROM releases WHERE id IN @ids
+                  AND NOT EXISTS (SELECT 1 FROM media_entities locked WHERE locked.id=releases.entity_id AND locked.manual_match_provider IS NOT NULL)
+                """, new { ids }, tx).AsList();
+            if (ids.Count == 0) continue;
 
             conn.Execute(
                 """
                 INSERT INTO media_entities(
-                  unified_category, title_clean, year,
+                  unified_category, title_clean, year, retention_origin,
                   created_at_ts, updated_at_ts
                 )
                 SELECT DISTINCT
-                  r.unified_category, r.title_clean, r.year,
+                  r.unified_category, r.title_clean, r.year, CASE WHEN COALESCE(r.title_manual_override,0)=1 THEN 'manual' ELSE 'automatic' END,
                   @now, @now
                 FROM releases r
                 WHERE r.id IN @ids
                 ON CONFLICT(unified_category, title_clean, IFNULL(year, -1)) DO UPDATE SET
-                  updated_at_ts = excluded.updated_at_ts;
+                  updated_at_ts = excluded.updated_at_ts,
+                  retention_origin = CASE WHEN excluded.retention_origin='manual' THEN 'manual' ELSE media_entities.retention_origin END;
                 """,
                 new { ids, now }, tx
             );
@@ -3421,7 +3625,7 @@ LEFT JOIN media_entities me
     /// </summary>
     public string? SavePosterWithStore(
         long id, int? tmdbId, string? posterPath, string posterFile,
-        string posterKey, string storeDir)
+        string posterKey, string storeDir, string? tmdbMediaType = null)
     {
         if (string.IsNullOrWhiteSpace(posterFile))
             throw new ArgumentException("posterFile cannot be null or empty", nameof(posterFile));
@@ -3446,6 +3650,8 @@ LEFT JOIN media_entities me
         );
 
         using var tx = conn.BeginTransaction();
+        tmdbMediaType = Feedarr.Api.Services.Matching.TmdbIdentity.NormalizeType(tmdbMediaType);
+        ValidateMatching(conn, tx, id, tmdbId, tmdbType: tmdbMediaType);
         try
         {
             if (entityId.HasValue && entityId.Value > 0)
@@ -3453,7 +3659,7 @@ LEFT JOIN media_entities me
                 conn.Execute(
                     """
                     UPDATE media_entities
-                    SET tmdb_id = COALESCE(@tmdbId, tmdb_id),
+                    SET tmdb_media_type = COALESCE(@tmdbMediaType, tmdb_media_type), tmdb_id = COALESCE(@tmdbId, tmdb_id),
                         poster_file = @posterFile,
                         poster_key = @posterKey,
                         poster_store_dir = @storeDir,
@@ -3461,7 +3667,7 @@ LEFT JOIN media_entities me
                         updated_at_ts = @ts
                     WHERE id = @entityId;
                     """,
-                    new { entityId, tmdbId, posterFile, posterKey, storeDir, ts = now },
+                    new { entityId, tmdbId, tmdbMediaType, posterFile, posterKey, storeDir, ts = now },
                     tx
                 );
             }
@@ -3469,7 +3675,7 @@ LEFT JOIN media_entities me
             conn.Execute(
                 """
                 UPDATE releases
-                SET tmdb_id = COALESCE(@tmdbId, tmdb_id),
+                SET tmdb_media_type = COALESCE(@tmdbMediaType, tmdb_media_type), tmdb_id = COALESCE(@tmdbId, tmdb_id),
                     poster_path = COALESCE(@posterPath, poster_path),
                     poster_file = @posterFile,
                     poster_key = @posterKey,
@@ -3477,7 +3683,7 @@ LEFT JOIN media_entities me
                     poster_updated_at_ts = @ts
                 WHERE id = @id;
                 """,
-                new { id, tmdbId, posterPath, posterFile, posterKey, storeDir, ts = now },
+                new { id, tmdbId, tmdbMediaType, posterPath, posterFile, posterKey, storeDir, ts = now },
                 tx
             );
 
@@ -3500,6 +3706,7 @@ LEFT JOIN media_entities me
                 tx
             );
 
+            AdvanceMatchingSnapshot(conn, tx, id);
             tx.Commit();
         }
         catch
@@ -3516,7 +3723,7 @@ LEFT JOIN media_entities me
     }
 
     /// <summary>
-    /// Returns storeDirs that have no row in <c>poster_store_refs</c> —
+    /// Returns storeDirs referenced by neither a release nor any entity —
     /// used by the GC to identify orphaned store directories.
     /// </summary>
     public IReadOnlyList<string> GetOrphanedStoreDirs(IEnumerable<string> candidateDirs)
@@ -3528,32 +3735,40 @@ LEFT JOIN media_entities me
 
         if (dirs.Count == 0) return [];
 
+        using var conn = OpenHistoryRead();
+        using var tx = conn.BeginTransaction(deferred: true);
+        return GetOrphanedStoreDirs(conn, tx, dirs);
+    }
+
+    internal bool DeleteHistoryStoreIfUnreferenced(string dir, Action delete)
+    {
         using var conn = _db.Open();
-        const int chunkSize = 400;
+        conn.Execute("PRAGMA busy_timeout=500;");
+        using var tx = conn.BeginTransaction(deferred: false);
+        if (GetOrphanedStoreDirs(conn, tx, [dir]).Count == 0) return false;
+        delete();
+        tx.Commit();
+        return true;
+    }
+
+    private static List<string> GetOrphanedStoreDirs(SqliteConnection conn, SqliteTransaction tx, List<string> dirs)
+    {
+        const string directOwners = """
+            SELECT poster_store_dir FROM releases WHERE poster_store_dir COLLATE NOCASE IN @chunk
+            UNION
+            SELECT poster_store_dir FROM media_entities WHERE poster_store_dir COLLATE NOCASE IN @chunk
+            """;
+        var extraOwners = AdditionalStoreOwners(conn, tx).Select(owner =>
+            $"SELECT {HistoryQuote(owner.Column)} FROM {HistoryQuote(owner.Table)} WHERE {HistoryQuote(owner.Column)} COLLATE NOCASE IN @chunk");
+        var references = string.Join(" UNION ALL ", new[] { directOwners }.Concat(extraOwners));
+
         var orphaned = new List<string>();
-
-        for (var i = 0; i < dirs.Count; i += chunkSize)
+        foreach (var chunk in dirs.Chunk(400))
         {
-            var chunk = dirs.Skip(i).Take(chunkSize).ToArray();
-            var referenced = conn.Query<string>(
-                """
-                SELECT DISTINCT psr.store_dir
-                FROM poster_store_refs psr
-                JOIN releases r
-                  ON r.id = psr.release_id
-                WHERE psr.store_dir IN @chunk
-                  AND COALESCE(r.poster_store_dir, '') = psr.store_dir;
-                """,
-                new { chunk }
-            ).ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-            foreach (var dir in chunk)
-            {
-                if (!referenced.Contains(dir))
-                    orphaned.Add(dir);
-            }
+            var referenced = conn.Query<string>(references, new { chunk }, tx)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            orphaned.AddRange(chunk.Where(dir => !referenced.Contains(dir)));
         }
-
         return orphaned;
     }
 

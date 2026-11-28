@@ -12,7 +12,6 @@ import { fmtBytes, fmtDateFromTs } from "../utils/formatters.js";
 import useArrApps from "../hooks/useArrApps.js";
 import { normalizeRequestMode } from "../utils/appTypes.js";
 import { getSourceColor } from "../utils/sourceColors.js";
-import { getActiveUiLanguage } from "../app/locale.js";
 import { normalizeCategoryGroupKey } from "../domain/categories/index.js";
 import TopReleasesSubSelectIcon from "./topReleases/components/TopReleasesSubSelectIcon.jsx";
 import {
@@ -265,6 +264,7 @@ export default function TopReleases() {
   const [categorySections, setCategorySections] = useState([]);
   const [sourceId, setSourceId] = useState("");
   const [sources, setSources] = useState([]);
+  const [uiReady, setUiReady] = useState(false);
   const [viewMode, setViewMode] = useState("grid");
   const [showDedupeControl, setShowDedupeControl] = useState(false);
   const [sortMode, setSortModeState] = useState(() => normalizeTopSort(searchParams.get("sort") || readTopStorage(TOP_SORT_STORAGE_KEY)));
@@ -595,19 +595,29 @@ export default function TopReleases() {
 
   useEffect(() => {
     let cancelled = false;
+
     apiGet("/api/settings/ui")
       .then((ui) => {
         if (cancelled) return;
+
         setShowDedupeControl(!!ui?.showTop24DedupeControl);
+
         const def = String(ui?.defaultView || "grid").toLowerCase();
         const normalized = def === "cards" ? "grid" : def;
+
         if (viewOptions.some((opt) => opt.value === normalized)) {
           setViewMode(normalized);
         }
       })
       .catch((error) => {
-        console.error("Failed to load UI default view for TopReleases", error);
+        if (!cancelled) {
+          console.error("Failed to load UI default view for TopReleases", error);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setUiReady(true);
       });
+
     return () => {
       cancelled = true;
     };
@@ -641,7 +651,6 @@ export default function TopReleases() {
     return selected?.name || selected?.title || "";
   }, [sourceId, sources]);
 
-  const uiLanguage = getActiveUiLanguage();
   const totalItems = useMemo(
     () => categorySections.reduce((sum, section) => sum + Number(section.count || 0), 0),
     [categorySections]
@@ -650,20 +659,17 @@ export default function TopReleases() {
     if (!windowInfo?.sinceUtc) return "";
     const date = new Date(windowInfo.sinceUtc);
     if (Number.isNaN(date.getTime())) return "";
-    return date.toLocaleString(uiLanguage, { dateStyle: "short", timeStyle: "short" });
-  }, [windowInfo?.sinceUtc, uiLanguage]);
+    return `${date.toLocaleDateString("fr-FR", { day: "2-digit", month: "2-digit", year: "numeric" })} ${date.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })}`;
+  }, [windowInfo?.sinceUtc]);
   const sortLabel = useMemo(() => getSortLabel(sortUsed), [sortUsed]);
   const dedupeLabel = useMemo(() => getDedupeLabel(dedupeUsed, supportsEntityDedupe), [dedupeUsed, supportsEntityDedupe]);
-  const topSummary = useMemo(() => {
-    const hours = Number(windowInfo?.hours || TOP_HOURS);
-    const field = String(windowInfo?.field || "published_at_ts");
-    const sourceSummary = selectedSourceName ? ` • Source: ${selectedSourceName}` : " • Tous indexeurs";
-    const sinceSummary = sinceLabel ? ` • Depuis ${sinceLabel}` : "";
-    return `Classement ${sortLabel} • Dedup ${dedupeLabel} • Fenetre ${field} sur ${hours}h${sinceSummary} • ${totalItems} items • ${categorySections.length} categories${sourceSummary}`;
-  }, [windowInfo?.hours, windowInfo?.field, selectedSourceName, sinceLabel, totalItems, categorySections.length, sortLabel, dedupeLabel]);
+  const topSummary = useMemo(
+    () => `Classement ${sortLabel} · Depuis ${sinceLabel || "—"} · ${totalItems} items · ${categorySections.length} catégories`,
+    [sortLabel, sinceLabel, totalItems, categorySections.length]
+  );
 
-  if (loading) return <Loader />;
   if (err) return <div className="error">{err}</div>;
+  if (loading || !uiReady) return <Loader />;
 
   const globalTitle = `🏆 Top ${takeUsed} Global${selectedSourceName ? ` • ${selectedSourceName}` : ""}`;
   return (

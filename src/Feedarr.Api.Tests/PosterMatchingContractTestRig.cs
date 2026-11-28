@@ -46,6 +46,7 @@ internal enum PosterContractScenario
     CacheReuseMovie,
     GameIgdbHit,
     GameIgdbMiss,
+    GameRawgHit,
     AnimeJikanHit,
     AudioAudioDbHit,
     BookGoogleBooksHit,
@@ -68,10 +69,36 @@ internal sealed class PosterMatchingContractTestRig : IDisposable
     private readonly TestWorkspace _workspace;
     private readonly Db _db;
     private readonly ReleaseRepository _releases;
-    private readonly PosterFetchService _posters;
+    private PosterFetchService _posters;
+    private readonly Func<AppOptions, PosterFetchService> _createPosters;
     private readonly TmdbHandler _tmdbHandler;
+    private readonly TvMazeHandler _tvmazeHandler;
+    internal IgdbClient Igdb => _igdbDetails;
+    internal RawgClient Rawg { get; }
+    internal RawgAuthenticationState RawgState { get; } = new();
+    internal ExternalProviderInstanceRepository ExternalInstances { get; private set; } = null!;
+    internal TmdbClient Tmdb { get; }
+    internal TvMazeClient Tvmaze { get; }
+    internal int TvmazeMatchingRequests => _tvmazeHandler.MatchingRequests;
+    internal int TvmazeImageRequests => _tvmazeHandler.ImageRequests;
+    private readonly IgdbHandler _igdbHandler;
+    private readonly IgdbClient _igdbDetails;
+    private readonly RawgContractHandler _rawgHandler;
 
-    public PosterMatchingContractTestRig(PosterContractScenario scenario)
+    public PosterMatchingContractTestRig(PosterContractScenario scenario, bool completeTmdbMetadata = false, int tmdbTotalPages = 1, string? localizedMovieTitle = null,
+        Action<AppOptions>? configure = null,
+        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage?>>? tmdbResponse = null,
+        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage?>>? jikanResponse = null,
+        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage?>>? igdbResponse = null,
+        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage?>>? rawgResponse = null,
+        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage?>>? audioResponse = null,
+        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage?>>? musicBrainzResponse = null,
+        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage?>>? booksResponse = null,
+        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage?>>? openLibraryResponse = null,
+        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage?>>? comicResponse = null,
+        Microsoft.Extensions.Logging.ILogger<PosterFetchService>? posterLogger = null,
+        IgdbMatchingState? igdbMatchingState = null,
+        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage?>>? tvmazeResponse = null)
     {
         _workspace = new TestWorkspace();
 
@@ -84,7 +111,7 @@ internal sealed class PosterMatchingContractTestRig : IDisposable
         new MigrationsRunner(_db, NullLogger<MigrationsRunner>.Instance).Run();
 
         var protection = new DeterministicProtectionService();
-        var settings = new SettingsRepository(_db, protection, NullLogger<SettingsRepository>.Instance);
+        var settings = Settings = new SettingsRepository(_db, protection, NullLogger<SettingsRepository>.Instance);
         var stats = new ProviderStatsService(new StatsRepository(_db, new MemoryCache(new MemoryCacheOptions())));
 
         var registry = new ExternalProviderRegistry();
@@ -95,7 +122,14 @@ internal sealed class PosterMatchingContractTestRig : IDisposable
             registry,
             NullLogger<ExternalProviderInstanceRepository>.Instance);
 
+        ExternalInstances = externalInstances;
         SeedExternalInstances(externalInstances);
+        if (scenario == PosterContractScenario.GameRawgHit)
+            externalInstances.Create(new ExternalProviderCreateDto { ProviderKey = ExternalProviderKeys.Rawg, Enabled = true,
+                Auth = new Dictionary<string, string?> { ["apiKey"] = "rawg-test-key" } });
+
+        if (musicBrainzResponse is not null)
+            externalInstances.Create(new ExternalProviderCreateDto { ProviderKey = ExternalProviderKeys.MusicBrainz, Enabled = true });
 
         var resolver = new ActiveExternalProviderConfigResolver(
             externalInstances,
@@ -103,14 +137,33 @@ internal sealed class PosterMatchingContractTestRig : IDisposable
             NullLogger<ActiveExternalProviderConfigResolver>.Instance);
 
         _tmdbHandler = new TmdbHandler(scenario);
-        var tmdb = new TmdbClient(new HttpClient(_tmdbHandler), settings, stats, resolver);
+        HttpMessageHandler tmdbTransport = completeTmdbMetadata ? new CompleteSearchMetadataHandler(_tmdbHandler, tmdbTotalPages, localizedMovieTitle) : _tmdbHandler;
+        if (tmdbResponse is not null) tmdbTransport = new OverrideTmdbHandler(tmdbTransport, tmdbResponse);
+        var tmdb = Tmdb = new TmdbClient(new HttpClient(new MatchingProviderRequestHandler(tmdbTransport)), settings, stats, resolver);
         var fanart = new FanartClient(new HttpClient(new FanartHandler(scenario)), stats, resolver, settings);
-        var igdb = new IgdbClient(new HttpClient(new IgdbHandler(scenario)), stats, resolver);
-        var tvmaze = new TvMazeClient(new HttpClient(new TvMazeHandler(scenario)), stats, resolver);
-        var jikan = new JikanClient(new HttpClient(new JikanHandler(scenario)), resolver, stats);
-        var theAudioDb = new TheAudioDbClient(new HttpClient(new TheAudioDbHandler(scenario)), resolver, stats);
-        var googleBooks = new GoogleBooksClient(new HttpClient(new GoogleBooksHandler(scenario)), resolver, stats);
-        var comicVine = new ComicVineClient(new HttpClient(new ComicVineHandler(scenario)), resolver, stats);
+        _igdbHandler = new IgdbHandler(scenario);
+        HttpMessageHandler igdbTransport = _igdbHandler;
+        if (igdbResponse is not null) igdbTransport = new OverrideTmdbHandler(igdbTransport, igdbResponse);
+        var igdb = new IgdbClient(new HttpClient(new MatchingProviderRequestHandler(igdbTransport)), stats, resolver, igdbMatchingState);
+        _igdbDetails = igdb;
+        _tvmazeHandler = new TvMazeHandler(scenario);
+        HttpMessageHandler tvmazeTransport = _tvmazeHandler;
+        if (tvmazeResponse is not null) tvmazeTransport = new OverrideTmdbHandler(tvmazeTransport, tvmazeResponse);
+        var tvmaze = Tvmaze = new TvMazeClient(new HttpClient(new MatchingProviderRequestHandler(tvmazeTransport)), stats, resolver);
+        HttpMessageHandler jikanTransport = new JikanHandler(scenario);
+        if (jikanResponse is not null) jikanTransport = new OverrideTmdbHandler(jikanTransport, jikanResponse);
+        var jikan = new JikanClient(new HttpClient(jikanTransport), resolver, stats);
+        HttpMessageHandler audioTransport = new TheAudioDbHandler(scenario);
+        if (audioResponse is not null) audioTransport = new OverrideTmdbHandler(audioTransport, audioResponse);
+        var theAudioDb = new TheAudioDbClient(new HttpClient(audioTransport), resolver, stats);
+        AudioClient = theAudioDb;
+        HttpMessageHandler booksTransport = new GoogleBooksHandler(scenario);
+        if (booksResponse is not null) booksTransport = new OverrideTmdbHandler(booksTransport, booksResponse);
+        var googleBooks = new GoogleBooksClient(new HttpClient(booksTransport), resolver, stats);
+        HttpMessageHandler comicTransport = new ComicVineHandler(scenario);
+        if (comicResponse is not null) comicTransport = new OverrideTmdbHandler(comicTransport, comicResponse);
+        var comicVine = new ComicVineClient(new HttpClient(comicTransport), resolver, stats);
+        ComicClient = comicVine;
 
         _releases = new ReleaseRepository(_db, new TitleParser(), new UnifiedCategoryResolver());
         var activity = new ActivityRepository(_db, new BadgeSignal());
@@ -122,11 +175,20 @@ internal sealed class PosterMatchingContractTestRig : IDisposable
             new AudioMatchingStrategy(),
             new GenericMatchingStrategy());
 
-        var openLibrary = new OpenLibraryClient(new HttpClient(new NullHttpHandler()), stats);
-        var rawg = new RawgClient(new HttpClient(new NullHttpHandler()), stats, resolver);
-        var musicBrainz = new MusicBrainzClient(new HttpClient(new NullHttpHandler()), resolver, stats);
+        HttpMessageHandler libraryTransport = new NullHttpHandler();
+        if (openLibraryResponse is not null) libraryTransport = new OverrideTmdbHandler(libraryTransport, openLibraryResponse);
+        var openLibrary = new OpenLibraryClient(new HttpClient(libraryTransport), stats);
+        _rawgHandler = new RawgContractHandler();
+        HttpMessageHandler rawgTransport = scenario == PosterContractScenario.GameRawgHit ? _rawgHandler : new NullHttpHandler();
+        if (rawgResponse is not null) rawgTransport = new OverrideTmdbHandler(rawgTransport, rawgResponse);
+        var rawg = Rawg = new RawgClient(new HttpClient(new MatchingProviderRequestHandler(rawgTransport)), stats, resolver, RawgState);
+        HttpMessageHandler musicTransport = new NullHttpHandler();
+        if (musicBrainzResponse is not null) musicTransport = new OverrideTmdbHandler(musicTransport, musicBrainzResponse);
+        var musicBrainz = new MusicBrainzClient(new HttpClient(musicTransport), resolver, stats);
 
-        _posters = new PosterFetchService(
+        var posterOptions = new AppOptions { DataDir = _workspace.DataDir, DbFileName = "feedarr.db" };
+        configure?.Invoke(posterOptions);
+        _createPosters = options => new PosterFetchService(
             _releases,
             activity,
             tmdb,
@@ -140,18 +202,22 @@ internal sealed class PosterMatchingContractTestRig : IDisposable
             rawg,
             comicVine,
             musicBrainz,
-            matchCache,
-            OptionsFactory.Create(new AppOptions
-            {
-                DataDir = _workspace.DataDir,
-                DbFileName = "feedarr.db"
-            }),
+            OptionsFactory.Create(options),
             new TestWebHostEnvironment(_workspace.RootDir),
             orchestrator,
             resolver,
-            NullLogger<PosterFetchService>.Instance);
+            posterLogger ?? NullLogger<PosterFetchService>.Instance);
 
+        _posters = _createPosters(posterOptions);
         SeedSource();
+    }
+
+    internal string PostersDirectory => Path.Combine(_workspace.DataDir, "posters");
+    internal void RestartPosters(Action<AppOptions> configure)
+    {
+        var options = new AppOptions { DataDir = _workspace.DataDir, DbFileName = "feedarr.db" };
+        configure(options);
+        _posters = _createPosters(options);
     }
 
     public long CreateRelease(
@@ -246,11 +312,47 @@ internal sealed class PosterMatchingContractTestRig : IDisposable
             Error: TryGetString(root, "error"));
     }
 
-    public async Task<PosterFetchResult> FetchAsync(long releaseId)
-        => await _posters.FetchPosterAsync(releaseId, CancellationToken.None, logSingle: true, skipIfExists: true);
+    public async Task<PosterFetchResult> FetchAsync(long releaseId, CancellationToken ct = default)
+        => await _posters.FetchPosterAsync(releaseId, ct, logSingle: true, skipIfExists: true);
 
     public ReleaseForPoster? GetReleaseForPoster(long releaseId)
         => _releases.GetForPoster(releaseId);
+
+    internal void SetManualTitleForTest(long id)
+    {
+        using var conn = _db.Open();
+        conn.Execute("UPDATE releases SET title_manual_override=1 WHERE id=@id", new { id });
+    }
+
+    internal SettingsRepository Settings { get; }
+    internal Feedarr.Api.Data.Db Database => _db;
+    internal Feedarr.Api.Services.Matching.Replay.MatchingReplayReader ReplayReader => new(_db, new DeterministicProtectionService());
+    internal PosterFetchService Posters => _posters;
+    internal string DatabasePath => _db.DbPath;
+    internal TheAudioDbClient AudioClient { get; }
+    internal ComicVineClient ComicClient { get; }
+    public ReleaseRepository Repository => _releases;
+    public IReadOnlyList<Uri> TmdbSearchRequests => _tmdbHandler.SearchRequests;
+    public IReadOnlyList<string> IgdbSearchRequests => _igdbHandler.SearchRequests;
+    public IReadOnlyList<Uri> RawgSearchRequests => _rawgHandler.SearchRequests;
+
+    public long IngestRelease(string raw, UnifiedCategory category)
+    {
+        var guid = Guid.NewGuid().ToString("N");
+        _releases.UpsertMany(1, "TEST", new[]
+        {
+            new Feedarr.Api.Services.Torznab.TorznabItem
+            {
+                Guid = guid, Title = raw, CategoryId = 2000, CategoryIds = new() { 2000 }
+            }
+        }, categoryMap: new() { [2000] = (UnifiedCategoryMappings.ToKey(category), UnifiedCategoryMappings.ToLabel(category)) });
+        using var conn = _db.Open();
+        return conn.ExecuteScalar<long>("SELECT id FROM releases WHERE source_id = 1 AND guid = @guid", new { guid });
+    }
+    public void BeforeIgdbDetails(Func<Task> action) => _igdbHandler.BeforeDetails = action;
+    public Task<Microsoft.AspNetCore.Mvc.IActionResult> FetchIgdbDetailsAsync(long id)
+        => new Feedarr.Api.Controllers.ReleasesController(_releases, _db, new TitleParser(), _igdbDetails, null!,
+            NullLogger<Feedarr.Api.Controllers.ReleasesController>.Instance).FetchIgdbDetails(id, true, default);
 
     public int TmdbDetailsCalls => _tmdbHandler.DetailsCalls;
 
@@ -412,6 +514,9 @@ internal sealed class PosterMatchingContractTestRig : IDisposable
 
     public void Dispose()
     {
+        Tmdb.Dispose();
+        Tvmaze.Dispose();
+        RawgState.Dispose();
         _workspace.Dispose();
     }
 
@@ -498,10 +603,53 @@ internal sealed class PosterMatchingContractTestRig : IDisposable
         }
     }
 
+    private sealed class RawgContractHandler : HttpMessageHandler
+    {
+        public List<Uri> SearchRequests { get; } = new();
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            if (request.RequestUri!.Host == "api.rawg.io")
+            {
+                SearchRequests.Add(request.RequestUri);
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(
+                    """{"count":1,"next":null,"results":[{"id":123,"name":"Game Hit","platforms":[{"platform":{"id":4}}],"released":"2022-01-01","background_image":"https://rawg.test/cover.jpg"}]}""", Encoding.UTF8, "application/json") });
+            }
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(PosterTestImage.Create()) });
+        }
+    }
+
+    private sealed class OverrideTmdbHandler(HttpMessageHandler inner,
+        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage?>> response) : DelegatingHandler(inner)
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+            => await response(request, ct) ?? await base.SendAsync(request, ct);
+    }
+
+    private sealed class CompleteSearchMetadataHandler(HttpMessageHandler inner, int totalPages, string? localizedMovieTitle) : DelegatingHandler(inner)
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var response = await base.SendAsync(request, cancellationToken);
+            if (request.RequestUri!.AbsolutePath.Contains("/search/"))
+            {
+                var json = System.Text.Json.Nodes.JsonNode.Parse(await response.Content.ReadAsStringAsync(cancellationToken))!;
+                if (localizedMovieTitle is not null && request.RequestUri.AbsolutePath.Contains("/search/movie") &&
+                    Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(request.RequestUri.Query).ContainsKey("language"))
+                    foreach (var row in json["results"]!.AsArray()) row!["title"] = localizedMovieTitle;
+                json["page"] = 1;
+                json["total_pages"] = totalPages;
+                json["total_results"] = json["results"]!.AsArray().Count;
+                response.Content = new StringContent(json.ToJsonString(), Encoding.UTF8, "application/json");
+            }
+            return response;
+        }
+    }
+
     private sealed class TmdbHandler : HttpMessageHandler
     {
         private readonly PosterContractScenario _scenario;
         public int DetailsCalls { get; private set; }
+        public List<Uri> SearchRequests { get; } = new();
 
         public TmdbHandler(PosterContractScenario scenario)
         {
@@ -513,14 +661,19 @@ internal sealed class PosterMatchingContractTestRig : IDisposable
             var uri = request.RequestUri ?? new Uri("https://api.themoviedb.org/3/");
             var path = uri.AbsolutePath.ToLowerInvariant();
 
+            if (path.Contains("/search/")) SearchRequests.Add(uri);
+
             if (path.Contains("/search/movie"))
                 return Task.FromResult(JsonResponse(MovieSearchPayload()));
 
             if (path.Contains("/search/tv"))
                 return Task.FromResult(JsonResponse(TvSearchPayload()));
 
+            if (path.EndsWith("/alternative_titles"))
+                return Task.FromResult(JsonResponse(WithIdentity("{\"titles\":[]}", path)));
+
             if (path.Contains("/images"))
-                return Task.FromResult(JsonResponse(ImagesPayload(path)));
+                return Task.FromResult(JsonResponse(WithIdentity(ImagesPayload(path), path)));
 
             if (path.Contains("/external_ids"))
                 return Task.FromResult(JsonResponse(path.Contains("/tv/700/") ? "{\"tvdb_id\":8700}" : "{\"tvdb_id\":8600}"));
@@ -529,12 +682,14 @@ internal sealed class PosterMatchingContractTestRig : IDisposable
                 return Task.FromResult(JsonResponse("{\"tv_results\":[{\"id\":501}]}"));
 
             if (path.Contains("/credits"))
-                return Task.FromResult(JsonResponse("{\"cast\":[],\"crew\":[]}"));
+                return Task.FromResult(JsonResponse(WithIdentity("{\"cast\":[],\"crew\":[]}", path)));
 
             if (path.Contains("/movie/") || path.Contains("/tv/"))
             {
                 DetailsCalls++;
-                return Task.FromResult(JsonResponse("{\"title\":\"Mock\",\"name\":\"Mock\",\"overview\":\"Mock\",\"genres\":[],\"vote_average\":0,\"vote_count\":0}"));
+                if (path.Contains("/tv/") && request.RequestUri!.Query.Contains("append_to_response"))
+                    return Task.FromResult(JsonResponse(WithIdentity("{\"external_ids\":{\"tvdb_id\":8700},\"seasons\":[{\"season_number\":1,\"episode_count\":10}]}", path)));
+                return Task.FromResult(JsonResponse(WithIdentity("{\"title\":\"Mock\",\"name\":\"Mock\",\"overview\":\"Mock\",\"genres\":[],\"vote_average\":0,\"vote_count\":0}", path)));
             }
 
             if (uri.Host.Contains("image.tmdb.org", StringComparison.OrdinalIgnoreCase))
@@ -547,6 +702,16 @@ internal sealed class PosterMatchingContractTestRig : IDisposable
             }
 
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+        }
+
+        private static string WithIdentity(string payload, string path)
+        {
+            var parts = path.Split('/');
+            var kind = Array.FindIndex(parts, part => part is "movie" or "tv");
+            var owner = parts[kind + 1];
+            var node = System.Text.Json.Nodes.JsonNode.Parse(payload)!;
+            node["id"] = int.Parse(owner!);
+            return node.ToJsonString();
         }
 
         private string MovieSearchPayload()
@@ -584,6 +749,8 @@ internal sealed class PosterMatchingContractTestRig : IDisposable
                 return "{\"posters\":[],\"backdrops\":[]}";
             if (path.Contains("/movie/900/images"))
                 return "{\"posters\":[{\"file_path\":\"/tmdb/cache-900.jpg\",\"iso_639_1\":\"en\",\"vote_average\":8,\"vote_count\":10,\"width\":1000,\"height\":1500}],\"backdrops\":[]}";
+            if (path.Contains("/tv/501/images") || path.Contains("/tv/999/images"))
+                return "{\"posters\":[{\"file_path\":\"/tmdb/known-tv.jpg\",\"iso_639_1\":\"en\",\"vote_average\":8,\"vote_count\":10,\"width\":1000,\"height\":1500}],\"backdrops\":[]}";
             if (path.Contains("/tv/600/images"))
                 return "{\"posters\":[{\"file_path\":\"/tmdb/series-600-pref.jpg\",\"iso_639_1\":\"en\",\"vote_average\":8,\"vote_count\":10,\"width\":1000,\"height\":1500}],\"backdrops\":[]}";
             if (path.Contains("/tv/800/images"))
@@ -602,7 +769,7 @@ internal sealed class PosterMatchingContractTestRig : IDisposable
             if (_scenario == PosterContractScenario.SeriesTmdbFallbackFanart && path.Contains("/w500") && path.Contains("700"))
                 return Array.Empty<byte>();
 
-            return Encoding.UTF8.GetBytes("image-bytes");
+            return PosterTestImage.Create();
         }
 
         private static HttpResponseMessage JsonResponse(string json)
@@ -636,7 +803,7 @@ internal sealed class PosterMatchingContractTestRig : IDisposable
             {
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
                 {
-                    Content = new ByteArrayContent(Encoding.UTF8.GetBytes("fanart-image"))
+                    Content = new ByteArrayContent(PosterTestImage.Create())
                 });
             }
 
@@ -659,6 +826,8 @@ internal sealed class PosterMatchingContractTestRig : IDisposable
             _scenario = scenario;
         }
 
+        public Func<Task>? BeforeDetails { get; set; }
+        public List<string> SearchRequests { get; } = new();
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var uri = request.RequestUri ?? new Uri("https://api.igdb.com/v4/games");
@@ -673,20 +842,35 @@ internal sealed class PosterMatchingContractTestRig : IDisposable
             {
                 var body = await request.Content!.ReadAsStringAsync(cancellationToken);
                 if (body.Contains("where id =", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (BeforeDetails is { } callback) { BeforeDetails = null; await callback(); }
                     return JsonResponse("[{\"id\":901,\"name\":\"Game Hit\",\"summary\":\"Mock\",\"genres\":[],\"total_rating\":0,\"total_rating_count\":0}]");
+                }
+
+                // Default game fixtures are complete single-page results. Terminal
+                // probes have no additional candidates; overrides can model pagination.
+                if (System.Text.RegularExpressions.Regex.Match(body, @"offset\s+(\d+)") is { Success: true } offset &&
+                    int.Parse(offset.Groups[1].Value) > 0)
+                    return JsonResponse("[]");
 
                 if (_scenario == PosterContractScenario.GameIgdbHit)
-                    return JsonResponse("[{\"id\":901,\"name\":\"Game Hit\",\"first_release_date\":1640995200,\"cover\":{\"url\":\"//images.igdb.com/igdb/upload/t_thumb/game901.jpg\"}}]");
+                {
+                    SearchRequests.Add(body);
+                    return JsonResponse("[{\"id\":901,\"name\":\"Game Hit\",\"first_release_date\":1640995200,\"platforms\":[6],\"cover\":{\"url\":\"//images.igdb.com/igdb/upload/t_thumb/game901.jpg\"}}]");
+                }
 
                 if (_scenario == PosterContractScenario.GameIgdbMiss)
+                {
+                    SearchRequests.Add(body);
                     return JsonResponse("[]");
+                }
             }
 
             if (uri.Host.Contains("images.igdb.com", StringComparison.OrdinalIgnoreCase))
             {
                 return new HttpResponseMessage(HttpStatusCode.OK)
                 {
-                    Content = new ByteArrayContent(Encoding.UTF8.GetBytes("igdb-image"))
+                    Content = new ByteArrayContent(PosterTestImage.Create())
                 };
             }
 
@@ -702,6 +886,8 @@ internal sealed class PosterMatchingContractTestRig : IDisposable
 
     private sealed class TvMazeHandler : HttpMessageHandler
     {
+        internal int MatchingRequests;
+        internal int ImageRequests;
         private readonly PosterContractScenario _scenario;
 
         public TvMazeHandler(PosterContractScenario scenario)
@@ -712,6 +898,8 @@ internal sealed class PosterMatchingContractTestRig : IDisposable
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var uri = request.RequestUri ?? new Uri("https://api.tvmaze.com/");
+            if (uri.Host == "api.tvmaze.com") Interlocked.Increment(ref MatchingRequests);
+            if (uri.Host == "static.tvmaze.com") Interlocked.Increment(ref ImageRequests);
             var path = uri.AbsolutePath.ToLowerInvariant();
             var query = Uri.UnescapeDataString(uri.Query);
 
@@ -730,6 +918,8 @@ internal sealed class PosterMatchingContractTestRig : IDisposable
                     return Task.FromResult(JsonResponse("[]"));
             }
 
+            if (path.Contains("/shows/3001/episodes"))
+                return Task.FromResult(JsonResponse("[{\"id\":30011,\"season\":1,\"number\":2,\"_links\":{\"show\":{\"href\":\"https://api.tvmaze.com/shows/3001\"}}}]"));
             if (path.Contains("/shows/3001"))
                 return Task.FromResult(JsonResponse("{\"id\":3001,\"name\":\"Show Tvmaze Hit\",\"premiered\":\"2015-01-01\",\"externals\":{\"imdb\":\"tt03001\",\"thetvdb\":3001},\"image\":{\"medium\":\"https://static.tvmaze.com/medium-3001.jpg\",\"original\":\"https://static.tvmaze.com/original-3001.jpg\"}}"));
 
@@ -740,7 +930,7 @@ internal sealed class PosterMatchingContractTestRig : IDisposable
             {
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
                 {
-                    Content = new ByteArrayContent(Encoding.UTF8.GetBytes("tvmaze-image"))
+                    Content = new ByteArrayContent(PosterTestImage.Create())
                 });
             }
 
@@ -768,11 +958,16 @@ internal sealed class PosterMatchingContractTestRig : IDisposable
             var uri = request.RequestUri ?? new Uri("https://api.jikan.moe/v4/");
             var path = uri.AbsolutePath.ToLowerInvariant();
 
-            if (path.Contains("/anime"))
+            if (!uri.Host.Contains("cdn.jikan.moe", StringComparison.OrdinalIgnoreCase) && path.Contains("/anime"))
             {
                 if (_scenario == PosterContractScenario.AnimeJikanHit)
                 {
-                    return Task.FromResult(JsonResponse("{\"data\":[{\"mal_id\":1500,\"title\":\"Naruto\",\"title_english\":\"Naruto\",\"year\":2002,\"synopsis\":\"Mock anime synopsis\",\"score\":8.5,\"scored_by\":1000,\"url\":\"https://myanimelist.net/anime/1500\",\"images\":{\"jpg\":{\"large_image_url\":\"https://cdn.jikan.moe/images/anime/naruto.jpg\"}},\"genres\":[{\"name\":\"Action\"},{\"name\":\"Adventure\"}]}]}"));
+                    var item = new { mal_id = 1500, title = "Naruto", title_english = "Naruto", title_japanese = "ナルト", year = 2002, type = "TV", episodes = 220,
+                        status = "Finished Airing", relations = Array.Empty<object>(), synopsis = "Mock anime synopsis", score = 8.5,
+                        images = new { jpg = new { large_image_url = "https://cdn.jikan.moe/images/anime/naruto.jpg" } }, genres = new[] { new { name = "Action" } } };
+                    var payload = path.EndsWith("/full") ? JsonSerializer.Serialize(new { data = item }) :
+                        JsonSerializer.Serialize(new { data = new[] { item }, pagination = new { current_page = 1, has_next_page = false, items = new { total = 1 } } });
+                    return Task.FromResult(JsonResponse(payload));
                 }
                 return Task.FromResult(JsonResponse("{\"data\":[]}"));
             }
@@ -781,7 +976,7 @@ internal sealed class PosterMatchingContractTestRig : IDisposable
             {
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
                 {
-                    Content = new ByteArrayContent(Encoding.UTF8.GetBytes("jikan-image"))
+                    Content = new ByteArrayContent(PosterTestImage.Create())
                 });
             }
 
@@ -827,7 +1022,7 @@ internal sealed class PosterMatchingContractTestRig : IDisposable
             {
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
                 {
-                    Content = new ByteArrayContent(Encoding.UTF8.GetBytes("audiodb-image"))
+                    Content = new ByteArrayContent(PosterTestImage.Create())
                 });
             }
 
@@ -858,15 +1053,15 @@ internal sealed class PosterMatchingContractTestRig : IDisposable
             if (path.Contains("/volumes"))
             {
                 if (_scenario == PosterContractScenario.BookGoogleBooksHit)
-                    return Task.FromResult(JsonResponse("{\"items\":[{\"id\":\"book-900\",\"volumeInfo\":{\"title\":\"Clean Architecture\",\"description\":\"Mock book description\",\"publishedDate\":\"2017-09-20\",\"categories\":[\"Software Engineering\"],\"averageRating\":4.2,\"ratingsCount\":200,\"imageLinks\":{\"thumbnail\":\"https://books.google.com/mock-book.jpg\"},\"industryIdentifiers\":[{\"identifier\":\"9780134494166\"}]}}]}"));
-                return Task.FromResult(JsonResponse("{\"items\":[]}"));
+                    return Task.FromResult(JsonResponse("{\"totalItems\":1,\"items\":[{\"id\":\"book-900\",\"volumeInfo\":{\"title\":\"Clean Architecture\",\"description\":\"Mock book description\",\"publishedDate\":\"2017-09-20\",\"categories\":[\"Software Engineering\"],\"averageRating\":4.2,\"ratingsCount\":200,\"imageLinks\":{\"thumbnail\":\"https://books.google.com/mock-book.jpg\"},\"industryIdentifiers\":[{\"type\":\"ISBN_13\",\"identifier\":\"9780134494166\"}]}}]}"));
+                return Task.FromResult(JsonResponse("{\"totalItems\":0,\"items\":[]}"));
             }
 
             if (uri.Host.Contains("books.google.com", StringComparison.OrdinalIgnoreCase))
             {
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
                 {
-                    Content = new ByteArrayContent(Encoding.UTF8.GetBytes("googlebooks-image"))
+                    Content = new ByteArrayContent(PosterTestImage.Create())
                 });
             }
 
@@ -897,7 +1092,7 @@ internal sealed class PosterMatchingContractTestRig : IDisposable
             if (path.Contains("/search"))
             {
                 if (_scenario == PosterContractScenario.ComicComicVineHit)
-                    return Task.FromResult(JsonResponse("{\"results\":[{\"id\":9900,\"name\":\"Batman #1\",\"deck\":\"Mock comic deck\",\"description\":\"<p>Mock comic description</p>\",\"cover_date\":\"2020-10-01\",\"site_detail_url\":\"https://comicvine.gamespot.com/batman-1\",\"image\":{\"original_url\":\"https://comicvine.gamespot.com/mock-comic.jpg\"}}]}"));
+                    return Task.FromResult(JsonResponse("{\"status_code\":1,\"number_of_total_results\":1,\"results\":[{\"resource_type\":\"issue\",\"issue_number\":\"1\",\"volume\":{\"name\":\"Batman\",\"id\":100},\"id\":9900,\"name\":\"Batman #1\",\"deck\":\"Mock comic deck\",\"description\":\"<p>Mock comic description</p>\",\"cover_date\":\"2020-10-01\",\"site_detail_url\":\"https://comicvine.gamespot.com/batman-1\",\"image\":{\"original_url\":\"https://comicvine.gamespot.com/mock-comic.jpg\"}}]}"));
                 return Task.FromResult(JsonResponse("{\"results\":[]}"));
             }
 
@@ -905,7 +1100,7 @@ internal sealed class PosterMatchingContractTestRig : IDisposable
             {
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
                 {
-                    Content = new ByteArrayContent(Encoding.UTF8.GetBytes("comicvine-image"))
+                    Content = new ByteArrayContent(PosterTestImage.Create())
                 });
             }
 

@@ -1,7 +1,7 @@
 {
   "name": "feedarr-web",
   "private": true,
-  "version": "0.0.0",
+  "version": "3.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -9,7 +9,8 @@
     "test": "node ./scripts/run-tests.mjs",
     "check:categories-domain": "node ./tools/check-categories-domain.mjs",
     "lint": "eslint .",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test:initial-admin-http": "node --test scripts/test-initial-admin-http.mjs"
   },
   "dependencies": {
     "@tanstack/react-virtual": "^3.13.23",
@@ -27,6 +28,7 @@
     "eslint-plugin-react-hooks": "^7.0.1",
     "eslint-plugin-react-refresh": "^0.4.24",
     "globals": "^16.5.0",
+    "jsdom": "^26.1.0",
     "vite": "^7.3.2"
   },
   "overrides": {

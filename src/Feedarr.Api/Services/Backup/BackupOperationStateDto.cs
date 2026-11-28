@@ -3,7 +3,6 @@ namespace Feedarr.Api.Services.Backup;
 public sealed class BackupOperationStateDto
 {
     public bool IsBusy { get; set; }
-    public bool NeedsRestart { get; set; }
     public string Operation { get; set; } = "idle";
     public string Phase { get; set; } = "idle";
     public string? BackupName { get; set; }

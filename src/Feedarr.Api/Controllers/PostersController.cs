@@ -1,3 +1,6 @@
+using System.Security.Cryptography;
+using Microsoft.Net.Http.Headers;
+using Feedarr.Api.Services.Security;
 using Microsoft.AspNetCore.Mvc;
 using System.Linq;
 using Feedarr.Api.Data.Repositories;
@@ -26,8 +29,8 @@ public sealed class PostersController : ControllerBase
 {
     private const int MaxBulkIds = 1000;
     private static readonly TimeSpan PosterStatsCacheDuration = TimeSpan.FromSeconds(5);
-    private const string ImmutableCacheControl = "public, max-age=31536000, immutable";
-    private const string ThumbFallbackCacheControl = "public, max-age=5";
+    private const string ValidatedPosterCacheControl = "private, no-cache";
+    private const string ThumbFallbackCacheControl = "private, no-cache";
     private static readonly MemoryCache PosterStatsCache = new(new MemoryCacheOptions());
 
     private readonly ReleaseRepository _releases;
@@ -126,8 +129,11 @@ public sealed class PostersController : ControllerBase
     {
         var r = _releases.GetForPoster(id);
         if (r is null) return NotFound();
+        var store = r.PosterStoreDir;
+        if (string.IsNullOrWhiteSpace(store))
+            store = await _posterFetch.RestoreDerivedStoreAsync(id, ct).ConfigureAwait(false);
         return await BuildThumbResultAsync(
-            storeDir: r.PosterStoreDir,
+            storeDir: store,
             posterFile: r.PosterFile,
             w: w,
             logContext: $"release-thumb:{id}",
@@ -162,7 +168,7 @@ public sealed class PostersController : ControllerBase
             return NotFound();
 
         if (System.IO.File.Exists(full))
-            return BuildPosterFileResult(file, $"banner-cache:{id}", "public, max-age=3600");
+            return BuildPosterFileResult(file, $"banner-cache:{id}", ValidatedPosterCacheControl);
 
         try
         {
@@ -217,7 +223,7 @@ public sealed class PostersController : ControllerBase
             var posterFile = (string?)r.PosterFile;
             if (!string.IsNullOrWhiteSpace(posterFile))
             {
-                var fallbackResult = BuildPosterFileResult(posterFile, $"banner-fallback:{id}", "public, max-age=3600");
+                var fallbackResult = BuildPosterFileResult(posterFile, $"banner-fallback:{id}", ValidatedPosterCacheControl);
                 if (fallbackResult is PhysicalFileResult or ObjectResult)
                     return fallbackResult;
             }
@@ -226,7 +232,7 @@ public sealed class PostersController : ControllerBase
 
         try
         {
-            await System.IO.File.WriteAllBytesAsync(full, bytes, ct);
+            await PosterImageWriter.WriteAsync(full, bytes, ct);
         }
         catch (UnauthorizedAccessException ex)
         {
@@ -239,9 +245,7 @@ public sealed class PostersController : ControllerBase
             return StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = "poster file unavailable" });
         }
 
-        Response.Headers.CacheControl = "public, max-age=3600";
-        Response.Headers.Vary = "Accept-Encoding";
-        return PhysicalFile(full, "image/jpeg");
+        return BuildAbsolutePosterFileResult(full, $"banner:{id}");
     }
 
     // POST /api/posters/release/{id}/fetch
@@ -286,6 +290,7 @@ public sealed class PostersController : ControllerBase
     {
         public string? Provider { get; set; }
         public int? TmdbId { get; set; }
+        public string? MediaType { get; set; }
         public string? PosterPath { get; set; }
         public int? IgdbId { get; set; }
         public string? ProviderId { get; set; }
@@ -305,6 +310,10 @@ public sealed class PostersController : ControllerBase
         public string? PosterLang { get; set; }
         public string? PosterSize { get; set; }
     }
+
+    [HttpDelete("release/{id:long}/manual")]
+    public IActionResult ClearManualMatch([FromRoute] long id)
+        => _releases.ClearManualMatch(id) ? Ok(new { ok = true }) : NotFound();
 
     // POST /api/posters/release/{id}/manual
     [HttpPost("release/{id:long}/manual")]
@@ -345,7 +354,7 @@ public sealed class PostersController : ControllerBase
             if (dto?.TmdbId is null || string.IsNullOrWhiteSpace(dto?.PosterPath))
                 return BadRequest(new { error = "tmdbId/posterPath missing" });
 
-            var posterUrl = await _posterFetch.SaveTmdbPosterAsync(id, dto.TmdbId.Value, dto.PosterPath!, ct);
+            var posterUrl = await _posterFetch.SaveTmdbPosterAsync(id, dto.TmdbId.Value, dto.PosterPath!, ct, mediaType: dto.MediaType);
             if (string.IsNullOrWhiteSpace(posterUrl))
                 return StatusCode(500, new { error = "poster download failed" });
 
@@ -666,6 +675,7 @@ public sealed class PostersController : ControllerBase
     {
         public List<long> Ids { get; set; } = new();
         public long? StartedAtTs { get; set; }
+        public Guid? BatchId { get; set; }
     }
 
     [HttpPost("releases/fetch")]
@@ -741,15 +751,22 @@ public sealed class PostersController : ControllerBase
             logFile = null;
         }
 
-        var (result, enqueued, coalesced, missing, timedOut, total) = await EnqueueBulkInternal(
-            ids,
-            forceRefresh: false,
-            ct,
-            total: ids.Count,
-            retroLogFile: logFile).ConfigureAwait(false);
-        _activity.Add(null, "info", "poster_fetch", "Retro fetch enqueued",
-            dataJson: $"{{\"total\":{total},\"enqueued\":{enqueued},\"coalesced\":{coalesced},\"missing\":{missing},\"timedOut\":{timedOut},\"failed\":{timedOut},\"logFile\":\"{logFile ?? ""}\"}}");
-        return Accepted(new { ok = true, total, enqueued, coalesced, missing, timedOut, failed = timedOut, ids, startedAtTs, logFile });
+        Guid? batchId;
+        try { batchId = _queue.BeginBatch(ids); }
+        catch (InvalidOperationException) { return Conflict(new { error = "too_many_retro_batches" }); }
+        try
+        {
+            var (result, enqueued, coalesced, missing, timedOut, total) = await EnqueueBulkInternal(
+                ids,
+                forceRefresh: false,
+                ct,
+                total: ids.Count,
+                retroLogFile: logFile).ConfigureAwait(false);
+            _activity.Add(null, "info", "poster_fetch", "Retro fetch enqueued",
+                dataJson: $"{{\"total\":{total},\"enqueued\":{enqueued},\"coalesced\":{coalesced},\"missing\":{missing},\"timedOut\":{timedOut},\"failed\":{timedOut},\"logFile\":\"{logFile ?? ""}\"}}");
+            return Accepted(new { ok = true, total, enqueued, coalesced, missing, timedOut, failed = timedOut, ids, startedAtTs, logFile, batchId });
+        }
+        finally { _queue.SealBatch(batchId); }
     }
 
     // POST /api/posters/retro-fetch/progress
@@ -760,9 +777,16 @@ public sealed class PostersController : ControllerBase
         if (ids.Count > MaxBulkIds)
             return StatusCode(StatusCodes.Status413PayloadTooLarge, new { error = "too many ids", maxIds = MaxBulkIds });
 
-        var startedAtTs = dto?.StartedAtTs ?? 0;
-        var (total, done, pending) = _releases.GetPosterProgressByIds(ids, startedAtTs);
-        return Ok(new { total, done, pending });
+        if (dto?.BatchId is { } batchId)
+        {
+            var progress = _queue.GetBatchProgress(batchId);
+            if (progress is not null) return Ok(progress);
+            return Ok(new { total = ids.Distinct().Count(), done = ids.Distinct().Count(), pending = 0, terminal = true, state = "expired" });
+        }
+        // Legacy browser state: timestamps cannot tell whether failed jobs completed.
+        var total = ids.Distinct().Count();
+        var pending = _queue.CountOutstanding(ids);
+        return Ok(new { total, done = total - pending, pending, terminal = pending == 0, state = "legacy" });
     }
 
     // POST /api/posters/retro-fetch/stop
@@ -1005,7 +1029,11 @@ public sealed class PostersController : ControllerBase
     private static string BuildSearchDedupKey(PosterSearchResult result)
     {
         var provider = (result.Provider ?? "").Trim().ToLowerInvariant();
-        if (result.TmdbId.HasValue) return $"{provider}:tmdb:{result.TmdbId.Value}";
+        if (result.TmdbId.HasValue)
+        {
+            var type = Feedarr.Api.Services.Matching.TmdbIdentity.NormalizeType(result.MediaType) ?? "unknown";
+            return $"{provider}:{type}:{result.TmdbId.Value}";
+        }
         if (result.IgdbId.HasValue) return $"{provider}:igdb:{result.IgdbId.Value}";
         var title = (result.Title ?? "").Trim().ToLowerInvariant();
         var year = result.Year?.ToString() ?? "";
@@ -1072,7 +1100,7 @@ public sealed class PostersController : ControllerBase
     /// 2. store/{storeDir}/original.* (full-size original from store — enqueue thumb warmup, serve original immediately with short cache)
     /// 3. legacy flat poster_file
     /// 4. 404
-    /// Store thumb hits and legacy flat files use immutable cache headers.
+    /// Mutable image URLs use private conditional caching with content validators.
     /// </summary>
     private async Task<IActionResult> BuildThumbResultAsync(
         string? storeDir, string? posterFile, int w, string logContext, CancellationToken ct)
@@ -1085,9 +1113,7 @@ public sealed class PostersController : ControllerBase
             _posterFetch.TryResolveStoreThumbPath(storeDir, effectiveWidth, out var thumbFull) &&
             System.IO.File.Exists(thumbFull))
         {
-            Response.Headers.CacheControl = ImmutableCacheControl;
-            Response.Headers.Vary = "Accept-Encoding";
-            return PhysicalFile(thumbFull, "image/webp");
+            return BuildAbsolutePosterFileResult(thumbFull, logContext);
         }
 
         if (!string.IsNullOrWhiteSpace(storeDir) &&
@@ -1116,7 +1142,7 @@ public sealed class PostersController : ControllerBase
         return resolved;
     }
 
-    private IActionResult BuildPosterFileResult(string storedFile, string logContext, string cacheControl = ImmutableCacheControl)
+    private IActionResult BuildPosterFileResult(string storedFile, string logContext, string cacheControl = ValidatedPosterCacheControl)
     {
         if (!TryResolveStoredPosterPath(storedFile, out var fullPath))
             return NotFound();
@@ -1148,7 +1174,7 @@ public sealed class PostersController : ControllerBase
     private IActionResult BuildAbsolutePosterFileResult(
         string fullPath,
         string logContext,
-        string cacheControl = ImmutableCacheControl,
+        string cacheControl = ValidatedPosterCacheControl,
         string? logFile = null)
     {
         try
@@ -1176,9 +1202,22 @@ public sealed class PostersController : ControllerBase
             return StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = "poster file unavailable" });
         }
 
-        Response.Headers.CacheControl = cacheControl;
+        string fingerprint;
+        try
+        {
+            using var stream = System.IO.File.OpenRead(fullPath);
+            fingerprint = Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
+        }
+        catch (IOException) { return StatusCode(503); }
+        catch (UnauthorizedAccessException) { return StatusCode(503); }
+        HttpContext.Items[WebSessionSecurity.PosterCacheKey] = true;
+        // Numeric timestamp URLs are not immutable: two replacements may share a second.
+        Response.Headers.CacheControl = Request.Query["v"].ToString() == fingerprint
+            ? "private, max-age=31536000, immutable" : cacheControl;
         Response.Headers.Vary = "Accept-Encoding";
-        return PhysicalFile(fullPath, GetContentTypeForPoster(fullPath));
+        return PhysicalFile(fullPath, GetContentTypeForPoster(fullPath),
+            lastModified: System.IO.File.GetLastWriteTimeUtc(fullPath),
+            entityTag: new EntityTagHeaderValue("\"" + fingerprint + "\""));
     }
 
     private static TimeSpan ResolveThumbEnqueueTimeout(AppOptions? appOptions)

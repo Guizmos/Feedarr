@@ -24,21 +24,14 @@ using Microsoft.Extensions.Options;
 
 namespace Feedarr.Api.Services.Posters;
 
-public sealed record PosterFetchResult(bool Ok, int StatusCode, object? Body, long? SourceId);
-
-public sealed class PosterFetchService
+public sealed record PosterFetchResult(bool Ok, int StatusCode, object? Body, long? SourceId)
 {
-    private const int TmdbCandidateLimit = 10;
-    private const float TmdbScoreThreshold = 0.50f;      // Réduit de 0.62 pour améliorer le matching
-    private const float TmdbWeakScoreThreshold = 0.25f;  // Réduit de 0.30 pour plus de tolérance
+    internal bool PublicationCommitted { get; init; }
+    internal bool Retryable { get; init; } = true;
+}
 
-    private const float HighConfidenceThreshold = 0.80f;
-    private const float TmdbCommonTitleThreshold = 0.75f;
-    private const float TvMazeScoreThreshold = 0.55f;
-    private const float TvMazeAmbiguousThreshold = 0.65f;
-    private const float TvMazeEmissionThreshold = 0.65f;
-    private const int MinTokensForYearlessSeriesReuse = 4;
-
+public sealed partial class PosterFetchService
+{
     private readonly ReleaseRepository _releases;
     private readonly ActivityRepository _activity;
     private readonly TmdbClient _tmdb;
@@ -52,7 +45,6 @@ public sealed class PosterFetchService
     private readonly RawgClient _rawg;
     private readonly ComicVineClient _comicVine;
     private readonly MusicBrainzClient _musicBrainz;
-    private readonly PosterMatchCacheService _matchCache;
     private readonly PosterThumbService _thumbService;
     private readonly IPosterThumbQueue _thumbQueue;
     private readonly IExternalProviderLimiter _externalProviderLimiter;
@@ -64,20 +56,21 @@ public sealed class PosterFetchService
     private readonly string _dataDirAbs;
     private readonly string _postersDirAbs;
     private readonly string _posterStoreDirAbs;
+    private readonly IPosterFileStore _fileStore;
     private PosterStorePathResolver? _storeResolver;
     // Per-storeDir semaphores to prevent concurrent races writing the same store directory.
     private readonly Dictionary<string, SemaphoreSlim> _storeLocks = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _storeLocksGate = new();
     private readonly TimeSpan _thumbEnqueueTimeout;
 
-    private enum StoreMaterializationStatus
+    internal enum StoreMaterializationStatus
     {
         Ok,
         Skip,
         Fail
     }
 
-    private sealed record StoreMaterializationResult(
+    internal sealed record StoreMaterializationResult(
         StoreMaterializationStatus Status,
         string? StoreDir,
         string Reason,
@@ -98,7 +91,6 @@ public sealed class PosterFetchService
         RawgClient rawg,
         ComicVineClient comicVine,
         MusicBrainzClient musicBrainz,
-        PosterMatchCacheService matchCache,
         IOptions<AppOptions> opt,
         IWebHostEnvironment env,
         PosterMatchingOrchestrator matchingOrchestrator,
@@ -106,9 +98,11 @@ public sealed class PosterFetchService
         ILogger<PosterFetchService> logger,
         PosterThumbService? thumbService = null,
         IPosterThumbQueue? thumbQueue = null,
-        IExternalProviderLimiter? externalProviderLimiter = null)
+        IExternalProviderLimiter? externalProviderLimiter = null,
+        IPosterFileStore? fileStore = null)
     {
         _releases = releases;
+        _fileStore = fileStore ?? new PosterFileStore();
         _activity = activity;
         _tmdb = tmdb;
         _fanart = fanart;
@@ -121,7 +115,6 @@ public sealed class PosterFetchService
         _rawg = rawg;
         _comicVine = comicVine;
         _musicBrainz = musicBrainz;
-        _matchCache = matchCache;
         _thumbService = thumbService ?? new PosterThumbService(Microsoft.Extensions.Logging.Abstractions.NullLogger<PosterThumbService>.Instance);
         _thumbQueue = thumbQueue ?? NoOpPosterThumbQueue.Instance;
         _externalProviderLimiter = externalProviderLimiter ?? NoOpExternalProviderLimiter.Instance;
@@ -156,8 +149,9 @@ public sealed class PosterFetchService
         return _storeResolver;
     }
 
-    private SemaphoreSlim GetStoreLock(string storeDir)
+    internal SemaphoreSlim GetStoreLock(string storeDir)
     {
+        storeDir = storeDir.Trim();
         lock (_storeLocksGate)
         {
             if (!_storeLocks.TryGetValue(storeDir, out var sem))
@@ -314,7 +308,7 @@ public sealed class PosterFetchService
             posterFile,
             bytes,
             null,
-            forceRefresh: false,
+            forceRefresh: true,
             tmdbId,
             posterPath,
             ext,
@@ -322,7 +316,7 @@ public sealed class PosterFetchService
             ct).ConfigureAwait(false);
     }
 
-    private async Task<StoreMaterializationResult> TryMaterializeStoreForReleaseAsync(
+    internal async Task<StoreMaterializationResult> TryMaterializeStoreForReleaseAsync(
         long releaseId,
         string? provider,
         string? providerId,
@@ -334,11 +328,19 @@ public sealed class PosterFetchService
         string? posterPath,
         string? preferredOriginalExtension,
         string? existingPosterKey,
-        CancellationToken ct)
+        CancellationToken ct,
+        Func<string, bool>? validateExistingStore = null)
     {
         if (string.IsNullOrWhiteSpace(legacyPosterFile))
             return new StoreMaterializationResult(StoreMaterializationStatus.Skip, null, "missing_legacy_poster_file");
 
+        // Only a typed filename can supply a missing namespace; never infer it from legacy bytes.
+        if (string.Equals(provider, "tmdb", StringComparison.OrdinalIgnoreCase) && providerId is not null && !providerId.Contains(':'))
+        {
+            foreach (var type in new[] { "movie", "tv" })
+                if (legacyPosterFile.StartsWith($"tmdb-{type}-{providerId}-", StringComparison.OrdinalIgnoreCase))
+                    providerId = $"{type}:{providerId}";
+        }
         if (!TryResolveStoreIdentity(provider, providerId, existingPosterKey, out var normalizedProvider, out var normalizedProviderId, out var posterKey, out var storeDir))
             return new StoreMaterializationResult(StoreMaterializationStatus.Skip, null, "missing_store_identity");
 
@@ -351,6 +353,7 @@ public sealed class PosterFetchService
 
         var sem = GetStoreLock(storeDir);
         await sem.WaitAsync(ct).ConfigureAwait(false);
+        string? displacedDir = null;
         try
         {
             _logger.LogInformation(
@@ -360,6 +363,9 @@ public sealed class PosterFetchService
                 normalizedProvider,
                 normalizedProviderId);
 
+            _releases.ValidateMatching(releaseId);
+            if (validateExistingStore is not null && !validateExistingStore(storeDirFull))
+                return new StoreMaterializationResult(StoreMaterializationStatus.Fail, storeDir, "resource_recovery_guard");
             Directory.CreateDirectory(storeDirFull);
 
             var originalPath = Directory.EnumerateFiles(storeDirFull, "original.*", SearchOption.TopDirectoryOnly).FirstOrDefault();
@@ -369,8 +375,7 @@ public sealed class PosterFetchService
 
             if (!forceRefresh && originalPath is not null && existingThumbs.Length == PosterThumbService.SupportedWidths.Length)
             {
-                var displaced1 = _releases.SavePosterWithStore(releaseId, tmdbId, posterPath, legacyPosterFile, posterKey, storeDir);
-                TryCleanupDisplacedStoreDir(displaced1);
+                displacedDir = _releases.SavePosterWithStore(releaseId, tmdbId, posterPath, legacyPosterFile, posterKey, storeDir, normalizedProvider == "tmdb" ? normalizedProviderId.Split(':')[0] : null);
                 await EnqueueThumbWarmupAsync(storeDir, releaseId, ct).ConfigureAwait(false);
                 _logger.LogInformation(
                     "[POSTER_STORE] materialize skip storeDir={StoreDir} releaseId={ReleaseId} reason=already_up_to_date",
@@ -440,8 +445,7 @@ public sealed class PosterFetchService
                 .Where(width => !System.IO.File.Exists(Path.Combine(storeDirFull, $"w{width}.webp")))
                 .ToArray();
 
-            var displaced2 = _releases.SavePosterWithStore(releaseId, tmdbId, posterPath, legacyPosterFile, posterKey, storeDir);
-            TryCleanupDisplacedStoreDir(displaced2);
+            displacedDir = _releases.SavePosterWithStore(releaseId, tmdbId, posterPath, legacyPosterFile, posterKey, storeDir, normalizedProvider == "tmdb" ? normalizedProviderId.Split(':')[0] : null);
             await EnqueueThumbWarmupAsync(storeDir, releaseId, ct).ConfigureAwait(false);
 
             _logger.LogInformation(
@@ -453,10 +457,8 @@ public sealed class PosterFetchService
 
             return new StoreMaterializationResult(StoreMaterializationStatus.Ok, storeDir, "materialized", generated, missing);
         }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
+        catch (OperationCanceledException) { throw; }
+        catch (ReleaseRepository.StaleMatchException) { throw; }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "[POSTER_STORE] materialize fail storeDir={StoreDir} releaseId={ReleaseId}", storeDir, releaseId);
@@ -465,6 +467,9 @@ public sealed class PosterFetchService
         finally
         {
             sem.Release();
+            // Never acquire an old store's lock while holding the new one's:
+            // concurrent A -> B and B -> A replacements must not deadlock.
+            TryCleanupDisplacedStoreDir(displacedDir);
         }
     }
 
@@ -493,26 +498,83 @@ public sealed class PosterFetchService
     /// </summary>
     private void TryCleanupDisplacedStoreDir(string? displacedDir)
     {
-        if (string.IsNullOrWhiteSpace(displacedDir)) return;
+        if (!string.IsNullOrWhiteSpace(displacedDir))
+            CleanupOrphanedStoreDir(displacedDir);
+    }
 
-        var orphaned = _releases.GetOrphanedStoreDirs([displacedDir]);
-        if (orphaned.Count == 0) return;
+    internal readonly record struct StoreCleanupResult(bool Deleted, bool Failed, long FreedBytes)
+    {
+        internal bool Eligible { get; init; }
+        internal string? ProtectionReason { get; init; }
+    }
 
-        var resolver = GetStoreResolver();
-        if (!resolver.TryResolveStoreDir(displacedDir, out var fullPath)) return;
-        if (!Directory.Exists(fullPath)) return;
+    /// <summary>
+    /// All store collectors use the publisher's per-store lock. Candidate lists
+    /// are only hints: references are re-read under the lock immediately before
+    /// deletion. Entities without releases deliberately protect their stores.
+    /// Restore stages/rescue copies live outside this root and are never scanned.
+    /// </summary>
+    internal StoreCleanupResult CleanupOrphanedStoreDir(
+        string storeDir, bool measureBytes = false, CancellationToken ct = default, bool dryRun = false, bool quiet = false, bool tryLock = false)
+    {
+        if (!GetStoreResolver().TryResolveStoreDir(storeDir, out var fullPath))
+        {
+            if (!quiet) _logger.LogWarning("[POSTER_STORE] delete skipped for unsafe storeDir={StoreDir}", storeDir);
+            return new(false, true, 0);
+        }
 
+        storeDir = Path.GetFileName(fullPath);
+        var sem = GetStoreLock(storeDir);
+        if (tryLock)
+        {
+            if (!sem.Wait(0, ct)) return new() { ProtectionReason = "store_busy" };
+        }
+        else sem.Wait(ct);
         try
         {
-            Directory.Delete(fullPath, recursive: true);
-            _logger.LogInformation(
-                "[POSTER_STORE] displaced dir purged storeDir={StoreDir}", displacedDir);
+            ct.ThrowIfCancellationRequested();
+            if (!Directory.Exists(fullPath)) return default;
+
+            // Recursive deletion must never traverse a linked root or child.
+            if (!PosterPathResolver.IsUnlinkedPath(fullPath, PostersDirPath)) return new() { ProtectionReason = "symlink" };
+            long bytes = 0;
+            var pending = new Stack<string>();
+            pending.Push(fullPath);
+            while (pending.TryPop(out var directory))
+            {
+                foreach (var entry in Directory.EnumerateFileSystemEntries(directory))
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var attributes = File.GetAttributes(entry);
+                    if ((attributes & FileAttributes.ReparsePoint) != 0) return new() { ProtectionReason = "symlink" };
+                    if ((attributes & FileAttributes.Directory) != 0) pending.Push(entry);
+                    else if (measureBytes) bytes += new FileInfo(entry).Length;
+                }
+            }
+
+            if (dryRun)
+                return _releases.GetOrphanedStoreDirs([storeDir]).Count == 0
+                    ? new() { ProtectionReason = "database_reference" }
+                    : new() { Eligible = true };
+
+            if (!_releases.DeleteHistoryStoreIfUnreferenced(storeDir, () =>
+            {
+                ct.ThrowIfCancellationRequested();
+                _fileStore.DeleteDirectory(fullPath);
+                if (Directory.Exists(fullPath))
+                    throw new IOException("Poster store still exists after deletion");
+            })) return new() { ProtectionReason = "database_reference" };
+
+            if (!quiet) _logger.LogInformation("[POSTER_STORE] orphan dir purged storeDir={StoreDir}", storeDir);
+            return new(true, false, bytes) { Eligible = true };
         }
+        catch (OperationCanceledException) { throw; }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex,
-                "[POSTER_STORE] failed to purge displaced dir storeDir={StoreDir}", displacedDir);
+            if (!quiet) _logger.LogWarning(ex, "[POSTER_STORE] failed to purge orphan dir storeDir={StoreDir}", storeDir);
+            return new(false, true, 0);
         }
+        finally { sem.Release(); }
     }
 
     private async Task EnqueueThumbWarmupAsync(string? storeDir, long releaseId, CancellationToken ct)
@@ -543,6 +605,9 @@ public sealed class PosterFetchService
         return TimeSpan.FromMilliseconds(Math.Clamp(timeoutMs, 100, 30000));
     }
 
+    private static string? NormalizePosterProviderId(string? providerId)
+        => providerId?.Contains(':') == true ? providerId[(providerId.LastIndexOf(':') + 1)..] : providerId;
+
     private static bool TryResolveStoreIdentity(
         string? provider,
         string? providerId,
@@ -566,6 +631,13 @@ public sealed class PosterFetchService
             }
         }
 
+        if (normalizedProvider == "tmdb" &&
+            !(normalizedProviderId.StartsWith("movie:", StringComparison.Ordinal) || normalizedProviderId.StartsWith("tv:", StringComparison.Ordinal)))
+        {
+            resolvedPosterKey = string.Empty;
+            storeDir = string.Empty;
+            return false;
+        }
         var sanitizedProviderId = PosterStorePathResolver.SanitizeStoreDir(normalizedProviderId);
         if (string.IsNullOrWhiteSpace(normalizedProvider) || string.IsNullOrWhiteSpace(normalizedProviderId) || string.IsNullOrWhiteSpace(sanitizedProviderId))
         {
@@ -584,7 +656,7 @@ public sealed class PosterFetchService
         var tmpPath = targetPath + ".tmp";
         try
         {
-            await System.IO.File.WriteAllBytesAsync(tmpPath, bytes, ct).ConfigureAwait(false);
+            await PosterImageWriter.WriteAsync(tmpPath, bytes, ct).ConfigureAwait(false);
             System.IO.File.Move(tmpPath, targetPath, overwrite: true);
         }
         catch
@@ -661,10 +733,14 @@ public sealed class PosterFetchService
         return cleared;
     }
 
-    public async Task<string?> SaveTmdbPosterAsync(long id, int tmdbId, string posterPath, CancellationToken ct, bool logSingle = true)
+    public async Task<string?> SaveTmdbPosterAsync(long id, int tmdbId, string posterPath, CancellationToken ct, bool logSingle = true, string? mediaType = null)
     {
+        using var publication = await _releases.PosterLifecycle.EnterPublicationAsync(ct).ConfigureAwait(false);
         if (tmdbId <= 0 || string.IsNullOrWhiteSpace(posterPath)) return null;
 
+        var seed = _releases.GetForPoster(id);
+        var type = TmdbIdentity.NormalizeType(mediaType ?? seed?.TmdbMediaType ?? seed?.MediaType);
+        if (seed is null || type is null) return null;
         Directory.CreateDirectory(PostersDirAbs);
 
         var bytesTmdb = await RunTmdbAsync(innerCt => _tmdb.DownloadPosterW500Async(posterPath, innerCt), ct).ConfigureAwait(false);
@@ -673,13 +749,14 @@ public sealed class PosterFetchService
         var ext = Path.GetExtension(posterPath);
         if (string.IsNullOrWhiteSpace(ext)) ext = ".jpg";
 
-        var file = $"tmdb-{tmdbId}-manual{ext}";
+        var file = $"tmdb-{type}-{tmdbId}-manual-{Guid.NewGuid():N}{ext}";
         var full = Path.Combine(PostersDirAbs, file);
-        await System.IO.File.WriteAllBytesAsync(full, bytesTmdb, ct).ConfigureAwait(false);
-        _releases.SavePoster(id, tmdbId, posterPath, file);
-        await TrySaveToStoreAsync(id, "tmdb", tmdbId.ToString(CultureInfo.InvariantCulture), ext, bytesTmdb, file, tmdbId, posterPath, ct).ConfigureAwait(false);
-        var mediaType = (string?)_releases.GetForPoster(id)?.MediaType ?? "";
-        await UpdateExternalDetailsFromTmdbAsync(id, tmdbId, mediaType, ct).ConfigureAwait(false);        var hash = ComputeSha256Hex(bytesTmdb);
+        await PosterImageWriter.WriteAsync(full, bytesTmdb, ct).ConfigureAwait(false);
+        _releases.SetManualMatch(id, "tmdb", type, tmdbId.ToString(CultureInfo.InvariantCulture));
+        using var matching = _releases.BeginMatching(_releases.GetForPoster(id)!);
+        _releases.SavePoster(id, tmdbId, posterPath, file, type);
+        await TrySaveToStoreAsync(id, "tmdb", $"{type}:{tmdbId}", ext, bytesTmdb, file, tmdbId, posterPath, ct).ConfigureAwait(false);
+        await UpdateExternalDetailsFromTmdbAsync(id, tmdbId, type, ct).ConfigureAwait(false);        var hash = ComputeSha256Hex(bytesTmdb);
         PosterAudit.UpdateAttemptSuccess(_releases, id, "tmdb", tmdbId.ToString(CultureInfo.InvariantCulture), null, "w500", hash);
 
         if (logSingle)
@@ -698,6 +775,7 @@ public sealed class PosterFetchService
 
     public async Task<string?> SaveIgdbPosterAsync(long id, int igdbId, string coverUrl, CancellationToken ct, bool logSingle = true)
     {
+        using var publication = await _releases.PosterLifecycle.EnterPublicationAsync(ct).ConfigureAwait(false);
         if (igdbId <= 0 || string.IsNullOrWhiteSpace(coverUrl)) return null;
 
         Directory.CreateDirectory(PostersDirAbs);
@@ -705,10 +783,12 @@ public sealed class PosterFetchService
         var bytes = await RunIgdbAsync(innerCt => _igdb.DownloadCoverAsync(coverUrl, innerCt), ct).ConfigureAwait(false);
         if (bytes is null || bytes.Length == 0) return null;
 
-        var file = $"igdb-{igdbId}-manual.jpg";
+        var file = $"igdb-{igdbId}-manual-{Guid.NewGuid():N}.jpg";
         var full = Path.Combine(PostersDirAbs, file);
-        await System.IO.File.WriteAllBytesAsync(full, bytes, ct).ConfigureAwait(false);
-        _releases.SavePoster(id, igdbId, coverUrl, file);
+        await PosterImageWriter.WriteAsync(full, bytes, ct).ConfigureAwait(false);
+        _releases.SetManualMatch(id, "igdb", "game", igdbId.ToString(CultureInfo.InvariantCulture));
+        using var matching = _releases.BeginMatching(_releases.GetForPoster(id)!);
+        _releases.SavePoster(id, null, coverUrl, file);
         await TrySaveToStoreAsync(id, "igdb", igdbId.ToString(CultureInfo.InvariantCulture), ".jpg", bytes, file, null, null, ct).ConfigureAwait(false);
         await UpdateExternalDetailsFromIgdbAsync(id, igdbId, ct).ConfigureAwait(false);        var size = InferIgdbSize(coverUrl);
         var hash = ComputeSha256Hex(bytes);
@@ -730,6 +810,7 @@ public sealed class PosterFetchService
 
     public async Task<string?> SaveRawgPosterAsync(long id, int rawgId, string coverUrl, CancellationToken ct, bool logSingle = true)
     {
+        using var publication = await _releases.PosterLifecycle.EnterPublicationAsync(ct).ConfigureAwait(false);
         if (rawgId <= 0 || string.IsNullOrWhiteSpace(coverUrl)) return null;
 
         Directory.CreateDirectory(PostersDirAbs);
@@ -737,9 +818,11 @@ public sealed class PosterFetchService
         var bytes = await RunOthersAsync(innerCt => _rawg.DownloadCoverAsync(coverUrl, innerCt), ct).ConfigureAwait(false);
         if (bytes is null || bytes.Length == 0) return null;
 
-        var file = $"rawg-{rawgId}-manual.jpg";
+        var file = $"rawg-{rawgId}-manual-{Guid.NewGuid():N}.jpg";
         var full = Path.Combine(PostersDirAbs, file);
-        await System.IO.File.WriteAllBytesAsync(full, bytes, ct).ConfigureAwait(false);
+        await PosterImageWriter.WriteAsync(full, bytes, ct).ConfigureAwait(false);
+        _releases.SetManualMatch(id, "rawg", "game", rawgId.ToString(CultureInfo.InvariantCulture));
+        using var matching = _releases.BeginMatching(_releases.GetForPoster(id)!);
         _releases.SavePoster(id, null, coverUrl, file);
         await TrySaveToStoreAsync(id, "rawg", rawgId.ToString(CultureInfo.InvariantCulture), ".jpg", bytes, file, null, null, ct).ConfigureAwait(false);
         _releases.UpdateExternalDetails(id, ExternalProviderKeys.Rawg, rawgId.ToString(CultureInfo.InvariantCulture),
@@ -755,6 +838,7 @@ public sealed class PosterFetchService
 
     public async Task<string?> SaveTheAudioDbPosterAsync(long id, string? providerId, string posterUrl, CancellationToken ct, bool logSingle = true)
     {
+        using var publication = await _releases.PosterLifecycle.EnterPublicationAsync(ct).ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(posterUrl)) return null;
 
         Directory.CreateDirectory(PostersDirAbs);
@@ -766,9 +850,11 @@ public sealed class PosterFetchService
         var normalizedProviderId = string.IsNullOrWhiteSpace(providerId)
             ? Guid.NewGuid().ToString("N")
             : SanitizeForFile(providerId);
-        var file = $"theaudiodb-{normalizedProviderId}-manual{ext}";
+        var file = $"theaudiodb-{normalizedProviderId}-manual-{Guid.NewGuid():N}{ext}";
         var full = Path.Combine(PostersDirAbs, file);
-        await System.IO.File.WriteAllBytesAsync(full, bytes, ct).ConfigureAwait(false);
+        await PosterImageWriter.WriteAsync(full, bytes, ct).ConfigureAwait(false);
+        _releases.SetManualMatch(id, ExternalProviderKeys.TheAudioDb, "audio", providerId?.Trim() ?? normalizedProviderId);
+        using var matching = _releases.BeginMatching(_releases.GetForPoster(id)!);
         _releases.SavePoster(id, null, posterUrl, file);
         await TrySaveToStoreAsync(id, ExternalProviderKeys.TheAudioDb, normalizedProviderId, ext, bytes, file, null, null, ct).ConfigureAwait(false);
         _releases.UpdateExternalDetails(
@@ -813,6 +899,7 @@ public sealed class PosterFetchService
 
     public async Task<string?> SaveGoogleBooksPosterAsync(long id, string? providerId, string posterUrl, CancellationToken ct, bool logSingle = true)
     {
+        using var publication = await _releases.PosterLifecycle.EnterPublicationAsync(ct).ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(posterUrl)) return null;
 
         Directory.CreateDirectory(PostersDirAbs);
@@ -824,9 +911,11 @@ public sealed class PosterFetchService
         var normalizedProviderId = string.IsNullOrWhiteSpace(providerId)
             ? Guid.NewGuid().ToString("N")
             : SanitizeForFile(providerId);
-        var file = $"googlebooks-{normalizedProviderId}-manual{ext}";
+        var file = $"googlebooks-{normalizedProviderId}-manual-{Guid.NewGuid():N}{ext}";
         var full = Path.Combine(PostersDirAbs, file);
-        await System.IO.File.WriteAllBytesAsync(full, bytes, ct).ConfigureAwait(false);
+        await PosterImageWriter.WriteAsync(full, bytes, ct).ConfigureAwait(false);
+        _releases.SetManualMatch(id, ExternalProviderKeys.GoogleBooks, "book", providerId?.Trim() ?? normalizedProviderId);
+        using var matching = _releases.BeginMatching(_releases.GetForPoster(id)!);
         _releases.SavePoster(id, null, posterUrl, file);
         await TrySaveToStoreAsync(id, ExternalProviderKeys.GoogleBooks, normalizedProviderId, ext, bytes, file, null, null, ct).ConfigureAwait(false);
         _releases.UpdateExternalDetails(
@@ -855,6 +944,7 @@ public sealed class PosterFetchService
 
     public async Task<string?> SaveOpenLibraryPosterAsync(long id, string? providerId, string posterUrl, CancellationToken ct, bool logSingle = true)
     {
+        using var publication = await _releases.PosterLifecycle.EnterPublicationAsync(ct).ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(posterUrl)) return null;
 
         Directory.CreateDirectory(PostersDirAbs);
@@ -865,9 +955,11 @@ public sealed class PosterFetchService
         var normalizedProviderId = string.IsNullOrWhiteSpace(providerId)
             ? Guid.NewGuid().ToString("N")
             : SanitizeForFile(providerId);
-        var file = $"openlibrary-{normalizedProviderId}-manual.jpg";
+        var file = $"openlibrary-{normalizedProviderId}-manual-{Guid.NewGuid():N}.jpg";
         var full = Path.Combine(PostersDirAbs, file);
-        await System.IO.File.WriteAllBytesAsync(full, bytes, ct).ConfigureAwait(false);
+        await PosterImageWriter.WriteAsync(full, bytes, ct).ConfigureAwait(false);
+        _releases.SetManualMatch(id, ExternalProviderKeys.OpenLibrary, "book", providerId?.Trim() ?? normalizedProviderId);
+        using var matching = _releases.BeginMatching(_releases.GetForPoster(id)!);
         _releases.SavePoster(id, null, posterUrl, file);
         await TrySaveToStoreAsync(id, ExternalProviderKeys.OpenLibrary, normalizedProviderId, ".jpg", bytes, file, null, null, ct).ConfigureAwait(false);
         _releases.UpdateExternalDetails(
@@ -896,6 +988,7 @@ public sealed class PosterFetchService
 
     public async Task<string?> SaveComicVinePosterAsync(long id, string? providerId, string posterUrl, CancellationToken ct, bool logSingle = true)
     {
+        using var publication = await _releases.PosterLifecycle.EnterPublicationAsync(ct).ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(posterUrl)) return null;
 
         Directory.CreateDirectory(PostersDirAbs);
@@ -907,9 +1000,11 @@ public sealed class PosterFetchService
         var normalizedProviderId = string.IsNullOrWhiteSpace(providerId)
             ? Guid.NewGuid().ToString("N")
             : SanitizeForFile(providerId);
-        var file = $"comicvine-{normalizedProviderId}-manual{ext}";
+        var file = $"comicvine-{normalizedProviderId}-manual-{Guid.NewGuid():N}{ext}";
         var full = Path.Combine(PostersDirAbs, file);
-        await System.IO.File.WriteAllBytesAsync(full, bytes, ct).ConfigureAwait(false);
+        await PosterImageWriter.WriteAsync(full, bytes, ct).ConfigureAwait(false);
+        _releases.SetManualMatch(id, ExternalProviderKeys.ComicVine, "comic", providerId?.Trim() ?? normalizedProviderId);
+        using var matching = _releases.BeginMatching(_releases.GetForPoster(id)!);
         _releases.SavePoster(id, null, posterUrl, file);
         await TrySaveToStoreAsync(id, ExternalProviderKeys.ComicVine, normalizedProviderId, ext, bytes, file, null, null, ct).ConfigureAwait(false);
         _releases.UpdateExternalDetails(
@@ -938,6 +1033,7 @@ public sealed class PosterFetchService
 
     public async Task<string?> SaveMusicBrainzPosterAsync(long id, string? providerId, string posterUrl, CancellationToken ct, bool logSingle = true)
     {
+        using var publication = await _releases.PosterLifecycle.EnterPublicationAsync(ct).ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(posterUrl)) return null;
 
         Directory.CreateDirectory(PostersDirAbs);
@@ -950,9 +1046,11 @@ public sealed class PosterFetchService
             ? Guid.NewGuid().ToString("N")
             : SanitizeForFile(providerId);
 
-        var file = $"musicbrainz-{normalizedProviderId}-manual{ext}";
+        var file = $"musicbrainz-{normalizedProviderId}-manual-{Guid.NewGuid():N}{ext}";
         var full = Path.Combine(PostersDirAbs, file);
-        await System.IO.File.WriteAllBytesAsync(full, bytes, ct).ConfigureAwait(false);
+        await PosterImageWriter.WriteAsync(full, bytes, ct).ConfigureAwait(false);
+        _releases.SetManualMatch(id, ExternalProviderKeys.MusicBrainz, "audio", providerId?.Trim() ?? normalizedProviderId);
+        using var matching = _releases.BeginMatching(_releases.GetForPoster(id)!);
         _releases.SavePoster(id, null, posterUrl, file);
         await TrySaveToStoreAsync(id, ExternalProviderKeys.MusicBrainz, normalizedProviderId, ext, bytes, file, null, null, ct).ConfigureAwait(false);
         _releases.UpdateExternalDetails(
@@ -985,27 +1083,6 @@ public sealed class PosterFetchService
         _activity.Add(sourceId, level, eventType, message, json);
     }
 
-    private void LogProviderAttempted(long? sourceId, bool logSingle, string provider, object? data = null)
-    {
-        if (!logSingle) return;
-        LogActivity(sourceId, "info", "poster_fetch", "providerAttempted", new
-        {
-            provider,
-            data
-        });
-    }
-
-    private void LogFallbackUsed(long? sourceId, bool logSingle, string fromProvider, string toProvider, object? data = null)
-    {
-        if (!logSingle) return;
-        LogActivity(sourceId, "info", "poster_fetch", "fallbackUsed", new
-        {
-            from = fromProvider,
-            to = toProvider,
-            data
-        });
-    }
-
     private bool IsTvmazeEnabled()
     {
         return _activeConfigResolver.GetActiveEnabled(ExternalProviderKeys.Tvmaze);
@@ -1013,10 +1090,24 @@ public sealed class PosterFetchService
 
     public async Task<PosterFetchResult> FetchPosterAsync(long id, CancellationToken ct, bool logSingle, bool skipIfExists = true)
     {
+        var snapshot = _releases.GetForPoster(id);
+        if (snapshot is null) return new(false, 404, new { error = "release not found" }, null);
+        using var matching = _releases.BeginMatching(snapshot);
+        try { return await FetchPosterCoreAsync(id, snapshot, ct, logSingle, skipIfExists).ConfigureAwait(false); }
+        catch (ReleaseRepository.StaleMatchException)
+        {
+            _logger.LogInformation("Discarded obsolete poster match releaseId={ReleaseId}", id);
+            return new(false, 409, new { error = "matching_identity_changed" }, snapshot.SourceId);
+        }
+    }
+
+    private async Task<PosterFetchResult> FetchPosterCoreAsync(long id, ReleaseForPoster snapshot, CancellationToken ct, bool logSingle, bool skipIfExists)
+    {
+        using var publication = await _releases.PosterLifecycle.EnterPublicationAsync(ct).ConfigureAwait(false);
         Directory.CreateDirectory(PostersDirAbs);
         var forceRefresh = !skipIfExists;
 
-        var r = _releases.GetForPoster(id);
+        var r = snapshot;
         if (r is null)
         {
             if (logSingle)
@@ -1027,280 +1118,83 @@ public sealed class PosterFetchService
             return new PosterFetchResult(false, 404, new { error = "release not found" }, null);
         }
 
-        string? existingFile = (string?)r.PosterFile;
-        long? sourceId = (long?)r.SourceId;
-        int? tmdbIdStored = (int?)r.TmdbId;
-        if (tmdbIdStored <= 0) tmdbIdStored = null;
-        int? tvdbIdStored = (int?)r.TvdbId;
-        if (tvdbIdStored <= 0) tvdbIdStored = null;
-
-        if (skipIfExists && !string.IsNullOrWhiteSpace(existingFile))
+        if (r.ManualMatchProvider is not null ||
+            (r.MatchRevision is null && r.PosterFile?.Contains("-manual", StringComparison.OrdinalIgnoreCase) == true))
         {
-            var path = Path.Combine(PostersDirAbs, existingFile);
-            if (System.IO.File.Exists(path))
+            return await RefreshEstablishedMatchAsync(r, ct, skipIfExists).ConfigureAwait(false);
+        }
+
+        UnifiedCategoryMappings.TryParse(r.UnifiedCategory, out var initialCategory);
+        if (initialCategory is (UnifiedCategory.Film or UnifiedCategory.Animation or UnifiedCategory.Spectacle or UnifiedCategory.Serie or UnifiedCategory.Emission or UnifiedCategory.Anime or UnifiedCategory.JeuWindows or UnifiedCategory.Autre) && MatchingShadowState.From(r).Protected)
+        {
+            return await RefreshEstablishedMatchAsync(r, ct, skipIfExists).ConfigureAwait(false);
+        }
+
+        var reuse = _releases.TryReuseLocalIdentity(id);
+        if (reuse.Reason == "historical_identity_requires_validation")
+        {
+            var validated = await ValidateHistoricalDonorAsync(reuse, ct).ConfigureAwait(false);
+            reuse = validated is null ? reuse with { Reason = "historical_identity_validation_failed" } : _releases.TryReuseLocalIdentity(id, validated.Value.Snapshot, validated.Value.Details);
+        }
+        MatchingAttemptDiagnostics.Current?.Collection("local_identity_reuse",
+            $"{reuse.Reason};donor={reuse.DonorId};source={reuse.SourceId};provider={reuse.Provider};identity={reuse.ProviderId}");
+        _logger.LogInformation("Local identity reuse releaseId={ReleaseId} reused={Reused} reason={Reason} donorReleaseId={DonorReleaseId} donorSourceId={DonorSourceId} provider={Provider} identity={Identity}",
+            id, reuse.Reused, reuse.Reason, reuse.DonorId, reuse.SourceId, reuse.Provider, reuse.ProviderId);
+        if (reuse.Reused)
+        {
+            MatchingAttemptDiagnostics.Current?.SetStrategy("local_identity_reuse");
+            var known = _releases.GetForPoster(id)!;
+            var posterUsable = reuse.ImageReusable && !string.IsNullOrWhiteSpace(known.PosterFile) &&
+                Path.GetFileName(known.PosterFile) == known.PosterFile && File.Exists(Path.Combine(PostersDirAbs, known.PosterFile));
+            if (posterUsable && !string.IsNullOrWhiteSpace(known.PosterHash))
             {
-                var existingProvider = (string?)r.PosterProvider;
-                var existingProviderId = (string?)r.PosterProviderId;
-                var storeResult = await TryMaterializeStoreForReleaseAsync(
-                    id,
-                    existingProvider,
-                    existingProviderId,
-                    existingFile,
-                    sourceBytes: null,
-                    legacyPosterPath: path,
-                    forceRefresh: false,
-                    tmdbId: tmdbIdStored,
-                    posterPath: (string?)r.PosterPath,
-                    preferredOriginalExtension: null,
-                    existingPosterKey: (string?)r.PosterKey,
-                    ct).ConfigureAwait(false);
-                LogStoreOutcome("skipIfExists", id, existingFile, storeResult);
-                var existingLang = (string?)r.PosterLang;
-                var existingSize = (string?)r.PosterSize;
-                var existingHash = (string?)r.PosterHash;
-                PosterAudit.UpdateAttemptSuccess(_releases, id, existingProvider, existingProviderId, existingLang, existingSize, existingHash);
-                await EnsureTmdbMetadataIfMissingAsync(
-                    id,
-                    tmdbIdStored,
-                    (string?)r.MediaType,
-                    r,
-                    ct).ConfigureAwait(false);
-                return new PosterFetchResult(true, 200, new
-                {
-                    ok = true,
-                    cached = true,
-                    posterFile = existingFile,
-                    posterUrl = $"/api/posters/release/{id}"
-                }, sourceId);
+                try { posterUsable = string.Equals(known.PosterHash, ComputeSha256Hex(await File.ReadAllBytesAsync(Path.Combine(PostersDirAbs, known.PosterFile!), ct).ConfigureAwait(false)), StringComparison.OrdinalIgnoreCase); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { posterUsable = false; }
             }
+            var preferred = posterUsable && string.Equals(known.PosterLang, _tmdb.PreferredPosterLanguage, StringComparison.OrdinalIgnoreCase);
+            var result = await RefreshEstablishedMatchAsync(known, ct, skipIfExists, upgradePosterLanguage: !preferred).ConfigureAwait(false);
+            // A verified same-identity EN image remains usable if FR is unavailable.
+            if (!result.Ok && skipIfExists && posterUsable && !string.IsNullOrWhiteSpace(known.PosterFile) &&
+                Path.GetFileName(known.PosterFile) == known.PosterFile && File.Exists(Path.Combine(PostersDirAbs, known.PosterFile)))
+                return new(true, 200, new { ok = true, preserved = true, imageFallback = true, posterFile = known.PosterFile }, known.SourceId);
+            return result;
         }
 
-        string title = (string?)r.TitleClean ?? "";
-        int? year = (int?)r.Year;
-        string categoryName = (string?)r.CategoryName ?? "";
-        var unifiedValue = (string?)r.UnifiedCategory;
-        UnifiedCategoryMappings.TryParse(unifiedValue, out var unifiedCategory);
-        var mediaType = UnifiedCategoryMappings.ToMediaType(unifiedCategory);
-        if (string.IsNullOrWhiteSpace(mediaType) || mediaType == "unknown")
-            mediaType = (string?)r.MediaType ?? "unknown";
-        mediaType = mediaType.ToLowerInvariant();
-        if (unifiedCategory == UnifiedCategory.Emission)
-            mediaType = "series";
+        if (initialCategory is UnifiedCategory.Book or UnifiedCategory.Comic)
+            return await FetchPrintV2Async(id, r.SourceId, initialCategory, ct, skipIfExists).ConfigureAwait(false);
 
-        if (string.IsNullOrWhiteSpace(title))
+        if (initialCategory == UnifiedCategory.Audio)
+            return await FetchAudioV2Async(id, r.SourceId, ct, skipIfExists).ConfigureAwait(false);
+
+        if (initialCategory == UnifiedCategory.JeuWindows)
+            return await FetchGameV2Async(id, r.SourceId, ct).ConfigureAwait(false);
+
+        if (initialCategory == UnifiedCategory.Anime)
+            return await FetchAnimeV2Async(id, r.SourceId, ct).ConfigureAwait(false);
+
+        var type = ResolveVideoType(r, initialCategory, out var routingReason);
+        if (type is null)
         {
-            if (logSingle)
-            {
-                LogActivity(sourceId, "warn", "poster_fetch", "Poster fetch failed: title_clean missing", new { releaseId = id, mediaType, year });
-            }
-            PosterAudit.UpdateAttemptFailure(_releases, id, null, null, null, null, "title_clean missing");
-            return new PosterFetchResult(false, 400, new { error = "title_clean missing (sync first?)" }, sourceId);
+            const string reason = "video_type_unproven_or_conflicting";
+            MatchingAttemptDiagnostics.Current?.SetOutcome("routing", reason);
+            PosterAudit.UpdateAttemptFailure(_releases, id, null, null, null, null,
+                $"v2:routing:business_abstention:{reason};routingReason={routingReason}");
+            _logger.LogWarning("Matching V2 routing refused releaseId={ReleaseId} attemptedAtUtc={AttemptedAtUtc} provider=none strategy=none coverage=not_started reason={Reason}",
+                id, DateTimeOffset.UtcNow, routingReason);
+            return new(false, 422, new { error = "matching_v2_abstained", reason }, r.SourceId);
         }
-
-        static string CleanTitle(string s)
-        {
-            s = (s ?? "").Trim();
-            while (s.EndsWith("-") || s.EndsWith(".") || s.EndsWith(" "))
-                s = s.TrimEnd('-', '.', ' ');
-            // Normalise les accents pour améliorer le matching avec TMDB
-            s = TitleNormalizer.RemoveDiacritics(s.Trim());
-            return s;
-        }
-
-        var titleCleanRaw = title;
-        title = CleanTitle(title);
-
-        var season = r.Season is null ? (int?)null : Convert.ToInt32(r.Season);
-        var episode = r.Episode is null ? (int?)null : Convert.ToInt32(r.Episode);
-        var normalizedTitle = TitleNormalizer.NormalizeTitle(titleCleanRaw);
-        var ambiguity = TitleAmbiguityEvaluator.Evaluate(normalizedTitle, mediaType, year);
-        var titleKey = new PosterTitleKey(mediaType, normalizedTitle, year, season, episode);
-        var fingerprint = PosterMatchCacheService.BuildFingerprint(titleKey);
-        var knownIds = new PosterMatchIds(tmdbIdStored, tvdbIdStored, null, null, null);
-        var tvmazeEnabled = IsTvmazeEnabled();
-
-        var cacheResult = await TryReuseFromMatchCacheAsync(
-            id,
-            title,
-            year,
-            mediaType,
-            unifiedCategory,
-            titleKey,
-            fingerprint,
-            ambiguity,
-            knownIds,
-            tvmazeEnabled,
-            forceRefresh,
-            ct,
-            logSingle,
-            sourceId);
-        if (cacheResult is not null)
-            return cacheResult;
-
-        var reuseKey = string.IsNullOrWhiteSpace(titleCleanRaw) ? title : titleCleanRaw;
-        var normalizedReuseKey = TitleNormalizer.NormalizeTitle(reuseKey);
-        var reuseMediaType = string.IsNullOrWhiteSpace(mediaType) || mediaType == "unknown" ? null : mediaType;
-        var allowReuse = !ambiguity.IsLikelyChannelOrProgram;
-        if (!year.HasValue && mediaType == "series" && ambiguity.SignificantTokenCount < MinTokensForYearlessSeriesReuse)
-            allowReuse = false;
-        if (!year.HasValue && ambiguity.IsAmbiguous)
-            allowReuse = false;
-
-        if (allowReuse)
-        {
-            var reuse = _releases.GetPosterForTitleClean(id, reuseKey, normalizedReuseKey, reuseMediaType, year);
-            if (reuse is not null)
-            {
-                var reuseFile = (string?)reuse.PosterFile;
-                if (!string.IsNullOrWhiteSpace(reuseFile))
-                {
-                    var reusePath = Path.Combine(PostersDirAbs, reuseFile);
-                    if (System.IO.File.Exists(reusePath))
-                    {
-                        var reuseTmdbId = reuse.TmdbId is null ? (int?)null : Convert.ToInt32(reuse.TmdbId);
-                        var reuseTvdbId = reuse.TvdbId is null ? (int?)null : Convert.ToInt32(reuse.TvdbId);
-                        var reuseIds = new PosterMatchIds(reuseTmdbId, reuseTvdbId, null, null, null);
-                        if (ambiguity.IsAmbiguous && !reuseIds.Overlaps(knownIds))
-                        {
-                            reuse = null;
-                        }
-                        else
-                        {
-                            var reusePosterPath = (string?)reuse.PosterPath ?? "";
-                            var reuseProvider = (string?)reuse.PosterProvider;
-                            var reuseProviderId = (string?)reuse.PosterProviderId;
-                            var reuseLang = (string?)reuse.PosterLang;
-                            var reuseSize = (string?)reuse.PosterSize;
-                            var reuseHash = (string?)reuse.PosterHash;
-                            var reuseExtProvider = (string?)reuse.ExtProvider;
-                            var reuseExtProviderId = (string?)reuse.ExtProviderId;
-                            var reuseExtTitle = (string?)reuse.ExtTitle;
-                            var reuseExtOverview = (string?)reuse.ExtOverview;
-                            var reuseExtTagline = (string?)reuse.ExtTagline;
-                            var reuseExtGenres = (string?)reuse.ExtGenres;
-                            var reuseExtReleaseDate = (string?)reuse.ExtReleaseDate;
-                            var reuseExtRuntime = reuse.ExtRuntimeMinutes is null ? (int?)null : Convert.ToInt32(reuse.ExtRuntimeMinutes);
-                            var reuseExtRating = reuse.ExtRating is null ? (double?)null : Convert.ToDouble(reuse.ExtRating);
-                            var reuseExtVotes = reuse.ExtVotes is null ? (int?)null : Convert.ToInt32(reuse.ExtVotes);
-                            var reuseExtDirectors = (string?)reuse.ExtDirectors;
-                            var reuseExtWriters = (string?)reuse.ExtWriters;
-                            var reuseExtCast = (string?)reuse.ExtCast;
-                            if (string.IsNullOrWhiteSpace(reuseHash))
-                                reuseHash = ComputeSha256Hex(await System.IO.File.ReadAllBytesAsync(reusePath, ct).ConfigureAwait(false));
-                            _releases.SavePoster(id, reuseTmdbId, reusePosterPath, reuseFile);
-                            var reuseStoreResult = await TryMaterializeStoreForReleaseAsync(
-                                id,
-                                reuseProvider,
-                                reuseProviderId,
-                                reuseFile,
-                                sourceBytes: null,
-                                legacyPosterPath: reusePath,
-                                forceRefresh,
-                                reuseTmdbId,
-                                reusePosterPath,
-                                preferredOriginalExtension: null,
-                                existingPosterKey: null,
-                                ct).ConfigureAwait(false);
-                            LogStoreOutcome("reuse", id, reuseFile, reuseStoreResult);
-                            if (!string.IsNullOrWhiteSpace(reuseExtOverview))
-                            {
-                                _releases.UpdateExternalDetails(
-                                    id,
-                                    reuseExtProvider ?? "tmdb",
-                                    reuseExtProviderId ?? "",
-                                    reuseExtTitle,
-                                    reuseExtOverview,
-                                    reuseExtTagline,
-                                    reuseExtGenres,
-                                    reuseExtReleaseDate,
-                                    reuseExtRuntime,
-                                    reuseExtRating,
-                                    reuseExtVotes,
-                                    reuseExtDirectors,
-                                    reuseExtWriters,
-                                    reuseExtCast
-                                );
-                            }
-                            PosterAudit.UpdateAttemptSuccess(_releases, id, reuseProvider, reuseProviderId, reuseLang, reuseSize, reuseHash);
-                            if (reuseTvdbId is int tvdbId)
-                                _releases.SaveTvdbId(id, tvdbId);
-
-                            var reuseConfidence = ComputeReuseConfidence(ambiguity, reuseTmdbId, reuseTvdbId);
-                            _matchCache.Upsert(new PosterMatch(
-                                fingerprint,
-                                mediaType,
-                                normalizedTitle,
-                                year,
-                                season,
-                                episode,
-                                PosterMatchCacheService.SerializeIds(reuseIds),
-                                reuseConfidence,
-                                "reuse",
-                                reuseFile,
-                                reuseProvider,
-                                reuseProviderId,
-                                reuseLang,
-                                reuseSize,
-                                DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-                                DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-                                null,
-                                null));
-
-                            if (logSingle)
-                            {
-                                LogActivity(sourceId, "info", "poster_fetch", "Poster reused from existing title", new
-                                {
-                                    releaseId = id,
-                                    title,
-                                    reusedFromId = (long?)reuse.Id,
-                                    posterFile = reuseFile
-                                });
-                            }
-
-                            return new PosterFetchResult(true, 200, new
-                            {
-                                ok = true,
-                                reused = true,
-                                posterFile = reuseFile,
-                                posterUrl = $"/api/posters/release/{id}"
-                            }, sourceId);
-                        }
-                    }
-                }
-            }
-        }
-
-        var routingContext = new PosterFetchRoutingContext(
-            id,
-            title,
-            year,
-            categoryName,
-            unifiedCategory,
-            mediaType,
-            tmdbIdStored,
-            tvdbIdStored,
-            normalizedTitle,
-            season,
-            episode,
-            ambiguity,
-            titleKey,
-            fingerprint,
-            knownIds,
-            tvmazeEnabled,
-            forceRefresh,
-            logSingle,
-            sourceId);
-
-        return await _matchingOrchestrator.FetchPosterAsync(this, routingContext, ct).ConfigureAwait(false);    }
+        var context = new PosterFetchRoutingContext(id, initialCategory, IsTvmazeEnabled(), forceRefresh, r.SourceId) { VideoType = type };
+        return await _matchingOrchestrator.FetchPosterAsync(this, context, ct).ConfigureAwait(false);
+    }
 
     internal Task<PosterFetchResult> FetchGameBranchAsync(PosterFetchRoutingContext context, CancellationToken ct)
-        => FetchLegacyCategoryBranchAsync(context, ct, forceGameBranch: true);
+        => FetchGameV2Async(context.ReleaseId, context.SourceId, ct);
 
     internal Task<PosterFetchResult> FetchVideoBranchAsync(PosterFetchRoutingContext context, CancellationToken ct)
-        => FetchLegacyCategoryBranchAsync(context, ct, forceGameBranch: false);
+        => FetchVideoV2Async(context, ct);
 
     internal Task<PosterFetchResult> FetchAnimeBranchAsync(PosterFetchRoutingContext context, CancellationToken ct)
-        => FetchAnimeCategoryBranchAsync(context, ct);
+        => FetchAnimeV2Async(context.ReleaseId, context.SourceId, ct);
 
     internal Task<PosterFetchResult> FetchAudioBranchAsync(PosterFetchRoutingContext context, CancellationToken ct)
         => FetchAudioCategoryBranchAsync(context, ct);
@@ -1308,785 +1202,8 @@ public sealed class PosterFetchService
     internal Task<PosterFetchResult> FetchGenericBranchAsync(PosterFetchRoutingContext context, CancellationToken ct)
         => FetchGenericCategoryBranchAsync(context, ct);
 
-    private async Task<PosterFetchResult> FetchLegacyCategoryBranchAsync(
-        PosterFetchRoutingContext context,
-        CancellationToken ct,
-        bool forceGameBranch)
-    {
-        var id = context.ReleaseId;
-        var title = context.Title;
-        var year = context.Year;
-        var categoryName = context.CategoryName;
-        var unifiedCategory = context.UnifiedCategory;
-        var mediaType = context.MediaType;
-        var tmdbIdStored = context.TmdbIdStored;
-        var tvdbIdStored = context.TvdbIdStored;
-        var normalizedTitle = context.NormalizedTitle;
-        var season = context.Season;
-        var episode = context.Episode;
-        var ambiguity = context.Ambiguity;
-        var titleKey = context.TitleKey;
-        var fingerprint = context.Fingerprint;
-        var knownIds = context.KnownIds;
-        var tvmazeEnabled = context.TvmazeEnabled;
-        var forceRefresh = context.ForceRefresh;
-        var logSingle = context.LogSingle;
-        var sourceId = context.SourceId;
-        // Utilise la catégorie + le mediaType parsé + indices dans le titre brut
-        var isGame = forceGameBranch || unifiedCategory == UnifiedCategory.JeuWindows;
-
-        if (isGame)
-        {
-            var igdbQuery = QuerySanitizeGame(title);
-            var igdbEnabled = _activeConfigResolver.GetActiveEnabled(ExternalProviderKeys.Igdb);
-            var rawgEnabled = _rawg.IsConfigured();
-
-            if (!igdbEnabled && !rawgEnabled)
-            {
-                if (logSingle)
-                    LogActivity(sourceId, "warn", "poster_fetch", "Poster fetch failed: no game provider configured", new { releaseId = id, title, year, categoryName });
-                return new PosterFetchResult(false, 404, new { error = "no game provider configured", title, year }, sourceId);
-            }
-
-            // ── IGDB (primary) ────────────────────────────────────────────
-            if (igdbEnabled)
-            {
-                LogProviderAttempted(sourceId, logSingle, "igdb", new { releaseId = id, query = igdbQuery, title, year });
-                var igdbMatch = await RunIgdbAsync(innerCt => _igdb.SearchGameCoverAsync(igdbQuery, year, innerCt), ct).ConfigureAwait(false);
-                if (igdbMatch is not null)
-                {
-                    var bytes = await RunIgdbAsync(innerCt => _igdb.DownloadCoverAsync(igdbMatch.Value.coverUrl, innerCt), ct).ConfigureAwait(false);
-                    if (bytes is not null && bytes.Length > 0)
-                    {
-                        var file = $"igdb-{igdbMatch.Value.igdbId}-cover.jpg";
-                        var full = Path.Combine(PostersDirAbs, file);
-                        await System.IO.File.WriteAllBytesAsync(full, bytes, ct).ConfigureAwait(false);
-                        _releases.SavePoster(id, igdbMatch.Value.igdbId, igdbMatch.Value.coverUrl, file);
-                        var igdbStoreResult = await TryMaterializeStoreForReleaseAsync(
-                            id,
-                            "igdb",
-                            igdbMatch.Value.igdbId.ToString(CultureInfo.InvariantCulture),
-                            file,
-                            bytes,
-                            legacyPosterPath: full,
-                            forceRefresh,
-                            tmdbId: igdbMatch.Value.igdbId,
-                            posterPath: igdbMatch.Value.coverUrl,
-                            preferredOriginalExtension: ".jpg",
-                            existingPosterKey: null,
-                            ct).ConfigureAwait(false);
-                        LogStoreOutcome("download", id, file, igdbStoreResult);
-                        await UpdateExternalDetailsFromIgdbAsync(id, igdbMatch.Value.igdbId, ct).ConfigureAwait(false);
-                        var hash = ComputeSha256Hex(bytes);
-                        var size = InferIgdbSize(igdbMatch.Value.coverUrl);
-                        PosterAudit.UpdateAttemptSuccess(_releases, id, "igdb", igdbMatch.Value.igdbId.ToString(CultureInfo.InvariantCulture), null, size, hash);
-                        var igdbIds = new PosterMatchIds(null, null, null, igdbMatch.Value.igdbId, null);
-                        _matchCache.Upsert(new PosterMatch(
-                            fingerprint, mediaType, normalizedTitle, year, season, episode,
-                            PosterMatchCacheService.SerializeIds(igdbIds), 0.85, "igdb", file,
-                            "igdb", igdbMatch.Value.igdbId.ToString(CultureInfo.InvariantCulture),
-                            null, size,
-                            DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-                            DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-                            null, null));
-                        if (logSingle)
-                            LogActivity(sourceId, "info", "poster_fetch", "Poster fetched (IGDB)", new { releaseId = id, title, year, igdbId = igdbMatch.Value.igdbId, posterFile = file });
-                        return new PosterFetchResult(true, 200, new { ok = true, igdbId = igdbMatch.Value.igdbId, posterFile = file, posterUrl = $"/api/posters/release/{id}" }, sourceId);
-                    }
-                    PosterAudit.UpdateAttemptFailure(_releases, id, "igdb", igdbMatch.Value.igdbId.ToString(CultureInfo.InvariantCulture), null, null, "igdb cover download failed");
-                }
-                else
-                {
-                    PosterAudit.UpdateAttemptFailure(_releases, id, "igdb", null, null, null, "no igdb match");
-                }
-
-                if (!rawgEnabled)
-                {
-                    if (logSingle)
-                        LogActivity(sourceId, "warn", "poster_fetch", "Poster fetch failed: no IGDB match", new { releaseId = id, title, year, categoryName });
-                    return new PosterFetchResult(false, 404, new { error = "no igdb match", title, year }, sourceId);
-                }
-                if (logSingle)
-                    LogActivity(sourceId, "info", "poster_fetch", "IGDB failed, falling back to RAWG", new { releaseId = id, title, year });
-            }
-
-            // ── RAWG (fallback or primary) ────────────────────────────────
-            var rawgResult = await TryFetchFromRawgAsync(id, igdbQuery, year, fingerprint, mediaType, normalizedTitle, season, episode, sourceId, logSingle, forceRefresh, ct).ConfigureAwait(false);
-            if (rawgResult is not null) return rawgResult;
-
-            if (logSingle)
-                LogActivity(sourceId, "warn", "poster_fetch", "Poster fetch failed: no RAWG match", new { releaseId = id, title, year, categoryName });
-            return new PosterFetchResult(false, 404, new { error = "no rawg match", title, year }, sourceId);
-        }
-
-        var shouldTryTvmaze = tvmazeEnabled && mediaType == "series" &&
-                              (unifiedCategory == UnifiedCategory.Emission || PosterProviderSelector.ShouldUseTvMaze(ambiguity, unifiedCategory));
-        var tvmazeHadCandidates = false;
-
-        if (shouldTryTvmaze)
-        {
-            LogProviderAttempted(sourceId, logSingle, "tvmaze", new { releaseId = id, query = title, year, mediaType });
-            var tvmazeAttempt = await TryFetchFromTvMazeAsync(
-                id,
-                title,
-                year,
-                unifiedCategory,
-                ambiguity,
-                knownIds,
-                titleKey,
-                fingerprint,
-                forceRefresh,
-                ct,
-                logSingle,
-                sourceId);
-
-            tvmazeHadCandidates = tvmazeAttempt.HadCandidates;
-            if (tvmazeAttempt.Result is not null)
-                return tvmazeAttempt.Result;
-
-            LogFallbackUsed(sourceId, logSingle, "tvmaze", "tmdb", new
-            {
-                releaseId = id,
-                reason = tvmazeHadCandidates ? "no_match" : "no_results"
-            });
-        }
-
-        var tmdbTvOnly = unifiedCategory == UnifiedCategory.Emission;
-        LogProviderAttempted(sourceId, logSingle, "tmdb", new { releaseId = id, query = title, year, mediaType, tvOnly = tmdbTvOnly });
-        var tmdbCandidates = await GetTmdbCandidatesAsync(title, year, mediaType, ct, tmdbTvOnly).ConfigureAwait(false);
-        var scoredAnyCandidates = ScoreCandidates(title, year, unifiedCategory, tmdbCandidates, requirePoster: false);
-        var bestAny = scoredAnyCandidates.FirstOrDefault();
-
-        var scoredPosterCandidates = ScoreCandidates(title, year, unifiedCategory, tmdbCandidates, requirePoster: true);
-        var bestPoster = scoredPosterCandidates.FirstOrDefault();
-
-        var tmdbStrongThreshold = PosterProviderSelector.GetTmdbStrongThreshold(ambiguity);
-        if (ambiguity.IsCommonTitle)
-            tmdbStrongThreshold = Math.Max(tmdbStrongThreshold, TmdbCommonTitleThreshold);
-
-        var allowWeak = !ambiguity.IsAmbiguous && !ambiguity.IsCommonTitle && year.HasValue;
-        var hasConfidentAny = scoredAnyCandidates.Count > 0 && bestAny.Score >= tmdbStrongThreshold;
-        var hasWeakAny = allowWeak && scoredAnyCandidates.Count > 0 &&
-            IsWeakTmdbMatchAcceptable(title, year, unifiedCategory, bestAny.Candidate, bestAny.Score);
-        var hasWeakPoster = allowWeak && scoredPosterCandidates.Count > 0 &&
-            IsWeakTmdbMatchAcceptable(title, year, unifiedCategory, bestPoster.Candidate, bestPoster.Score);
-
-        if (!hasConfidentAny && logSingle)
-        {
-            // Logs détaillés: top 5 candidats avec leurs scores pour faciliter le diagnostic
-            var top5Candidates = scoredAnyCandidates
-                .Take(5)
-                .Select(c => new
-                {
-                    tmdbId = c.Candidate.TmdbId,
-                    title = c.Candidate.Title,
-                    originalTitle = c.Candidate.OriginalTitle,
-                    year = c.Candidate.Year,
-                    type = c.Candidate.MediaType,
-                    score = Math.Round(c.Score, 3),
-                    hasPoster = !string.IsNullOrWhiteSpace(c.Candidate.PosterPath)
-                })
-                .ToList();
-
-            LogActivity(sourceId, "info", "poster_fetch", "TMDB no confident match", new
-            {
-                releaseId = id,
-                searchTitle = title,
-                searchYear = year,
-                searchMediaType = mediaType,
-                threshold = tmdbStrongThreshold,
-                bestScore = scoredAnyCandidates.Count == 0 ? (double?)null : Math.Round(bestAny.Score, 3),
-                totalCandidates = scoredAnyCandidates.Count,
-                topCandidates = top5Candidates
-            });
-        }
-
-        var tmdbMatch = bestPoster.Candidate is not null &&
-            TmdbMatchPolicy.IsAcceptable(title, year, unifiedCategory, ambiguity, bestPoster.Candidate, bestPoster.Score, allowWeak, tmdbStrongThreshold, TmdbCommonTitleThreshold)
-                ? bestPoster
-                : default;
-        var tmdbMatchForIds = bestAny.Candidate is not null &&
-            TmdbMatchPolicy.IsAcceptable(title, year, unifiedCategory, ambiguity, bestAny.Candidate, bestAny.Score, allowWeak, tmdbStrongThreshold, TmdbCommonTitleThreshold)
-                ? bestAny
-                : default;
-
-        int? tvdbIdResolved = tvdbIdStored;
-        if (mediaType == "series" && tmdbMatchForIds.Candidate is not null && !tvdbIdResolved.HasValue)
-        {
-            var tvdbId = await RunTmdbAsync(innerCt => _tmdb.GetTvdbIdAsync(tmdbMatchForIds.Candidate.TmdbId, innerCt), ct).ConfigureAwait(false);
-            if (tvdbId.HasValue)
-            {
-                tvdbIdResolved = tvdbId.Value;
-                _releases.SaveTvdbId(id, tvdbId.Value);
-            }
-        }
-
-        if (tmdbMatch.Candidate is not null && !string.IsNullOrWhiteSpace(tmdbMatch.Candidate.PosterPath))
-        {
-            var selectedPosterPath = tmdbMatch.Candidate.PosterPath!;
-            var mediaTypeForImages = string.Equals(tmdbMatch.Candidate.MediaType, "series", StringComparison.OrdinalIgnoreCase)
-                ? "series"
-                : "movie";
-            try
-            {
-                var preferredPosterPath = await RunTmdbAsync(innerCt => _tmdb.GetPreferredPosterPathAsync(tmdbMatch.Candidate.TmdbId, mediaTypeForImages, innerCt), ct).ConfigureAwait(false);
-                if (!string.IsNullOrWhiteSpace(preferredPosterPath))
-                    selectedPosterPath = preferredPosterPath;
-            }
-            catch
-            {
-                // Keep the matched search poster path as fallback if TMDB images lookup fails.
-            }
-
-            var bytesTmdb = await RunTmdbAsync(innerCt => _tmdb.DownloadPosterW500Async(selectedPosterPath, innerCt), ct).ConfigureAwait(false);
-            string? posterFileFinal = null;
-            if (bytesTmdb is not null && bytesTmdb.Length > 0)
-            {
-                var file = $"tmdb-{tmdbMatch.Candidate.TmdbId}-w500.jpg";
-                var full = Path.Combine(PostersDirAbs, file);
-                await System.IO.File.WriteAllBytesAsync(full, bytesTmdb, ct).ConfigureAwait(false);
-                _releases.SavePoster(id, tmdbMatch.Candidate.TmdbId, selectedPosterPath, file);
-                var tmdbStoreResult = await TryMaterializeStoreForReleaseAsync(
-                    id,
-                    "tmdb",
-                    tmdbMatch.Candidate.TmdbId.ToString(CultureInfo.InvariantCulture),
-                    file,
-                    bytesTmdb,
-                    legacyPosterPath: full,
-                    forceRefresh,
-                    tmdbMatch.Candidate.TmdbId,
-                    selectedPosterPath,
-                    preferredOriginalExtension: ".jpg",
-                    existingPosterKey: null,
-                    ct).ConfigureAwait(false);
-                LogStoreOutcome("download", id, file, tmdbStoreResult);
-                await UpdateExternalDetailsFromTmdbAsync(id, tmdbMatch.Candidate.TmdbId, mediaType, ct).ConfigureAwait(false);
-                var hash = ComputeSha256Hex(bytesTmdb);
-                PosterAudit.UpdateAttemptSuccess(_releases, id, "tmdb", tmdbMatch.Candidate.TmdbId.ToString(CultureInfo.InvariantCulture), null, "w500", hash);
-                posterFileFinal = file;
-            }
-
-            if (!string.IsNullOrWhiteSpace(posterFileFinal))
-            {
-                var tmdbIds = new PosterMatchIds(tmdbMatch.Candidate.TmdbId, tvdbIdResolved, null, null, null);
-                var tmdbConfidence = AdjustConfidence(tmdbMatch.Score, ambiguity, unifiedCategory == UnifiedCategory.Emission);
-                _matchCache.Upsert(new PosterMatch(
-                    fingerprint,
-                    mediaType,
-                    normalizedTitle,
-                    year,
-                    season,
-                    episode,
-                    PosterMatchCacheService.SerializeIds(tmdbIds),
-                    tmdbConfidence,
-                    "tmdb",
-                    posterFileFinal,
-                    "tmdb",
-                    tmdbMatch.Candidate.TmdbId.ToString(CultureInfo.InvariantCulture),
-                    null,
-                    "w500",
-                    DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-                    DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-                    null,
-                    null));
-
-                if (logSingle)
-                {
-                    LogActivity(sourceId, "info", "poster_fetch", "Poster fetched", new
-                    {
-                        releaseId = id,
-                        title,
-                        year,
-                        mediaType,
-                        tmdbId = tmdbMatch.Candidate.TmdbId,
-                        posterPath = selectedPosterPath,
-                        score = tmdbMatch.Score,
-                        posterFile = posterFileFinal
-                    });
-                }
-
-                return new PosterFetchResult(true, 200, new
-                {
-                    ok = true,
-                    tmdbId = tmdbMatch.Candidate.TmdbId,
-                    posterPath = selectedPosterPath,
-                    posterFile = posterFileFinal,
-                    posterUrl = $"/api/posters/release/{id}"
-                }, sourceId);
-            }
-            else
-            {
-                _logger.LogDebug(
-                    "No poster saved; skip poster_match cache for {Fingerprint} {Provider}.",
-                    fingerprint,
-                    "tmdb");
-            }
-        }
-
-        // TMDB poster failed -> try Fanart.
-        // Do NOT write a cache entry here: no image was saved, so caching a
-        // null-poster record would set last_attempt_ts without a real result
-        // and could overwrite a previously good confidence value on conflict.
-        // If Fanart succeeds below it will write the correct cache entry.
-        var tmdbIdForFanart = tmdbMatchForIds.Candidate?.TmdbId ?? tmdbIdStored;
-        var tvdbIdForFanart = tvdbIdResolved ?? tvdbIdStored;
-
-        if (mediaType == "series" && !tvdbIdForFanart.HasValue && tmdbIdForFanart.HasValue)
-        {
-            var tvdbId = await RunTmdbAsync(innerCt => _tmdb.GetTvdbIdAsync(tmdbIdForFanart.Value, innerCt), ct).ConfigureAwait(false);
-            if (tvdbId.HasValue)
-            {
-                tvdbIdForFanart = tvdbId.Value;
-                _releases.SaveTvdbId(id, tvdbId.Value);
-            }
-        }
-
-        if (!tmdbIdForFanart.HasValue)
-        {
-            if (logSingle)
-            {
-                LogActivity(
-                    sourceId,
-                    "warn",
-                    "poster_fetch",
-                    "Poster fetch failed: no TMDB match",
-                    new { releaseId = id, title, year, mediaType }
-                );
-            }
-            PosterAudit.UpdateAttemptFailure(_releases, id, "tmdb", null, null, null, "no tmdb match");
-            return new PosterFetchResult(false, 404, new { error = "no tmdb match", title, year, mediaType }, sourceId);
-        }
-
-        if (mediaType == "series" && !tvdbIdForFanart.HasValue)
-        {
-            if (logSingle)
-            {
-                LogActivity(
-                    sourceId,
-                    "warn",
-                    "poster_fetch",
-                    "Poster fetch failed: missing TVDB id for Fanart",
-                    new { releaseId = id, title, year, mediaType, tmdbIdForFanart }
-                );
-            }
-            PosterAudit.UpdateAttemptFailure(_releases, id, "tmdb", tmdbIdForFanart.Value.ToString(CultureInfo.InvariantCulture), null, null, "missing tvdb id");
-            return new PosterFetchResult(false, 404, new { error = "missing tvdb id", title, year, mediaType }, sourceId);
-        }
-
-        // Récupère la langue originale du candidat TMDB pour améliorer le choix de poster Fanart
-        var originalLanguage = tmdbMatchForIds.Candidate?.OriginalLanguage;
-
-        LogFallbackUsed(sourceId, logSingle, "tmdb", "fanart", new
-        {
-            releaseId = id,
-            reason = tmdbMatch.Candidate is not null ? "tmdb_poster_unavailable" :
-                     tmdbMatchForIds.Candidate is not null ? "tmdb_match_no_poster" :
-                     "tmdb_no_match"
-        });
-        LogProviderAttempted(sourceId, logSingle, "fanart", new
-        {
-            releaseId = id,
-            tmdbId = tmdbIdForFanart,
-            tvdbId = tvdbIdForFanart,
-            mediaType
-        });
-
-        string? fanartUrl = null;
-        if (mediaType == "series")
-        {
-            if (tvdbIdForFanart.HasValue)
-                fanartUrl = await RunFanartAsync(innerCt => _fanart.GetTvPosterUrlAsync(tvdbIdForFanart.Value, innerCt, originalLanguage), ct).ConfigureAwait(false);
-        }
-        else
-        {
-            fanartUrl = await RunFanartAsync(innerCt => _fanart.GetMoviePosterUrlAsync(tmdbIdForFanart.Value, innerCt, originalLanguage), ct).ConfigureAwait(false);
-        }
-
-        if (string.IsNullOrWhiteSpace(fanartUrl))
-        {
-            if (logSingle)
-            {
-                LogActivity(sourceId, "warn", "poster_fetch", "Poster fetch failed: no Fanart match", new { releaseId = id, title, year, mediaType, tmdbIdForFanart, tvdbIdForFanart });
-            }
-            PosterAudit.UpdateAttemptFailure(_releases, id, "fanart", null, null, null, "no fanart match");
-            return new PosterFetchResult(false, 404, new { error = "no fanart match", title, year, mediaType }, sourceId);
-        }
-
-        var fanartBytes = await RunFanartAsync(innerCt => _fanart.DownloadAsync(fanartUrl, innerCt), ct).ConfigureAwait(false);
-        if (fanartBytes is null || fanartBytes.Length == 0)
-        {
-            if (logSingle)
-            {
-                LogActivity(sourceId, "error", "poster_fetch", "Poster fetch failed: Fanart download error", new { releaseId = id, title, year, mediaType, fanartUrl });
-            }
-            PosterAudit.UpdateAttemptFailure(_releases, id, "fanart", null, null, null, "fanart poster download failed");
-            return new PosterFetchResult(false, 502, new { error = "fanart poster download failed" }, sourceId);
-        }
-
-        var ext = Path.GetExtension(fanartUrl);
-        if (string.IsNullOrWhiteSpace(ext)) ext = ".jpg";
-        var fanartFile = $"fanart-{tmdbIdForFanart.Value}{ext}";
-        var fanartFull = Path.Combine(PostersDirAbs, fanartFile);
-
-        await System.IO.File.WriteAllBytesAsync(fanartFull, fanartBytes, ct).ConfigureAwait(false);
-        _releases.SavePoster(id, tmdbIdForFanart.Value, fanartUrl, fanartFile);
-        var fanartProviderId = mediaType == "series" && tvdbIdForFanart.HasValue
-            ? tvdbIdForFanart.Value.ToString(CultureInfo.InvariantCulture)
-            : tmdbIdForFanart.Value.ToString(CultureInfo.InvariantCulture);
-        var fanartStoreResult = await TryMaterializeStoreForReleaseAsync(
-            id,
-            "fanart",
-            fanartProviderId,
-            fanartFile,
-            fanartBytes,
-            legacyPosterPath: fanartFull,
-            forceRefresh,
-            tmdbIdForFanart.Value,
-            fanartUrl,
-            preferredOriginalExtension: ext,
-            existingPosterKey: null,
-            ct).ConfigureAwait(false);
-        LogStoreOutcome("download", id, fanartFile, fanartStoreResult);
-        await UpdateExternalDetailsFromTmdbAsync(id, tmdbIdForFanart.Value, mediaType, ct).ConfigureAwait(false);
-        var fanartHash = ComputeSha256Hex(fanartBytes);
-        PosterAudit.UpdateAttemptSuccess(_releases, id, "fanart", fanartProviderId, null, "original", fanartHash);
-        var fanartIds = new PosterMatchIds(tmdbIdForFanart.Value, tvdbIdForFanart, null, null, null);
-        var fanartBaseScore = tmdbMatchForIds.Candidate is not null ? tmdbMatchForIds.Score : 0.5f;
-        var fanartConfidence = AdjustConfidence(fanartBaseScore, ambiguity, unifiedCategory == UnifiedCategory.Emission);
-        _matchCache.Upsert(new PosterMatch(
-            fingerprint,
-            mediaType,
-            normalizedTitle,
-            year,
-            season,
-            episode,
-            PosterMatchCacheService.SerializeIds(fanartIds),
-            fanartConfidence,
-            "fanart",
-            fanartFile,
-            "fanart",
-            fanartProviderId,
-            null,
-            "original",
-            DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-            DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-            null,
-            null));
-
-        if (logSingle)
-        {
-            LogActivity(sourceId, "info", "poster_fetch", "Poster fetched (Fanart)", new
-            {
-                releaseId = id,
-                title,
-                year,
-                mediaType,
-                tmdbIdForFanart.Value,
-                fanartUrl,
-                posterFile = fanartFile
-            });
-        }
-
-        return new PosterFetchResult(true, 200, new
-        {
-            ok = true,
-            tmdbId = tmdbIdForFanart.Value,
-            posterPath = fanartUrl,
-            posterFile = fanartFile,
-            posterUrl = $"/api/posters/release/{id}"
-        }, sourceId);
-    }
-
-    private async Task<PosterFetchResult> FetchAnimeCategoryBranchAsync(
-        PosterFetchRoutingContext context,
-        CancellationToken ct)
-    {
-        var id = context.ReleaseId;
-        var title = context.Title;
-        var year = context.Year;
-        var sourceId = context.SourceId;
-        var logSingle = context.LogSingle;
-
-        LogProviderAttempted(sourceId, logSingle, ExternalProviderKeys.Jikan, new { releaseId = id, query = title, year });
-        var match = await RunOthersAsync(innerCt => _jikan.SearchAnimeAsync(title, year, innerCt), ct).ConfigureAwait(false);
-        if (match is null)
-        {
-            if (logSingle)
-                LogActivity(sourceId, "warn", "poster_fetch", "Poster fetch failed: no Jikan match", new { releaseId = id, title, year });
-
-            PosterAudit.UpdateAttemptFailure(_releases, id, ExternalProviderKeys.Jikan, null, null, null, "no jikan match");
-            return new PosterFetchResult(false, 404, new { error = "no jikan match", title, year }, sourceId);
-        }
-
-        if (string.IsNullOrWhiteSpace(match.ImageUrl))
-        {
-            PosterAudit.UpdateAttemptFailure(_releases, id, ExternalProviderKeys.Jikan, match.MalId.ToString(CultureInfo.InvariantCulture), null, null, "missing jikan image");
-            return new PosterFetchResult(false, 404, new { error = "missing jikan image", title, year }, sourceId);
-        }
-
-        var bytes = await RunOthersAsync(innerCt => _jikan.DownloadImageAsync(match.ImageUrl, innerCt), ct).ConfigureAwait(false);
-        if (bytes is null || bytes.Length == 0)
-        {
-            PosterAudit.UpdateAttemptFailure(_releases, id, ExternalProviderKeys.Jikan, match.MalId.ToString(CultureInfo.InvariantCulture), null, null, "jikan image download failed");
-            return new PosterFetchResult(false, 502, new { error = "jikan image download failed" }, sourceId);
-        }
-
-        var ext = InferFileExtensionFromUrl(match.ImageUrl, ".jpg");
-        var file = $"jikan-{match.MalId}{ext}";
-        await SavePosterFileAsync(file, bytes, ct).ConfigureAwait(false);
-        _releases.SavePoster(id, null, match.ImageUrl, file);
-        var jikanStoreResult = await TryMaterializeStoreForReleaseAsync(
-            id,
-            ExternalProviderKeys.Jikan,
-            match.MalId.ToString(CultureInfo.InvariantCulture),
-            file,
-            bytes,
-            legacyPosterPath: Path.Combine(PostersDirAbs, file),
-            forceRefresh: context.ForceRefresh,
-            tmdbId: null,
-            posterPath: match.ImageUrl,
-            preferredOriginalExtension: ext,
-            existingPosterKey: null,
-            ct).ConfigureAwait(false);
-        LogStoreOutcome("download", id, file, jikanStoreResult);
-        _releases.UpdateExternalDetails(
-            id,
-            ExternalProviderKeys.Jikan,
-            match.MalId.ToString(CultureInfo.InvariantCulture),
-            match.Title,
-            match.Synopsis,
-            null,
-            match.Genres,
-            match.Year.HasValue ? $"{match.Year.Value:0000}-01-01" : null,
-            null,
-            match.Rating,
-            null,
-            null,
-            null,
-            null);
-
-        var hash = ComputeSha256Hex(bytes);
-        PosterAudit.UpdateAttemptSuccess(_releases, id, ExternalProviderKeys.Jikan, match.MalId.ToString(CultureInfo.InvariantCulture), null, "original", hash);
-
-        _matchCache.Upsert(new PosterMatch(
-            context.Fingerprint,
-            context.MediaType,
-            context.NormalizedTitle,
-            context.Year,
-            context.Season,
-            context.Episode,
-            PosterMatchCacheService.SerializeIds(new PosterMatchIds(null, null, null, null, null)),
-            0.70,
-            ExternalProviderKeys.Jikan,
-            file,
-            ExternalProviderKeys.Jikan,
-            match.MalId.ToString(CultureInfo.InvariantCulture),
-            null,
-            "original",
-            DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-            DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-            null,
-            null));
-
-        if (logSingle)
-        {
-            LogActivity(sourceId, "info", "poster_fetch", "Poster fetched (Jikan)", new
-            {
-                releaseId = id,
-                title,
-                year,
-                malId = match.MalId,
-                posterFile = file
-            });
-        }
-
-        return new PosterFetchResult(true, 200, new
-        {
-            ok = true,
-            provider = ExternalProviderKeys.Jikan,
-            providerId = match.MalId,
-            posterFile = file,
-            posterUrl = $"/api/posters/release/{id}"
-        }, sourceId);
-    }
-
-    private async Task<PosterFetchResult> FetchAudioCategoryBranchAsync(
-        PosterFetchRoutingContext context,
-        CancellationToken ct)
-    {
-        var id = context.ReleaseId;
-        var title = context.Title;
-        var year = context.Year;
-        var sourceId = context.SourceId;
-        var logSingle = context.LogSingle;
-
-        var (artist, trackOrAlbum) = ParseAudioQuery(title);
-        var query = string.IsNullOrWhiteSpace(trackOrAlbum) ? title : trackOrAlbum;
-        LogProviderAttempted(sourceId, logSingle, ExternalProviderKeys.TheAudioDb, new { releaseId = id, query, artist, year });
-
-        var match = await RunOthersAsync(innerCt => _theAudioDb.SearchAudioAsync(query, artist, year, innerCt), ct).ConfigureAwait(false);
-        if (match is null)
-        {
-            // Fallback to MusicBrainz if TheAudioDB found nothing
-            LogProviderAttempted(sourceId, logSingle, ExternalProviderKeys.MusicBrainz, new { releaseId = id, query, artist, year });
-            var mbMatch = await RunOthersAsync(innerCt => _musicBrainz.SearchReleaseAsync(query, artist, year, innerCt), ct).ConfigureAwait(false);
-            if (mbMatch is not null && !string.IsNullOrWhiteSpace(mbMatch.CoverUrl))
-            {
-                var mbBytes = await RunOthersAsync(innerCt => _musicBrainz.DownloadImageAsync(mbMatch.CoverUrl, innerCt), ct).ConfigureAwait(false);
-                if (mbBytes is not null && mbBytes.Length > 0)
-                {
-                    var mbExt = InferFileExtensionFromUrl(mbMatch.CoverUrl, ".jpg");
-                    var mbFile = $"musicbrainz-{mbMatch.Mbid}{mbExt}";
-                    await SavePosterFileAsync(mbFile, mbBytes, ct).ConfigureAwait(false);
-                    _releases.SavePoster(id, null, mbMatch.CoverUrl, mbFile);
-                    var musicBrainzStoreResult = await TryMaterializeStoreForReleaseAsync(
-                        id,
-                        ExternalProviderKeys.MusicBrainz,
-                        mbMatch.Mbid,
-                        mbFile,
-                        mbBytes,
-                        legacyPosterPath: Path.Combine(PostersDirAbs, mbFile),
-                        forceRefresh: context.ForceRefresh,
-                        tmdbId: null,
-                        posterPath: mbMatch.CoverUrl,
-                        preferredOriginalExtension: mbExt,
-                        existingPosterKey: null,
-                        ct).ConfigureAwait(false);
-                    LogStoreOutcome("download", id, mbFile, musicBrainzStoreResult);
-                    _releases.UpdateExternalDetails(
-                        id,
-                        ExternalProviderKeys.MusicBrainz,
-                        mbMatch.Mbid,
-                        mbMatch.Title,
-                        null,
-                        null,
-                        null,
-                        mbMatch.Released,
-                        null,
-                        null,
-                        null,
-                        null,
-                        null,
-                        mbMatch.Artist);
-
-                    var mbHash = ComputeSha256Hex(mbBytes);
-                    PosterAudit.UpdateAttemptSuccess(_releases, id, ExternalProviderKeys.MusicBrainz, mbMatch.Mbid, null, "original", mbHash);
-                    _matchCache.Upsert(new PosterMatch(
-                        context.Fingerprint,
-                        context.MediaType,
-                        context.NormalizedTitle,
-                        context.Year,
-                        context.Season,
-                        context.Episode,
-                        null,
-                        0.60,
-                        ExternalProviderKeys.MusicBrainz,
-                        mbFile,
-                        ExternalProviderKeys.MusicBrainz,
-                        mbMatch.Mbid,
-                        null,
-                        "original",
-                        DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-                        DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-                        null,
-                        null));
-
-                    return new PosterFetchResult(true, 200, new
-                    {
-                        ok = true,
-                        provider = ExternalProviderKeys.MusicBrainz,
-                        providerId = mbMatch.Mbid,
-                        posterFile = mbFile,
-                        posterUrl = $"/api/posters/release/{id}"
-                    }, sourceId);
-                }
-            }
-
-            if (logSingle)
-                LogActivity(sourceId, "warn", "poster_fetch", "Poster fetch failed: no TheAudioDB or MusicBrainz match", new { releaseId = id, title, year });
-
-            PosterAudit.UpdateAttemptFailure(_releases, id, ExternalProviderKeys.TheAudioDb, null, null, null, "no theaudiodb match");
-            return new PosterFetchResult(false, 404, new { error = "no theaudiodb match", title, year }, sourceId);
-        }
-
-        if (string.IsNullOrWhiteSpace(match.PosterUrl))
-        {
-            PosterAudit.UpdateAttemptFailure(_releases, id, ExternalProviderKeys.TheAudioDb, match.ProviderId, null, null, "missing theaudiodb image");
-            return new PosterFetchResult(false, 404, new { error = "missing theaudiodb image", title, year }, sourceId);
-        }
-
-        var bytes = await RunOthersAsync(innerCt => _theAudioDb.DownloadImageAsync(match.PosterUrl, innerCt), ct).ConfigureAwait(false);
-        if (bytes is null || bytes.Length == 0)
-        {
-            PosterAudit.UpdateAttemptFailure(_releases, id, ExternalProviderKeys.TheAudioDb, match.ProviderId, null, null, "theaudiodb image download failed");
-            return new PosterFetchResult(false, 502, new { error = "theaudiodb image download failed" }, sourceId);
-        }
-
-        var ext = InferFileExtensionFromUrl(match.PosterUrl, ".jpg");
-        var file = $"theaudiodb-{match.ProviderId}{ext}";
-        await SavePosterFileAsync(file, bytes, ct).ConfigureAwait(false);
-        _releases.SavePoster(id, null, match.PosterUrl, file);
-        var theAudioDbStoreResult = await TryMaterializeStoreForReleaseAsync(
-            id,
-            ExternalProviderKeys.TheAudioDb,
-            match.ProviderId,
-            file,
-            bytes,
-            legacyPosterPath: Path.Combine(PostersDirAbs, file),
-            forceRefresh: context.ForceRefresh,
-            tmdbId: null,
-            posterPath: match.PosterUrl,
-            preferredOriginalExtension: ext,
-            existingPosterKey: null,
-            ct).ConfigureAwait(false);
-        LogStoreOutcome("download", id, file, theAudioDbStoreResult);
-        _releases.UpdateExternalDetails(
-            id,
-            ExternalProviderKeys.TheAudioDb,
-            match.ProviderId,
-            match.Title,
-            match.Description,
-            null,
-            match.Genre,
-            match.Released,
-            null,
-            match.Rating,
-            null,
-            null,
-            null,
-            match.Artist);
-
-        var hash = ComputeSha256Hex(bytes);
-        PosterAudit.UpdateAttemptSuccess(_releases, id, ExternalProviderKeys.TheAudioDb, match.ProviderId, null, "original", hash);
-        _matchCache.Upsert(new PosterMatch(
-            context.Fingerprint,
-            context.MediaType,
-            context.NormalizedTitle,
-            context.Year,
-            context.Season,
-            context.Episode,
-            null,
-            0.65,
-            ExternalProviderKeys.TheAudioDb,
-            file,
-            ExternalProviderKeys.TheAudioDb,
-            match.ProviderId,
-            null,
-            "original",
-            DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-            DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-            null,
-            null));
-
-        return new PosterFetchResult(true, 200, new
-        {
-            ok = true,
-            provider = ExternalProviderKeys.TheAudioDb,
-            providerId = match.ProviderId,
-            posterFile = file,
-            posterUrl = $"/api/posters/release/{id}"
-        }, sourceId);
-    }
+    private Task<PosterFetchResult> FetchAudioCategoryBranchAsync(PosterFetchRoutingContext context, CancellationToken ct)
+        => FetchAudioV2Async(context.ReleaseId, context.SourceId, ct, !context.ForceRefresh);
 
     private async Task<PosterFetchResult> FetchGenericCategoryBranchAsync(
         PosterFetchRoutingContext context,
@@ -2100,886 +1217,11 @@ public sealed class PosterFetchService
         };
     }
 
-    private async Task<PosterFetchResult> FetchBookBranchAsync(
-        PosterFetchRoutingContext context,
-        CancellationToken ct)
-    {
-        var id = context.ReleaseId;
-        var rawTitle = context.Title;
-        var year = context.Year;
-        var sourceId = context.SourceId;
-        var logSingle = context.LogSingle;
-
-        // Clean the release title_clean before querying metadata providers
-        var (author, title) = ParseBookQuery(rawTitle);
-        var isbn = TryExtractIsbn(rawTitle);
-
-        LogProviderAttempted(sourceId, logSingle, ExternalProviderKeys.GoogleBooks, new { releaseId = id, query = title, author, isbn });
-        var match = await RunOthersAsync(innerCt => _googleBooks.SearchBookAsync(title, isbn, innerCt, author), ct).ConfigureAwait(false);
-        if (match is null)
-        {
-            PosterAudit.UpdateAttemptFailure(_releases, id, ExternalProviderKeys.GoogleBooks, null, null, null, "no google books match");
-
-            // Open Library fallback
-            LogProviderAttempted(sourceId, logSingle, ExternalProviderKeys.OpenLibrary, new { releaseId = id, query = title, isbn });
-            var olFallback = await TryOpenLibraryBookFallbackAsync(context, title, isbn, ct).ConfigureAwait(false);            if (olFallback is not null)
-                return olFallback;
-
-            return new PosterFetchResult(false, 404, new { error = "no google books match", title, year }, sourceId);
-        }
-
-        if (string.IsNullOrWhiteSpace(match.ThumbnailUrl))
-        {
-            PosterAudit.UpdateAttemptFailure(_releases, id, ExternalProviderKeys.GoogleBooks, match.VolumeId, null, null, "missing google books image");
-
-            // Open Library fallback
-            LogProviderAttempted(sourceId, logSingle, ExternalProviderKeys.OpenLibrary, new { releaseId = id, query = title, isbn });
-            var olFallback = await TryOpenLibraryBookFallbackAsync(context, title, isbn, ct).ConfigureAwait(false);            if (olFallback is not null)
-                return olFallback;
-
-            return new PosterFetchResult(false, 404, new { error = "missing google books image", title, year }, sourceId);
-        }
-
-        var bytes = await RunOthersAsync(innerCt => _googleBooks.DownloadImageAsync(match.ThumbnailUrl, innerCt), ct).ConfigureAwait(false);
-        if (bytes is null || bytes.Length == 0)
-        {
-            PosterAudit.UpdateAttemptFailure(_releases, id, ExternalProviderKeys.GoogleBooks, match.VolumeId, null, null, "google books image download failed");
-            return new PosterFetchResult(false, 502, new { error = "google books image download failed" }, sourceId);
-        }
-
-        var ext = InferFileExtensionFromUrl(match.ThumbnailUrl, ".jpg");
-        var file = $"googlebooks-{SanitizeForFile(match.VolumeId)}{ext}";
-        await SavePosterFileAsync(file, bytes, ct).ConfigureAwait(false);
-        _releases.SavePoster(id, null, match.ThumbnailUrl, file);
-        var googleBooksStoreResult = await TryMaterializeStoreForReleaseAsync(
-            id,
-            ExternalProviderKeys.GoogleBooks,
-            match.VolumeId,
-            file,
-            bytes,
-            legacyPosterPath: Path.Combine(PostersDirAbs, file),
-            forceRefresh: context.ForceRefresh,
-            tmdbId: null,
-            posterPath: match.ThumbnailUrl,
-            preferredOriginalExtension: ext,
-            existingPosterKey: null,
-            ct).ConfigureAwait(false);
-        LogStoreOutcome("download", id, file, googleBooksStoreResult);
-        _releases.UpdateExternalDetails(
-            id,
-            ExternalProviderKeys.GoogleBooks,
-            match.VolumeId,
-            match.Title,
-            match.Description,
-            null,
-            match.Genres,
-            match.PublishedDate,
-            null,
-            match.Rating,
-            match.RatingCount,
-            null,
-            null,
-            null);
-
-        var hash = ComputeSha256Hex(bytes);
-        PosterAudit.UpdateAttemptSuccess(_releases, id, ExternalProviderKeys.GoogleBooks, match.VolumeId, null, "thumb", hash);
-        _matchCache.Upsert(new PosterMatch(
-            context.Fingerprint,
-            context.MediaType,
-            context.NormalizedTitle,
-            context.Year,
-            context.Season,
-            context.Episode,
-            null,
-            0.65,
-            ExternalProviderKeys.GoogleBooks,
-            file,
-            ExternalProviderKeys.GoogleBooks,
-            match.VolumeId,
-            null,
-            "thumb",
-            DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-            DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-            null,
-            null));
-
-        return new PosterFetchResult(true, 200, new
-        {
-            ok = true,
-            provider = ExternalProviderKeys.GoogleBooks,
-            providerId = match.VolumeId,
-            posterFile = file,
-            posterUrl = $"/api/posters/release/{id}"
-        }, sourceId);
-    }
-
-    private async Task<PosterFetchResult?> TryOpenLibraryBookFallbackAsync(
-        PosterFetchRoutingContext context,
-        string title,
-        string? isbn,
-        CancellationToken ct)
-    {
-        var olMatch = await RunOthersAsync(innerCt => _openLibrary.SearchBookAsync(title, isbn, innerCt), ct).ConfigureAwait(false);
-        if (olMatch is null || string.IsNullOrWhiteSpace(olMatch.CoverUrl))
-            return null;
-
-        var olBytes = await RunOthersAsync(innerCt => _openLibrary.DownloadImageAsync(olMatch.CoverUrl, innerCt), ct).ConfigureAwait(false);
-        if (olBytes is null || olBytes.Length == 0)
-            return null;
-
-        var olFile = $"openlibrary-{SanitizeForFile(olMatch.WorkId)}.jpg";
-        await SavePosterFileAsync(olFile, olBytes, ct).ConfigureAwait(false);
-        _releases.SavePoster(context.ReleaseId, null, olMatch.CoverUrl, olFile);
-        var openLibraryStoreResult = await TryMaterializeStoreForReleaseAsync(
-            context.ReleaseId,
-            ExternalProviderKeys.OpenLibrary,
-            olMatch.WorkId,
-            olFile,
-            olBytes,
-            legacyPosterPath: Path.Combine(PostersDirAbs, olFile),
-            forceRefresh: context.ForceRefresh,
-            tmdbId: null,
-            posterPath: olMatch.CoverUrl,
-            preferredOriginalExtension: ".jpg",
-            existingPosterKey: null,
-            ct).ConfigureAwait(false);
-        LogStoreOutcome("download", context.ReleaseId, olFile, openLibraryStoreResult);
-        _releases.UpdateExternalDetails(
-            context.ReleaseId,
-            ExternalProviderKeys.OpenLibrary,
-            olMatch.WorkId,
-            olMatch.Title,
-            null, null, null,
-            olMatch.PublishedYear,
-            null, null, null, null, null, null);
-
-        var hash = ComputeSha256Hex(olBytes);
-        PosterAudit.UpdateAttemptSuccess(_releases, context.ReleaseId, ExternalProviderKeys.OpenLibrary,
-            olMatch.WorkId, null, "cover", hash);
-
-        _matchCache.Upsert(new PosterMatch(
-            context.Fingerprint,
-            context.MediaType,
-            context.NormalizedTitle,
-            context.Year,
-            context.Season,
-            context.Episode,
-            null,
-            0.60,
-            ExternalProviderKeys.OpenLibrary,
-            olFile,
-            ExternalProviderKeys.OpenLibrary,
-            olMatch.WorkId,
-            null,
-            "cover",
-            DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-            DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-            null,
-            null));
-
-        return new PosterFetchResult(true, 200, new
-        {
-            ok = true,
-            provider = ExternalProviderKeys.OpenLibrary,
-            providerId = olMatch.WorkId,
-            posterFile = olFile,
-            posterUrl = $"/api/posters/release/{context.ReleaseId}"
-        }, context.SourceId);
-    }
-
-    private async Task<PosterFetchResult?> TryFetchFromRawgAsync(
-        long id,
-        string query,
-        int? year,
-        string fingerprint,
-        string mediaType,
-        string normalizedTitle,
-        int? season,
-        int? episode,
-        long? sourceId,
-        bool logSingle,
-        bool forceRefresh,
-        CancellationToken ct)
-    {
-        LogProviderAttempted(sourceId, logSingle, ExternalProviderKeys.Rawg, new { releaseId = id, query, year });
-        var rawgMatch = await RunOthersAsync(innerCt => _rawg.SearchGameAsync(query, year, innerCt), ct).ConfigureAwait(false);
-        if (rawgMatch is null || string.IsNullOrWhiteSpace(rawgMatch.Value.coverUrl))
-        {
-            PosterAudit.UpdateAttemptFailure(_releases, id, "rawg", null, null, null, "no rawg match");
-            return null;
-        }
-
-        var bytes = await RunOthersAsync(innerCt => _rawg.DownloadCoverAsync(rawgMatch.Value.coverUrl, innerCt), ct).ConfigureAwait(false);
-        if (bytes is null || bytes.Length == 0)
-        {
-            PosterAudit.UpdateAttemptFailure(_releases, id, "rawg", rawgMatch.Value.rawgId.ToString(CultureInfo.InvariantCulture), null, null, "rawg cover download failed");
-            return null;
-        }
-
-        var file = $"rawg-{rawgMatch.Value.rawgId}-cover.jpg";
-        var full = Path.Combine(PostersDirAbs, file);
-        await System.IO.File.WriteAllBytesAsync(full, bytes, ct).ConfigureAwait(false);
-        _releases.SavePoster(id, null, rawgMatch.Value.coverUrl, file);
-        var rawgStoreResult = await TryMaterializeStoreForReleaseAsync(
-            id,
-            ExternalProviderKeys.Rawg,
-            rawgMatch.Value.rawgId.ToString(CultureInfo.InvariantCulture),
-            file,
-            bytes,
-            legacyPosterPath: full,
-            forceRefresh,
-            tmdbId: null,
-            posterPath: rawgMatch.Value.coverUrl,
-            preferredOriginalExtension: ".jpg",
-            existingPosterKey: null,
-            ct).ConfigureAwait(false);
-        LogStoreOutcome("download", id, file, rawgStoreResult);
-        _releases.UpdateExternalDetails(id, ExternalProviderKeys.Rawg,
-            rawgMatch.Value.rawgId.ToString(CultureInfo.InvariantCulture),
-            rawgMatch.Value.title, null, null, null,
-            rawgMatch.Value.year?.ToString(CultureInfo.InvariantCulture),
-            null, null, null, null, null, null);
-
-        var hash = ComputeSha256Hex(bytes);
-        PosterAudit.UpdateAttemptSuccess(_releases, id, "rawg", rawgMatch.Value.rawgId.ToString(CultureInfo.InvariantCulture), null, "cover", hash);
-
-        _matchCache.Upsert(new PosterMatch(
-            fingerprint, mediaType, normalizedTitle, year, season, episode,
-            null, 0.80, ExternalProviderKeys.Rawg, file,
-            ExternalProviderKeys.Rawg, rawgMatch.Value.rawgId.ToString(CultureInfo.InvariantCulture),
-            null, "cover",
-            DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-            DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-            null, null));
-
-        if (logSingle)
-            LogActivity(sourceId, "info", "poster_fetch", "Poster fetched (RAWG)", new { releaseId = id, query, year, rawgId = rawgMatch.Value.rawgId, posterFile = file });
-
-        return new PosterFetchResult(true, 200, new
-        {
-            ok = true,
-            rawgId = rawgMatch.Value.rawgId,
-            posterFile = file,
-            posterUrl = $"/api/posters/release/{id}"
-        }, sourceId);
-    }
-
-    private async Task<PosterFetchResult> FetchComicBranchAsync(
-        PosterFetchRoutingContext context,
-        CancellationToken ct)
-    {
-        var id = context.ReleaseId;
-        var title = context.Title;
-        var year = context.Year;
-        var sourceId = context.SourceId;
-        var logSingle = context.LogSingle;
-
-        LogProviderAttempted(sourceId, logSingle, ExternalProviderKeys.ComicVine, new { releaseId = id, query = title, year });
-        var match = await RunOthersAsync(innerCt => _comicVine.SearchComicAsync(title, year, innerCt), ct).ConfigureAwait(false);
-        if (match is null)
-        {
-            PosterAudit.UpdateAttemptFailure(_releases, id, ExternalProviderKeys.ComicVine, null, null, null, "no comic vine match");
-            return new PosterFetchResult(false, 404, new { error = "no comic vine match", title, year }, sourceId);
-        }
-
-        if (string.IsNullOrWhiteSpace(match.CoverUrl))
-        {
-            PosterAudit.UpdateAttemptFailure(_releases, id, ExternalProviderKeys.ComicVine, match.ProviderId, null, null, "missing comic vine image");
-            return new PosterFetchResult(false, 404, new { error = "missing comic vine image", title, year }, sourceId);
-        }
-
-        var bytes = await RunOthersAsync(innerCt => _comicVine.DownloadImageAsync(match.CoverUrl, innerCt), ct).ConfigureAwait(false);
-        if (bytes is null || bytes.Length == 0)
-        {
-            PosterAudit.UpdateAttemptFailure(_releases, id, ExternalProviderKeys.ComicVine, match.ProviderId, null, null, "comic vine image download failed");
-            return new PosterFetchResult(false, 502, new { error = "comic vine image download failed" }, sourceId);
-        }
-
-        var ext = InferFileExtensionFromUrl(match.CoverUrl, ".jpg");
-        var file = $"comicvine-{match.ProviderId}{ext}";
-        await SavePosterFileAsync(file, bytes, ct).ConfigureAwait(false);
-        _releases.SavePoster(id, null, match.CoverUrl, file);
-        var comicVineStoreResult = await TryMaterializeStoreForReleaseAsync(
-            id,
-            ExternalProviderKeys.ComicVine,
-            match.ProviderId,
-            file,
-            bytes,
-            legacyPosterPath: Path.Combine(PostersDirAbs, file),
-            forceRefresh: context.ForceRefresh,
-            tmdbId: null,
-            posterPath: match.CoverUrl,
-            preferredOriginalExtension: ext,
-            existingPosterKey: null,
-            ct).ConfigureAwait(false);
-        LogStoreOutcome("download", id, file, comicVineStoreResult);
-        _releases.UpdateExternalDetails(
-            id,
-            ExternalProviderKeys.ComicVine,
-            match.ProviderId,
-            match.Title,
-            match.Description,
-            null,
-            null,
-            match.ReleaseDate,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null);
-
-        var hash = ComputeSha256Hex(bytes);
-        PosterAudit.UpdateAttemptSuccess(_releases, id, ExternalProviderKeys.ComicVine, match.ProviderId, null, "original", hash);
-        _matchCache.Upsert(new PosterMatch(
-            context.Fingerprint,
-            context.MediaType,
-            context.NormalizedTitle,
-            context.Year,
-            context.Season,
-            context.Episode,
-            null,
-            0.65,
-            ExternalProviderKeys.ComicVine,
-            file,
-            ExternalProviderKeys.ComicVine,
-            match.ProviderId,
-            null,
-            "original",
-            DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-            DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-            null,
-            null));
-
-        return new PosterFetchResult(true, 200, new
-        {
-            ok = true,
-            provider = ExternalProviderKeys.ComicVine,
-            providerId = match.ProviderId,
-            posterFile = file,
-            posterUrl = $"/api/posters/release/{id}"
-        }, sourceId);
-    }
-
-    private async Task<PosterFetchResult?> TryReuseFromMatchCacheAsync(
-        long id,
-        string title,
-        int? year,
-        string mediaType,
-        UnifiedCategory category,
-        PosterTitleKey titleKey,
-        string fingerprint,
-        TitleAmbiguityResult ambiguity,
-        PosterMatchIds knownIds,
-        bool tvmazeEnabled,
-        bool forceRefresh,
-        CancellationToken ct,
-        bool logSingle,
-        long? sourceId)
-    {
-        var cached = _matchCache.TryGet(fingerprint);
-
-        if (cached is null && !year.HasValue)
-        {
-            var fallback = _matchCache.TryGetByTitleKey(mediaType, titleKey.NormalizedTitle, null);
-            if (fallback is not null)
-            {
-                var fallbackIds = PosterMatchCacheService.DeserializeIds(fallback.IdsJson);
-                var allow = fallback.Confidence >= HighConfidenceThreshold ||
-                            (fallbackIds is not null && fallbackIds.Overlaps(knownIds));
-                if (ambiguity.IsAmbiguous)
-                    allow = allow && (fallback.Confidence >= 0.90 || (fallbackIds is not null && fallbackIds.Overlaps(knownIds)));
-                if (allow)
-                    cached = fallback;
-            }
-        }
-
-        if (cached is null) return null;
-
-        _matchCache.TouchSeen(cached.Fingerprint);
-        var cachedIds = PosterMatchCacheService.DeserializeIds(cached.IdsJson);
-
-        if (!string.IsNullOrWhiteSpace(cached.PosterFile))
-        {
-            var cachedPath = Path.Combine(PostersDirAbs, cached.PosterFile);
-            if (System.IO.File.Exists(cachedPath))
-            {
-                var tmdbIdResolved = cachedIds?.TmdbId;
-                if (!tmdbIdResolved.HasValue && cachedIds?.TvdbId is int cachedTvdbId)
-                    tmdbIdResolved = await TryResolveTmdbFromTvdbAsync(cachedTvdbId, ct).ConfigureAwait(false);
-                _releases.SavePoster(id, tmdbIdResolved, null, cached.PosterFile);
-                var cachedStoreResult = await TryMaterializeStoreForReleaseAsync(
-                    id,
-                    cached.PosterProvider ?? cached.MatchSource,
-                    cached.PosterProviderId,
-                    cached.PosterFile,
-                    sourceBytes: null,
-                    legacyPosterPath: cachedPath,
-                    forceRefresh,
-                    tmdbIdResolved,
-                    posterPath: null,
-                    preferredOriginalExtension: null,
-                    existingPosterKey: null,
-                    ct).ConfigureAwait(false);
-                LogStoreOutcome("cache", id, cached.PosterFile, cachedStoreResult);
-                if (tmdbIdResolved.HasValue)
-                    _releases.SaveTmdbId(id, tmdbIdResolved.Value);
-                if (cachedIds?.TvdbId is not null)
-                    _releases.SaveTvdbId(id, cachedIds.TvdbId.Value);
-
-                var provider = cached.PosterProvider ?? cached.MatchSource;
-                PosterAudit.UpdateAttemptSuccess(_releases, id, provider, cached.PosterProviderId, cached.PosterLang, cached.PosterSize, null);
-                await EnsureTmdbMetadataIfMissingAsync(
-                    id,
-                    tmdbIdResolved,
-                    mediaType,
-                    snapshot: null,
-                    ct).ConfigureAwait(false);
-
-                if (logSingle)
-                {
-                    LogActivity(sourceId, "info", "poster_fetch", "Poster reused from shared cache", new
-                    {
-                        releaseId = id,
-                        title,
-                        cacheFingerprint = cached.Fingerprint,
-                        posterFile = cached.PosterFile
-                    });
-                }
-
-                return new PosterFetchResult(true, 200, new
-                {
-                    ok = true,
-                    cached = true,
-                    posterFile = cached.PosterFile,
-                    posterUrl = $"/api/posters/release/{id}"
-                }, sourceId);
-            }
-
-            _matchCache.RecordError(cached.Fingerprint, "cached poster missing");
-        }
-
-        if (tvmazeEnabled && cachedIds is not null && cachedIds.TvmazeId is not null)
-        {
-            _matchCache.RecordAttempt(cached.Fingerprint);
-            var show = await RunTvMazeAsync(innerCt => _tvmaze.GetShowAsync(cachedIds.TvmazeId.Value, innerCt), ct).ConfigureAwait(false);
-            if (show is null) return null;
-
-            var imageUrl = show.ImageOriginal ?? show.ImageMedium;
-            if (string.IsNullOrWhiteSpace(imageUrl)) return null;
-
-            var bytes = await RunTvMazeAsync(innerCt => _tvmaze.DownloadImageAsync(imageUrl, innerCt), ct).ConfigureAwait(false);
-            if (bytes is null || bytes.Length == 0) return null;
-
-            var size = show.ImageOriginal == imageUrl ? "original" : "medium";
-            var ext = Path.GetExtension(new Uri(imageUrl).AbsolutePath);
-            if (string.IsNullOrWhiteSpace(ext)) ext = ".jpg";
-            var file = $"tvmaze-{show.Id}-{size}{ext}";
-            var full = Path.Combine(PostersDirAbs, file);
-            await System.IO.File.WriteAllBytesAsync(full, bytes, ct).ConfigureAwait(false);
-            var tmdbIdResolved = cachedIds.TmdbId;
-            if (show.TvdbId.HasValue)
-                _releases.SaveTvdbId(id, show.TvdbId.Value);
-            if (!tmdbIdResolved.HasValue && show.TvdbId.HasValue)
-                tmdbIdResolved = await TryResolveTmdbFromTvdbAsync(show.TvdbId.Value, ct).ConfigureAwait(false);
-            if (tmdbIdResolved.HasValue)
-                _releases.SaveTmdbId(id, tmdbIdResolved.Value);
-
-            _releases.SavePoster(id, tmdbIdResolved, imageUrl, file);
-            var tvmazeCachedStoreResult = await TryMaterializeStoreForReleaseAsync(
-                id,
-                "tvmaze",
-                show.Id.ToString(CultureInfo.InvariantCulture),
-                file,
-                bytes,
-                legacyPosterPath: full,
-                forceRefresh,
-                tmdbIdResolved,
-                imageUrl,
-                preferredOriginalExtension: ext,
-                existingPosterKey: null,
-                ct).ConfigureAwait(false);
-            LogStoreOutcome("download", id, file, tvmazeCachedStoreResult);
-
-            var hash = ComputeSha256Hex(bytes);
-            PosterAudit.UpdateAttemptSuccess(_releases, id, "tvmaze", show.Id.ToString(CultureInfo.InvariantCulture), null, size, hash);
-
-            var mergedIds = new PosterMatchIds(
-                tmdbIdResolved,
-                show.TvdbId ?? cachedIds.TvdbId,
-                show.Id,
-                cachedIds.IgdbId,
-                show.ImdbId ?? cachedIds.ImdbId);
-
-            var confidence = AdjustConfidence((float)Math.Max(cached.Confidence, 0.6f), ambiguity, category == UnifiedCategory.Emission);
-            _matchCache.Upsert(new PosterMatch(
-                cached.Fingerprint,
-                cached.MediaType,
-                cached.NormalizedTitle,
-                cached.Year,
-                cached.Season,
-                cached.Episode,
-                PosterMatchCacheService.SerializeIds(mergedIds),
-                confidence,
-                cached.MatchSource ?? "tvmaze",
-                file,
-                "tvmaze",
-                show.Id.ToString(CultureInfo.InvariantCulture),
-                null,
-                size,
-                cached.CreatedTs,
-                DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-                DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-                null));
-
-            if (logSingle)
-            {
-                LogActivity(sourceId, "info", "poster_fetch", "Poster fetched (TVmaze cached)", new
-                {
-                    releaseId = id,
-                    title,
-                    tvmazeId = show.Id,
-                    posterFile = file
-                });
-            }
-
-            var effectiveTmdbId = tmdbIdResolved ?? knownIds.TmdbId;
-            await EnsureTmdbMetadataIfMissingAsync(
-                id,
-                effectiveTmdbId,
-                mediaType,
-                snapshot: null,
-                ct).ConfigureAwait(false);
-
-            return new PosterFetchResult(true, 200, new
-            {
-                ok = true,
-                tvmazeId = show.Id,
-                posterFile = file,
-                posterUrl = $"/api/posters/release/{id}"
-            }, sourceId);
-        }
-
-        return null;
-    }
-
-    private sealed record TvMazeAttempt(PosterFetchResult? Result, bool HadCandidates);
-
-    private async Task<TvMazeAttempt> TryFetchFromTvMazeAsync(
-        long id,
-        string title,
-        int? year,
-        UnifiedCategory category,
-        TitleAmbiguityResult ambiguity,
-        PosterMatchIds knownIds,
-        PosterTitleKey titleKey,
-        string fingerprint,
-        bool forceRefresh,
-        CancellationToken ct,
-        bool logSingle,
-        long? sourceId)
-    {
-        if (category != UnifiedCategory.Emission && ambiguity.SignificantTokenCount < 2)
-            return new TvMazeAttempt(null, false);
-        if (category != UnifiedCategory.Emission && ambiguity.IsCommonTitle && !year.HasValue)
-            return new TvMazeAttempt(null, false);
-
-        var candidates = await RunTvMazeAsync(innerCt => _tvmaze.SearchShowsAsync(title, innerCt, TmdbCandidateLimit), ct).ConfigureAwait(false);
-        if (candidates.Count == 0) return new TvMazeAttempt(null, false);
-
-        var scored = candidates
-            .Select(c => (Candidate: c, Score: TvMazeScorer.ScoreCandidate(title, year, category, c, knownIds)))
-            .OrderByDescending(x => x.Score)
-            .ThenByDescending(x => x.Candidate.PremieredYear.HasValue && year.HasValue && x.Candidate.PremieredYear == year)
-            .ToList();
-
-        var best = scored.First();
-        var threshold = PosterProviderSelector.GetTvMazeThreshold(ambiguity, category);
-        if (ambiguity.IsAmbiguous)
-            threshold = Math.Max(threshold, TvMazeAmbiguousThreshold);
-        if (category == UnifiedCategory.Emission)
-            threshold = Math.Max(threshold, TvMazeEmissionThreshold);
-
-        if (best.Score < threshold) return new TvMazeAttempt(null, true);
-
-        if (ambiguity.IsCommonTitle)
-        {
-            if (!year.HasValue || !best.Candidate.PremieredYear.HasValue || best.Candidate.PremieredYear != year)
-                return new TvMazeAttempt(null, true);
-            if (best.Score < TmdbCommonTitleThreshold)
-                return new TvMazeAttempt(null, true);
-        }
-
-        var imageUrl = best.Candidate.ImageOriginal ?? best.Candidate.ImageMedium;
-        if (string.IsNullOrWhiteSpace(imageUrl)) return new TvMazeAttempt(null, true);
-
-        var bytes = await RunTvMazeAsync(innerCt => _tvmaze.DownloadImageAsync(imageUrl, innerCt), ct).ConfigureAwait(false);
-        if (bytes is null || bytes.Length == 0) return new TvMazeAttempt(null, true);
-
-        var size = best.Candidate.ImageOriginal == imageUrl ? "original" : "medium";
-        var ext = Path.GetExtension(new Uri(imageUrl).AbsolutePath);
-        if (string.IsNullOrWhiteSpace(ext)) ext = ".jpg";
-        var file = $"tvmaze-{best.Candidate.Id}-{size}{ext}";
-        var full = Path.Combine(PostersDirAbs, file);
-        await System.IO.File.WriteAllBytesAsync(full, bytes, ct).ConfigureAwait(false);
-        int? tmdbIdResolved = null;
-        if (best.Candidate.TvdbId.HasValue)
-            _releases.SaveTvdbId(id, best.Candidate.TvdbId.Value);
-        if (best.Candidate.TvdbId.HasValue)
-            tmdbIdResolved = await TryResolveTmdbFromTvdbAsync(best.Candidate.TvdbId.Value, ct).ConfigureAwait(false);
-        if (tmdbIdResolved.HasValue)
-            _releases.SaveTmdbId(id, tmdbIdResolved.Value);
-
-        _releases.SavePoster(id, tmdbIdResolved, imageUrl, file);
-        var tvmazeStoreResult = await TryMaterializeStoreForReleaseAsync(
-            id,
-            "tvmaze",
-            best.Candidate.Id.ToString(CultureInfo.InvariantCulture),
-            file,
-            bytes,
-            legacyPosterPath: full,
-            forceRefresh,
-            tmdbIdResolved,
-            imageUrl,
-            preferredOriginalExtension: ext,
-            existingPosterKey: null,
-            ct).ConfigureAwait(false);
-        LogStoreOutcome("download", id, file, tvmazeStoreResult);
-
-        var hash = ComputeSha256Hex(bytes);
-        PosterAudit.UpdateAttemptSuccess(_releases, id, "tvmaze", best.Candidate.Id.ToString(CultureInfo.InvariantCulture), null, size, hash);
-
-        var ids = new PosterMatchIds(tmdbIdResolved, best.Candidate.TvdbId, best.Candidate.Id, null, best.Candidate.ImdbId);
-        var confidence = AdjustConfidence(best.Score, ambiguity, category == UnifiedCategory.Emission);
-        _matchCache.Upsert(new PosterMatch(
-            fingerprint,
-            titleKey.MediaType,
-            titleKey.NormalizedTitle,
-            titleKey.Year,
-            titleKey.Season,
-            titleKey.Episode,
-            PosterMatchCacheService.SerializeIds(ids),
-            confidence,
-            "tvmaze",
-            file,
-            "tvmaze",
-            best.Candidate.Id.ToString(CultureInfo.InvariantCulture),
-            null,
-            size,
-            DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-            DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-            null,
-            null));
-
-        if (logSingle)
-        {
-            LogActivity(sourceId, "info", "poster_fetch", "Poster fetched (TVmaze)", new
-            {
-                releaseId = id,
-                title,
-                year,
-                tvmazeId = best.Candidate.Id,
-                posterFile = file,
-                score = best.Score
-            });
-        }
-
-        var effectiveTmdbId = tmdbIdResolved ?? knownIds.TmdbId;
-        await EnsureTmdbMetadataIfMissingAsync(
-            id,
-            effectiveTmdbId,
-            titleKey.MediaType,
-            snapshot: null,
-            ct).ConfigureAwait(false);
-
-        var result = new PosterFetchResult(true, 200, new
-        {
-            ok = true,
-            tmdbId = tmdbIdResolved,
-            tvmazeId = best.Candidate.Id,
-            posterFile = file,
-            posterUrl = $"/api/posters/release/{id}"
-        }, sourceId);
-        return new TvMazeAttempt(result, true);
-    }
-
-    private async Task<int?> TryResolveTmdbFromTvdbAsync(int tvdbId, CancellationToken ct)
-    {
-        if (tvdbId <= 0) return null;
-        try
-        {
-            return await RunTmdbAsync(innerCt => _tmdb.GetTvTmdbIdByTvdbIdAsync(tvdbId, innerCt), ct).ConfigureAwait(false);
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
-    private static double AdjustConfidence(float score, TitleAmbiguityResult ambiguity, bool isEmission)
-    {
-        var confidence = score;
-        if (ambiguity.IsAmbiguous) confidence -= 0.1f;
-        if (isEmission) confidence -= 0.05f;
-        return Math.Clamp(confidence, 0f, 1f);
-    }
-
-    private static double ComputeReuseConfidence(TitleAmbiguityResult ambiguity, int? tmdbId, int? tvdbId)
-    {
-        var confidence = ambiguity.IsAmbiguous ? 0.55 : 0.75;
-        if (tmdbId.HasValue || tvdbId.HasValue)
-            confidence += 0.1;
-        return Math.Clamp(confidence, 0f, 0.95f);
-    }
-
-
-    private async Task<List<(TmdbClient.SearchResult Candidate, float Score)>> GetScoredTmdbCandidatesAsync(
-        string title,
-        int? year,
-        UnifiedCategory category,
-        string mediaType,
-        CancellationToken ct,
-        bool requirePoster,
-        bool tvOnly = false)
-    {
-        var candidates = await GetTmdbCandidatesAsync(title, year, mediaType, ct, tvOnly).ConfigureAwait(false);
-        return ScoreCandidates(title, year, category, candidates, requirePoster);
-    }
-
-    private async Task<List<TmdbClient.SearchResult>> GetTmdbCandidatesAsync(
-        string title,
-        int? year,
-        string mediaType,
-        CancellationToken ct,
-        bool tvOnly = false)
-    {
-        var results = new List<TmdbClient.SearchResult>();
-
-        if (tvOnly)
-        {
-            results.AddRange(await RunTmdbAsync(innerCt => _tmdb.SearchTvListAsync(title, year, innerCt, TmdbCandidateLimit), ct).ConfigureAwait(false));
-            if (year.HasValue)
-                results.AddRange(await RunTmdbAsync(innerCt => _tmdb.SearchTvListAsync(title, null, innerCt, TmdbCandidateLimit), ct).ConfigureAwait(false));
-            return DedupCandidates(results);
-        }
-
-        if (mediaType == "series")
-        {
-            results.AddRange(await RunTmdbAsync(innerCt => _tmdb.SearchTvListAsync(title, year, innerCt, TmdbCandidateLimit), ct).ConfigureAwait(false));
-            if (year.HasValue)
-                results.AddRange(await RunTmdbAsync(innerCt => _tmdb.SearchTvListAsync(title, null, innerCt, TmdbCandidateLimit), ct).ConfigureAwait(false));
-            results.AddRange(await RunTmdbAsync(innerCt => _tmdb.SearchMovieListAsync(title, year, innerCt, TmdbCandidateLimit), ct).ConfigureAwait(false));
-            if (year.HasValue)
-                results.AddRange(await RunTmdbAsync(innerCt => _tmdb.SearchMovieListAsync(title, null, innerCt, TmdbCandidateLimit), ct).ConfigureAwait(false));
-        }
-        else
-        {
-            results.AddRange(await RunTmdbAsync(innerCt => _tmdb.SearchMovieListAsync(title, year, innerCt, TmdbCandidateLimit), ct).ConfigureAwait(false));
-            if (year.HasValue)
-                results.AddRange(await RunTmdbAsync(innerCt => _tmdb.SearchMovieListAsync(title, null, innerCt, TmdbCandidateLimit), ct).ConfigureAwait(false));
-            results.AddRange(await RunTmdbAsync(innerCt => _tmdb.SearchTvListAsync(title, year, innerCt, TmdbCandidateLimit), ct).ConfigureAwait(false));
-            if (year.HasValue)
-                results.AddRange(await RunTmdbAsync(innerCt => _tmdb.SearchTvListAsync(title, null, innerCt, TmdbCandidateLimit), ct).ConfigureAwait(false));
-        }
-
-        return DedupCandidates(results);
-    }
-
-    private static List<(TmdbClient.SearchResult Candidate, float Score)> ScoreCandidates(
-        string title,
-        int? year,
-        UnifiedCategory category,
-        IEnumerable<TmdbClient.SearchResult> candidates,
-        bool requirePoster)
-    {
-        return candidates
-            .Where(c => c.TmdbId > 0)
-            .Where(c => !requirePoster || !string.IsNullOrWhiteSpace(c.PosterPath))
-            .Select(c => (Candidate: c, Score: MatchScorer.ScoreCandidate(
-                title,
-                year,
-                category,
-                c.Title,
-                c.OriginalTitle,
-                c.Year,
-                c.MediaType
-            )))
-            .OrderByDescending(x => x.Score)
-            .ThenByDescending(x => x.Candidate.Year.HasValue && year.HasValue && x.Candidate.Year == year)
-            .ToList();
-    }
-
-    private static List<TmdbClient.SearchResult> DedupCandidates(IEnumerable<TmdbClient.SearchResult> items)
-    {
-        var seen = new HashSet<int>();
-        var list = new List<TmdbClient.SearchResult>();
-        foreach (var item in items)
-        {
-            if (item.TmdbId <= 0) continue;
-            if (!seen.Add(item.TmdbId)) continue;
-            list.Add(item);
-        }
-        return list;
-    }
-
-    private static bool IsWeakTmdbMatchAcceptable(
-        string title,
-        int? year,
-        UnifiedCategory category,
-        TmdbClient.SearchResult candidate,
-        float score)
-    {
-        if (score < TmdbWeakScoreThreshold) return false;
-        if (!year.HasValue || !candidate.Year.HasValue || candidate.Year != year) return false;
-        var expectedMediaType = UnifiedCategoryMappings.ToMediaType(category);
-        if (!string.IsNullOrWhiteSpace(expectedMediaType) &&
-            expectedMediaType != "unknown" &&
-            !string.Equals(expectedMediaType, candidate.MediaType, StringComparison.OrdinalIgnoreCase))
-            return false;
-
-        var overlap = CountSignificantTokenOverlap(title, candidate.Title, candidate.OriginalTitle);
-        return overlap > 0;
-    }
-
-    private static int CountSignificantTokenOverlap(string query, string candidate, string? originalCandidate)
-        => TitleTokenHelper.CountSignificantTokenOverlap(query, candidate, originalCandidate);
-
-    private static readonly HashSet<string> StopWords = new(StringComparer.OrdinalIgnoreCase)
-    {
-        // Anglais
-        "the", "and", "with", "from", "into", "over", "under", "without", "of", "to", "in", "on", "for", "by",
-        "a", "an", "is", "it", "its", "at", "as", "be", "but", "or", "not", "this", "that", "was", "are",
-        // Français
-        "le", "la", "les", "des", "du", "de", "au", "aux", "un", "une", "et", "ou", "en", "sur", "dans",
-        "ce", "cette", "ces", "son", "sa", "ses", "mon", "ma", "mes", "ton", "ta", "tes", "leur", "leurs",
-        "qui", "que", "quoi", "dont", "avec", "pour", "par", "sans", "sous", "vers", "chez", "entre",
-        "comme", "mais", "donc", "car", "ni", "ne", "pas", "plus", "moins", "tres", "bien", "tout", "tous",
-        // Allemand
-        "der", "die", "das", "den", "dem", "des", "ein", "eine", "einer", "eines", "einem", "einen",
-        "und", "oder", "aber", "doch", "wenn", "weil", "dass", "ob", "als", "wie", "wo", "was", "wer",
-        "mit", "von", "zu", "bei", "nach", "vor", "aus", "um", "auf", "an", "im", "am",
-        "ist", "sind", "war", "waren", "hat", "haben", "wird", "werden", "kann", "konnen",
-        "nicht", "auch", "noch", "nur", "schon", "sehr", "mehr", "viel", "alle", "alles",
-        // Espagnol
-        "el", "los", "lo", "las", "unos", "unas", "y", "o", "pero", "sino", "porque",
-        "cual", "quien", "donde", "cuando", "como", "con", "sin", "para", "por", "sobre",
-        "del", "al", "se", "su", "sus", "mi", "mis", "tu", "tus", "es", "son", "esta",
-        "este", "esto", "eso", "ese", "no", "si", "muy", "mas", "menos", "todo", "todos", "nada",
-        // Italien
-        "il", "gli", "i", "uno", "ed", "ma", "che", "chi", "cui", "dove",
-        "per", "tra", "fra", "di", "da", "della", "dei", "delle", "nel", "nella",
-        "non", "molto", "poco", "tutto", "tutti", "questo", "quello",
-        // Portugais
-        "os", "um", "uma", "uns", "umas", "ao", "aos", "do", "dos", "da", "das", "nas",
-        "em", "sem", "ate", "desde", "contra",
-        "eu", "ele", "ela", "nos", "vos", "eles", "elas", "meu", "minha", "seu", "sua",
-        "nao", "sim", "muito", "pouco", "bem", "mal"
-    };
-
-    private static bool IsStopWord(string token)
-    {
-        return StopWords.Contains(token);
-    }
+    private Task<PosterFetchResult> FetchBookBranchAsync(PosterFetchRoutingContext context, CancellationToken ct)
+        => FetchPrintV2Async(context.ReleaseId, context.SourceId, UnifiedCategory.Book, ct, !context.ForceRefresh);
+
+    private Task<PosterFetchResult> FetchComicBranchAsync(PosterFetchRoutingContext context, CancellationToken ct)
+        => FetchPrintV2Async(context.ReleaseId, context.SourceId, UnifiedCategory.Comic, ct, !context.ForceRefresh);
 
     private async Task UpdateExternalDetailsFromTmdbAsync(long id, int tmdbId, string mediaType, CancellationToken ct)
     {
@@ -2997,8 +1239,7 @@ public sealed class PosterFetchService
         }
         else
         {
-            details = await RunTmdbAsync(innerCt => _tmdb.GetMovieDetailsAsync(tmdbId, innerCt), ct).ConfigureAwait(false);
-            details ??= await RunTmdbAsync(innerCt => _tmdb.GetTvDetailsAsync(tmdbId, innerCt), ct).ConfigureAwait(false);
+            return; // Historical ambiguous identity: do not guess movie versus TV.
         }
 
         if (details is null) return;
@@ -3017,58 +1258,9 @@ public sealed class PosterFetchService
             details.Votes,
             details.Directors,
             details.Writers,
-            details.Cast
+            details.Cast,
+            normalizedMediaType
         );
-    }
-
-    private async Task EnsureTmdbMetadataIfMissingAsync(
-        long releaseId,
-        int? tmdbId,
-        string? mediaType,
-        ReleaseForPoster? snapshot,
-        CancellationToken ct)
-    {
-        if (!tmdbId.HasValue || tmdbId.Value <= 0)
-            return;
-
-        var normalizedMediaType = NormalizeMediaTypeForTmdb(mediaType);
-        if (normalizedMediaType is null && snapshot is not null)
-        {
-            normalizedMediaType = NormalizeMediaTypeForTmdb(snapshot.MediaType);
-            if (normalizedMediaType is null)
-            {
-                UnifiedCategoryMappings.TryParse(snapshot.UnifiedCategory, out var unifiedCategory);
-                normalizedMediaType = NormalizeMediaTypeForTmdb(UnifiedCategoryMappings.ToMediaType(unifiedCategory));
-            }
-        }
-
-        if (normalizedMediaType is null)
-            return;
-
-        snapshot ??= _releases.GetForPoster(releaseId);
-        if (snapshot is null)
-            return;
-
-        if (snapshot.ExtUpdatedAtTs.HasValue && snapshot.ExtUpdatedAtTs.Value > 0)
-            return;
-
-        try
-        {
-            await UpdateExternalDetailsFromTmdbAsync(releaseId, tmdbId.Value, normalizedMediaType, ct).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(
-                ex,
-                "TMDB metadata best-effort refresh failed releaseId={ReleaseId} tmdbId={TmdbId} mediaType={MediaType}",
-                releaseId,
-                tmdbId.Value,
-                normalizedMediaType);
-        }
     }
 
     private static string? NormalizeMediaTypeForTmdb(string? mediaType)
@@ -3110,7 +1302,7 @@ public sealed class PosterFetchService
     private async Task SavePosterFileAsync(string fileName, byte[] bytes, CancellationToken ct)
     {
         var full = Path.Combine(PostersDirAbs, fileName);
-        await System.IO.File.WriteAllBytesAsync(full, bytes, ct).ConfigureAwait(false);    }
+        await PosterImageWriter.WriteAsync(full, bytes, ct).ConfigureAwait(false);    }
 
     private static string InferFileExtensionFromUrl(string? url, string fallback)
     {
@@ -3326,74 +1518,8 @@ public sealed class PosterFetchService
         return null;
     }
 
-    private static string QuerySanitizeGame(string titleClean)
-    {
-        if (string.IsNullOrWhiteSpace(titleClean)) return titleClean;
 
-        var sb = new System.Text.StringBuilder(titleClean.Length);
-        foreach (var ch in titleClean)
-        {
-            sb.Append(char.IsLetterOrDigit(ch) ? ch : ' ');
-        }
 
-        var rawTokens = sb.ToString()
-            .Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-
-        var tokens = new List<string>();
-        foreach (var token in rawTokens)
-        {
-            var lower = token.ToLowerInvariant();
-            if (IsGameNoiseToken(lower)) continue;
-            if (IsGameOsToken(lower)) continue;
-            if (IsGameYearToken(lower)) continue;
-            tokens.Add(token);
-        }
-
-        while (tokens.Count > 0 && IsTrailingBuildToken(tokens[^1]))
-            tokens.RemoveAt(tokens.Count - 1);
-
-        var result = string.Join(" ", tokens);
-        return string.IsNullOrWhiteSpace(result) ? titleClean : result;
-    }
-
-    private static bool IsGameNoiseToken(string token)
-    {
-        return token is "build" or "fix" or "patch" or "update" or "hotfix" ||
-               (token.StartsWith("build") && token.Length > 5 && token[5..].All(char.IsDigit)) ||
-               (token.StartsWith("patch") && token.Length > 5 && token[5..].All(char.IsDigit)) ||
-               (token.StartsWith("update") && token.Length > 6 && token[6..].All(char.IsDigit)) ||
-               (token.StartsWith("hotfix") && token.Length > 6 && token[6..].All(char.IsDigit));
-    }
-
-    private static bool IsGameOsToken(string token)
-    {
-        if (token is "win" or "windows" or "linux" or "mac" or "osx" or "macos")
-            return true;
-
-        if (token.StartsWith("win") && token.Length > 3 && token[3..].All(char.IsDigit))
-            return true;
-        if (token.StartsWith("windows") && token.Length > 7 && token[7..].All(char.IsDigit))
-            return true;
-        if (token.StartsWith("linux") && token.Length > 5 && token[5..].All(char.IsDigit))
-            return true;
-
-        return false;
-    }
-
-    private static bool IsGameYearToken(string token)
-    {
-        if (token.Length != 4) return false;
-        if (!token.All(char.IsDigit)) return false;
-        return token.StartsWith("19") || token.StartsWith("20");
-    }
-
-    private static bool IsTrailingBuildToken(string token)
-    {
-        if (string.IsNullOrWhiteSpace(token)) return false;
-        if (!token.Any(char.IsDigit)) return false;
-        if (IsGameYearToken(token)) return true;
-        return token.Length >= 3;
-    }
 }
 
 

@@ -24,6 +24,7 @@ public sealed class ReleasesController : ControllerBase
     private readonly IgdbClient _igdb;
     private readonly IHttpClientFactory _httpFactory;
     private readonly ILogger<ReleasesController> _log;
+    private readonly OutboundDestinationPolicy _outboundPolicy;
 
     public ReleasesController(
         ReleaseRepository releases,
@@ -31,7 +32,8 @@ public sealed class ReleasesController : ControllerBase
         TitleParser parser,
         IgdbClient igdb,
         IHttpClientFactory httpFactory,
-        ILogger<ReleasesController> log)
+        ILogger<ReleasesController> log,
+        OutboundDestinationPolicy? outboundPolicy = null)
     {
         _releases = releases;
         _db = db;
@@ -39,6 +41,7 @@ public sealed class ReleasesController : ControllerBase
         _igdb = igdb;
         _httpFactory = httpFactory;
         _log = log;
+        _outboundPolicy = outboundPolicy ?? new OutboundDestinationPolicy(new Feedarr.Api.Options.OutboundSecurityOptions());
     }
 
     // Local browser-session preparation only: no torrent or provider request.
@@ -86,7 +89,9 @@ public sealed class ReleasesController : ControllerBase
             _log.LogWarning("Download rejected: missing download_url for releaseId={ReleaseId}", id);
             return NotFound(new { error = "release not found or no download_url" });
         }
-        if (!OutboundUrlGuard.TryNormalizeDownloadUrl(url, out var normalizedUrl, out var validationError))
+        var directRss = _releases.IsDirectRssRelease(id);
+        if (!OutboundUrlGuard.TryNormalizeDownloadUrl(url, out var normalizedUrl, out var validationError,
+                _outboundPolicy, directRss ? OutboundDestinationContext.Strict : OutboundDestinationContext.TrustedIntegration))
         {
             if (validationError == "download_url host not allowed") RecordDownloadFailure(SsrfBlockedException.Code);
             _log.LogWarning("Download rejected: invalid download_url for releaseId={ReleaseId}", id);
@@ -106,28 +111,12 @@ public sealed class ReleasesController : ControllerBase
         // Redirecting would fail when the indexer host is only reachable from the server (e.g. Docker network).
         try
         {
-            var client = _httpFactory.CreateClient("torrent-download");
+            var client = _httpFactory.CreateClient(directRss ? "rss-torrent-download" : "torrent-download");
             HttpResponseMessage? response = null;
             try
             {
-                var downloadUri = new Uri(normalizedUrl, UriKind.Absolute);
-                if (downloadUri.Scheme is "http" or "https")
-                {
-                    var (allowed, hostError) = await OutboundUrlGuard.ValidateOutboundHostAsync(downloadUri.Host, ct);
-                    if (!allowed)
-                    {
-                        RecordDownloadFailure(hostError?.Contains("blocked IP address", StringComparison.Ordinal) == true
-                            ? SsrfBlockedException.Code : "network_error");
-                        _log.LogWarning(
-                            "Download rejected: blocked host for releaseId={ReleaseId} host={IndexerHost}",
-                            id,
-                            indexerHost);
-                        return BadRequest(new { error = "download_url host not allowed" });
-                    }
-                }
-
                 using var request = new HttpRequestMessage(HttpMethod.Get, normalizedUrl);
-                request.Options.Set(ProtocolDowngradeRedirectHandler.AllowHttpsToHttpDowngradeOption, true);
+                if (!directRss) request.Options.Set(ProtocolDowngradeRedirectHandler.AllowHttpsToHttpDowngradeOption, true);
                 response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
 
                 if (!response.IsSuccessStatusCode)
@@ -186,7 +175,10 @@ public sealed class ReleasesController : ControllerBase
         catch (Exception ex)
         {
             RecordDownloadFailure(SsrfBlockedException.IsBlocked(ex) ? SsrfBlockedException.Code : "network_error");
-            _log.LogWarning(ex, "Download proxy failed for releaseId={ReleaseId} host={IndexerHost}", id, indexerHost);
+            if (directRss)
+                _log.LogWarning("RSS download proxy failed for releaseId={ReleaseId} host={IndexerHost} errorType={ErrorType}", id, indexerHost, ex.GetType().Name);
+            else
+                _log.LogWarning(ex, "Download proxy failed for releaseId={ReleaseId} host={IndexerHost}", id, indexerHost);
             return StatusCode(502, new { error = "could not fetch torrent from indexer" });
         }
     }
@@ -522,6 +514,9 @@ public sealed class ReleasesController : ControllerBase
     {
         var r = _releases.GetForPoster(id);
         if (r is null) return NotFound(new { error = "release not found" });
+        using var matching = _releases.BeginMatching(r);
+        if (r.ManualMatchProvider is not null && r.ManualMatchProvider != "igdb")
+            return Conflict(new { error = "manual_identity_locked" });
 
         var unifiedValue = (string?)r.UnifiedCategory;
         UnifiedCategoryMappings.TryParse(unifiedValue, out var unifiedCategory);
@@ -544,7 +539,7 @@ public sealed class ReleasesController : ControllerBase
             (extRating is not null && extRating > 0) ||
             (extVotes is not null && extVotes > 0);
 
-        if (hasDetails && force != true)
+        if (hasDetails && r.ExtSnapshotVersion == 1 && extProvider == "igdb" && force != true)
         {
             return Ok(new
             {
@@ -563,8 +558,8 @@ public sealed class ReleasesController : ControllerBase
             });
         }
 
-        int? igdbId = null;
-        if (string.Equals(extProvider, "igdb", StringComparison.OrdinalIgnoreCase) &&
+        int? igdbId = r.ManualMatchProvider == "igdb" && int.TryParse(r.ManualMatchId, out var manualId) ? manualId : null;
+        if (!igdbId.HasValue && string.Equals(extProvider, "igdb", StringComparison.OrdinalIgnoreCase) &&
             int.TryParse(extProviderId, out var extIgdbId))
         {
             igdbId = extIgdbId;
@@ -624,22 +619,31 @@ public sealed class ReleasesController : ControllerBase
         if (details is null)
             return StatusCode(502, new { error = "igdb details not available" });
 
-        _releases.UpdateExternalDetails(
-            id,
-            "igdb",
-            igdbId.Value.ToString(CultureInfo.InvariantCulture),
-            details.Title,
-            details.Summary,
-            null,
-            details.Genres,
-            details.ReleaseDate,
-            null,
-            details.Rating,
-            details.Votes,
-            null,
-            null,
-            null
-        );
+        try
+        {
+            _releases.UpdateExternalDetails(
+                id,
+                "igdb",
+                igdbId.Value.ToString(CultureInfo.InvariantCulture),
+                details.Title,
+                details.Summary,
+                null,
+                details.Genres,
+                details.ReleaseDate,
+                null,
+                details.Rating,
+                details.Votes,
+                null,
+                null,
+                null
+            );
+
+        }
+        catch (ReleaseRepository.StaleMatchException)
+        {
+            _log.LogInformation("Discarded obsolete IGDB metadata releaseId={ReleaseId}", id);
+            return Conflict(new { error = "matching_identity_changed" });
+        }
 
         return Ok(new
         {

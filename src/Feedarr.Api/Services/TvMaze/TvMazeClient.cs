@@ -6,7 +6,7 @@ using Feedarr.Api.Services;
 
 namespace Feedarr.Api.Services.TvMaze;
 
-public sealed class TvMazeClient
+public sealed class TvMazeClient : IDisposable
 {
     public sealed record ShowResult(
         int Id,
@@ -16,6 +16,9 @@ public sealed class TvMazeClient
         int? TvdbId,
         string? ImageMedium,
         string? ImageOriginal);
+
+    private readonly Feedarr.Api.Services.Matching.ProviderResponseCache _matchingResponses = new();
+    public void Dispose() => _matchingResponses.Dispose();
 
     private readonly HttpClient _http;
     private readonly ProviderStatsService _stats;
@@ -36,6 +39,41 @@ public sealed class TvMazeClient
         _activeConfigResolver = activeConfigResolver;
         _http.BaseAddress = new Uri("https://api.tvmaze.com/");
         _http.Timeout = TimeSpan.FromSeconds(20);
+    }
+
+    internal async Task<JsonElement?> GetMatchingEvidenceAsync(string path, CancellationToken ct, bool forceRefresh = false)
+    {
+        if (!IsEnabled()) return null;
+        if (!path.StartsWith("shows/", StringComparison.Ordinal) && !path.StartsWith("search/shows?", StringComparison.Ordinal))
+            throw new ArgumentException(nameof(path));
+        if (forceRefresh) return await GetMatchingEvidenceCoreAsync(path, ct).ConfigureAwait(false);
+        var cached = await _matchingResponses.GetAsync(path, async token => {
+            var value = await GetMatchingEvidenceCoreAsync(path, token).ConfigureAwait(false);
+            return value is { } json ? new Feedarr.Api.Services.Matching.VideoEvidenceResponse(json) : null;
+        }, value => Feedarr.Api.Services.Matching.VideoEvidenceResponse.Complete("tvmaze", path, value.Value), ct).ConfigureAwait(false);
+        if (path.StartsWith("search/shows?", StringComparison.Ordinal) && cached?.Value is { ValueKind: JsonValueKind.Array } shows)
+            foreach (var item in shows.EnumerateArray())
+                if (item.TryGetProperty("show", out var show) && Feedarr.Api.Services.Matching.TelevisionCandidates.Number(show, "id") is > 0 and var id &&
+                    Feedarr.Api.Services.Matching.VideoEvidenceResponse.CompleteTvmazePublication(show, id.ToString(System.Globalization.CultureInfo.InvariantCulture)))
+                {
+                    var key = "shows/" + id;
+                    var previous = _matchingResponses.Peek<Feedarr.Api.Services.Matching.VideoEvidenceResponse>(key);
+                    var oldYear = previous is null ? null : Feedarr.Api.Services.Matching.TelevisionCandidates.Text(previous.Value, "premiered");
+                    var newYear = Feedarr.Api.Services.Matching.TelevisionCandidates.Text(show, "premiered");
+                    if (oldYear is { Length: >= 4 } && newYear is { Length: >= 4 } && oldYear[..4] != newYear[..4])
+                        throw new InvalidDataException("tv_provider_year_conflict");
+                    _matchingResponses.Remember(key, new Feedarr.Api.Services.Matching.VideoEvidenceResponse(show),
+                        value => Feedarr.Api.Services.Matching.VideoEvidenceResponse.CompleteTvmazePublication(value.Value, id.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+                }
+        return cached?.Value;
+    }
+
+    private async Task<JsonElement?> GetMatchingEvidenceCoreAsync(string path, CancellationToken ct)
+    {
+        using var response = await GetAsyncRecorded(path, ct).ConfigureAwait(false);
+        if (response.StatusCode == System.Net.HttpStatusCode.NotFound) return null;
+        response.EnsureSuccessStatusCode();
+        return await Feedarr.Api.Services.Matching.TelevisionCandidates.ReadAsync(response, ct).ConfigureAwait(false);
     }
 
     public async Task<List<ShowResult>> SearchShowsAsync(string query, CancellationToken ct, int limit = 10)

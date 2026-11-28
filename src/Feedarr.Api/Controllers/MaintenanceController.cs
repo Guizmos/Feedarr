@@ -19,7 +19,7 @@ namespace Feedarr.Api.Controllers;
 
 [ApiController]
 [Route("api/maintenance")]
-public sealed class MaintenanceController : ControllerBase
+public sealed partial class MaintenanceController : ControllerBase
 {
     private static readonly DateTimeOffset _startedAt = DateTimeOffset.UtcNow;
 
@@ -475,7 +475,7 @@ public sealed class MaintenanceController : ControllerBase
 
     // POST /api/maintenance/cleanup-posters
     [HttpPost("cleanup-posters")]
-    public IActionResult CleanupPosters()
+    public IActionResult CleanupPosters([FromServices] RetentionService retention)
     {
         if (!_maintenanceLock.TryEnter())
         {
@@ -485,140 +485,43 @@ public sealed class MaintenanceController : ControllerBase
 
         try
         {
-            _log.LogInformation("Maintenance CleanupPosters started");
-
-            var postersDir = _posterFetch.PostersDirPath;
-            if (!Directory.Exists(postersDir))
+            var run = retention.TryRunPosterMaintenance<IActionResult>(() =>
             {
-                _log.LogInformation("Maintenance CleanupPosters completed scanned={Scanned} orphaned={Orphaned} deleted={Deleted}", 0, 0, 0);
-                return Ok(new { ok = true, scanned = 0, orphaned = 0, deleted = 0, freedBytes = 0L });
-            }
+                _log.LogInformation("Maintenance CleanupPosters started");
 
-            var files = Directory.GetFiles(postersDir, "*.*", SearchOption.TopDirectoryOnly);
-            var fileNames = files
-                .Select(Path.GetFileName)
-                .Where(name => !string.IsNullOrWhiteSpace(name))
-                .Select(name => name!)
-                .ToList();
-            var referencedPosters = _releases.GetReferencedPosterFiles(fileNames);
-            var scanned = files.Length;
-            var orphaned = 0;
-            var deleted = 0;
-            long freedBytes = 0;
-
-            // Pre-compute canonical root path with trailing separator for safe containment check
-            var canonicalRoot = Path.GetFullPath(postersDir);
-            if (!canonicalRoot.EndsWith(Path.DirectorySeparatorChar))
-                canonicalRoot += Path.DirectorySeparatorChar;
-
-            foreach (var file in files)
-            {
-                var fileName = Path.GetFileName(file);
-                if (string.IsNullOrWhiteSpace(fileName))
-                    continue;
-
-                if (referencedPosters.Contains(fileName))
-                    continue;
-
-                // Validate file extension is an image type.
-                // Parentheses around the && chain are required: without them the ||
-                // binds tighter than && and the condition logic is incorrect.
-                var ext = Path.GetExtension(fileName);
-                if (string.IsNullOrEmpty(ext) ||
-                    (!ext.Equals(".jpg", StringComparison.OrdinalIgnoreCase) &&
-                     !ext.Equals(".jpeg", StringComparison.OrdinalIgnoreCase) &&
-                     !ext.Equals(".png", StringComparison.OrdinalIgnoreCase) &&
-                     !ext.Equals(".webp", StringComparison.OrdinalIgnoreCase)))
-                    continue;
-
-                orphaned++;
-                try
+                var postersDir = _posterFetch.PostersDirPath;
+                if (!Directory.Exists(postersDir))
                 {
-                    var full = Path.GetFullPath(file);
-                    if (!full.StartsWith(canonicalRoot, StringComparison.OrdinalIgnoreCase))
-                        continue;
-
-                    var size = new FileInfo(file).Length;
-
-                    // DB-first: clear the reference before deleting the file.
-                    // If the DB write fails we abort without touching the file,
-                    // so no broken reference pointing to a missing file can arise.
-                    // If the subsequent file delete fails, the DB reference is
-                    // already gone; the file will be cleaned up on the next run.
-                    _releases.ClearPosterFileReferences(fileName);
-
-                    System.IO.File.Delete(file);
-                    if (System.IO.File.Exists(file))
-                    {
-                        _log.LogWarning("Poster file still exists after delete attempt for {File}", fileName);
-                        continue;
-                    }
-
-                    freedBytes += size;
-                    deleted++;
+                    _log.LogInformation("Maintenance CleanupPosters completed scanned={Scanned} orphaned={Orphaned} deleted={Deleted}", 0, 0, 0);
+                    return Ok(new { ok = true, scanned = 0, orphaned = 0, deleted = 0, freedBytes = 0L });
                 }
-                catch (Exception ex)
-                {
-                    _log.LogWarning(ex, "Failed to delete orphaned poster: {File}", fileName);
-                }
-            }
 
-            // ── Phase 2: also purge orphaned store directories ───────────────
-            var storeDirsDeleted = 0;
-            long storeFreedBytes = 0;
+                var flatCleanup = retention.CleanupLegacyPosters();
+                var scanned = flatCleanup.PostersScanned;
+                var orphaned = flatCleanup.PosterCandidates;
+                var deleted = flatCleanup.PostersDeleted;
+                var freedBytes = flatCleanup.ReclaimedBytes;
 
-            var storeRoot = _posterFetch.PosterStoreDirPath;
-            if (Directory.Exists(storeRoot))
-            {
-                var canonicalStore = Path.GetFullPath(storeRoot);
-                if (!canonicalStore.EndsWith(Path.DirectorySeparatorChar))
-                    canonicalStore += Path.DirectorySeparatorChar;
+                // Same persistent store window as the autonomous worker.
+                var stores = retention.CleanupProgressiveStores();
+                var storeDirsDeleted = stores.StoresDeleted;
+                var storeFreedBytes = stores.Cleanup.ReclaimedBytes;
 
-                var storeDirNames = Directory.GetDirectories(storeRoot, "*", SearchOption.TopDirectoryOnly)
-                    .Select(d => Path.GetFileName(d))
-                    .Where(n => !string.IsNullOrWhiteSpace(n))
-                    .Select(n => n!)
-                    .ToList();
+                _activity.Add(null, "info", "maintenance", "Orphaned posters cleaned",
+                    dataJson: $"{{\"scanned\":{scanned},\"orphaned\":{orphaned},\"deleted\":{deleted},\"freedBytes\":{freedBytes},\"storeDirsDeleted\":{storeDirsDeleted},\"storeFreedBytes\":{storeFreedBytes}}}");
 
-                var orphanedStoreDirs = _releases.GetOrphanedStoreDirs(storeDirNames);
-                foreach (var dirName in orphanedStoreDirs)
-                {
-                    var full = Path.GetFullPath(Path.Combine(storeRoot, dirName));
-                    if (!full.StartsWith(canonicalStore, StringComparison.OrdinalIgnoreCase))
-                        continue;
+                _log.LogInformation(
+                    "Maintenance CleanupPosters completed scanned={Scanned} orphaned={Orphaned} deleted={Deleted} freedBytes={FreedBytes} storeDirsDeleted={StoreDirsDeleted} storeFreedBytes={StoreFreedBytes}",
+                    scanned,
+                    orphaned,
+                    deleted,
+                    freedBytes,
+                    storeDirsDeleted,
+                    storeFreedBytes);
 
-                    try
-                    {
-                        var dirSize = Directory.EnumerateFiles(full, "*", SearchOption.AllDirectories)
-                            .Sum(f => { try { return new FileInfo(f).Length; } catch { return 0L; } });
-
-                        Directory.Delete(full, recursive: true);
-                        if (!Directory.Exists(full))
-                        {
-                            storeFreedBytes += dirSize;
-                            storeDirsDeleted++;
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        _log.LogWarning(ex, "Failed to delete orphaned store dir: {Dir}", dirName);
-                    }
-                }
-            }
-
-            _activity.Add(null, "info", "maintenance", "Orphaned posters cleaned",
-                dataJson: $"{{\"scanned\":{scanned},\"orphaned\":{orphaned},\"deleted\":{deleted},\"freedBytes\":{freedBytes},\"storeDirsDeleted\":{storeDirsDeleted},\"storeFreedBytes\":{storeFreedBytes}}}");
-
-            _log.LogInformation(
-                "Maintenance CleanupPosters completed scanned={Scanned} orphaned={Orphaned} deleted={Deleted} freedBytes={FreedBytes} storeDirsDeleted={StoreDirsDeleted} storeFreedBytes={StoreFreedBytes}",
-                scanned,
-                orphaned,
-                deleted,
-                freedBytes,
-                storeDirsDeleted,
-                storeFreedBytes);
-
-            return Ok(new { ok = true, scanned, orphaned, deleted, freedBytes, storeDirsDeleted, storeFreedBytes });
+                return Ok(new { ok = true, scanned, orphaned, deleted, freedBytes, storeDirsDeleted, storeFreedBytes, errors = flatCleanup.Errors + stores.Cleanup.Errors, budgetExpired = stores.BudgetExpired, publicationBusy = flatCleanup.PublicationBusy, protectedPosters = flatCleanup.ProtectedPosters });
+            });
+            return run.Entered ? run.Result! : Conflict(new { error = "Backup or restore operation in progress." });
         }
         finally
         {
@@ -665,8 +568,19 @@ public sealed class MaintenanceController : ControllerBase
                     continue;
                 }
 
-                var rawStoreDir = $"{row.PosterProvider.ToLowerInvariant()}-{PosterStorePathResolver.SanitizeStoreDir(row.PosterProviderId)}";
-                var posterKey = $"{row.PosterProvider.ToLowerInvariant()}:{row.PosterProviderId}";
+                var snapshot = _releases.GetForPoster(row.Id);
+                if (snapshot is null) { skipped++; continue; }
+                using var matching = _releases.BeginMatching(snapshot);
+                var providerId = row.PosterProviderId;
+                if (row.PosterProvider.Equals("tmdb", StringComparison.OrdinalIgnoreCase) || row.PosterProvider.Equals("fanart", StringComparison.OrdinalIgnoreCase))
+                {
+                    var type = row.PosterFile.StartsWith($"{row.PosterProvider}-movie-", StringComparison.OrdinalIgnoreCase) ? "movie"
+                        : row.PosterFile.StartsWith($"{row.PosterProvider}-tv-", StringComparison.OrdinalIgnoreCase) ? "tv" : null;
+                    if (type is null) { skipped++; continue; }
+                    if (!providerId.StartsWith(type + ":", StringComparison.Ordinal)) providerId = $"{type}:{providerId}";
+                }
+                var rawStoreDir = $"{row.PosterProvider.ToLowerInvariant()}-{PosterStorePathResolver.SanitizeStoreDir(providerId)}";
+                var posterKey = $"{row.PosterProvider.ToLowerInvariant()}:{providerId}";
 
                 if (!storeResolver.TryResolveStoreDir(rawStoreDir, out var storeDirFull))
                 {
@@ -689,26 +603,33 @@ public sealed class MaintenanceController : ControllerBase
 
                 try
                 {
-                    Directory.CreateDirectory(storeDirFull);
-                    var ext = Path.GetExtension(row.PosterFile);
-                    if (string.IsNullOrWhiteSpace(ext)) ext = ".jpg";
-
-                    if (!storeResolver.TryResolveFile(storeDirFull, $"original{ext}", out var origFull))
+                    var storeLock = _posterFetch.GetStoreLock(rawStoreDir);
+                    await storeLock.WaitAsync(ct).ConfigureAwait(false);
+                    try
                     {
-                        skipped++;
-                        continue;
+                        _releases.ValidateMatching(row.Id);
+                        Directory.CreateDirectory(storeDirFull);
+                        var ext = Path.GetExtension(row.PosterFile);
+                        if (string.IsNullOrWhiteSpace(ext)) ext = ".jpg";
+
+                        if (!storeResolver.TryResolveFile(storeDirFull, $"original{ext}", out var origFull))
+                        {
+                            skipped++;
+                            continue;
+                        }
+
+                        if (!System.IO.File.Exists(origFull))
+                        {
+                            System.IO.File.Copy(sourcePath, origFull, overwrite: false);
+                        }
+
+                        var bytes = await System.IO.File.ReadAllBytesAsync(origFull, ct).ConfigureAwait(false);
+                        await thumbService.GenerateThumbsAsync(bytes, storeDirFull, ct).ConfigureAwait(false);
+
+                        _releases.SavePosterWithStore(row.Id, null, null, row.PosterFile, posterKey, rawStoreDir);
+                        migrated++;
                     }
-
-                    if (!System.IO.File.Exists(origFull))
-                    {
-                        System.IO.File.Copy(sourcePath, origFull, overwrite: false);
-                    }
-
-                    var bytes = await System.IO.File.ReadAllBytesAsync(origFull, ct).ConfigureAwait(false);
-                    await thumbService.GenerateThumbsAsync(bytes, storeDirFull, ct).ConfigureAwait(false);
-
-                    _releases.SavePosterWithStore(row.Id, null, null, row.PosterFile, posterKey, rawStoreDir);
-                    migrated++;
+                    finally { storeLock.Release(); }
                 }
                 catch (OperationCanceledException) { throw; }
                 catch (Exception ex)

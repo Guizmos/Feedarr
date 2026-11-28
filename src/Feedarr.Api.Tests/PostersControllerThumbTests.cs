@@ -42,7 +42,7 @@ public sealed class PostersControllerThumbTests
 
         // Should serve the flat file (PhysicalFileResult) with immutable cache header
         Assert.IsType<PhysicalFileResult>(result);
-        Assert.Equal("public, max-age=31536000, immutable",
+        Assert.Equal("private, no-cache",
             controller.Response.Headers.CacheControl.ToString());
     }
 
@@ -83,7 +83,7 @@ public sealed class PostersControllerThumbTests
 
         var physical = Assert.IsType<PhysicalFileResult>(result);
         Assert.Equal("image/webp", physical.ContentType);
-        Assert.Equal("public, max-age=31536000, immutable",
+        Assert.Equal("private, no-cache",
             controller.Response.Headers.CacheControl.ToString());
         Assert.False(controller.Response.Headers.ContainsKey("X-Thumb-Fallback"));
     }
@@ -120,7 +120,7 @@ public sealed class PostersControllerThumbTests
         Assert.Equal(PosterThumbJobReason.MissingThumb, thumbQueue.LastEnqueuedJob.Reason);
         Assert.Contains(500, thumbQueue.LastEnqueuedJob.Widths ?? []);
         Assert.False(File.Exists(Path.Combine(ctx.StoreDir, "tmdb-550", "w500.webp")));
-        Assert.Equal("public, max-age=5", controller.Response.Headers.CacheControl.ToString());
+        Assert.Equal("private, no-cache", controller.Response.Headers.CacheControl.ToString());
         Assert.Equal("1", controller.Response.Headers["X-Thumb-Fallback"].ToString());
     }
 
@@ -157,7 +157,7 @@ public sealed class PostersControllerThumbTests
         var result = await controller.GetEntityPosterThumb(entityId, 500, CancellationToken.None);
 
         Assert.IsType<PhysicalFileResult>(result);
-        Assert.Equal("public, max-age=31536000, immutable",
+        Assert.Equal("private, no-cache",
             controller.Response.Headers.CacheControl.ToString());
     }
 
@@ -173,6 +173,27 @@ public sealed class PostersControllerThumbTests
     }
 
     // ── helpers ───────────────────────────────────────────────────────────────
+
+    [Fact]
+    public async Task GetReleasePosterThumb_ReconstructsDetachedVerifiedStoreFromPreservedOriginal()
+    {
+        using var ctx = new ThumbContext();
+        const string name = "tmdb-movie-100-v2-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jpg";
+        var release = ctx.CreateRelease(name);
+        Directory.CreateDirectory(ctx.PostersDir);
+        File.WriteAllBytes(Path.Combine(ctx.PostersDir, name), PosterTestImage.Create());
+        using var conn = ctx.Db.Open();
+        var entity = conn.ExecuteScalar<long>("""
+            INSERT INTO media_entities(unified_category,title_clean,year,created_at_ts,updated_at_ts,retention_origin,
+              tmdb_id,tmdb_media_type,ext_provider,ext_provider_id,ext_snapshot_version,ext_title,poster_file,poster_key)
+            VALUES('Film','The Matrix',1999,1,1,'automatic',100,'movie','tmdb','100',1,'The Matrix',@name,'tmdb:movie:100') RETURNING id;
+            """, new { name });
+        conn.Execute("UPDATE releases SET entity_id=@entity WHERE id=@release", new { entity, release });
+        var result = Assert.IsType<PhysicalFileResult>(await ctx.CreateController().GetReleasePosterThumb(release, 500, default));
+        Assert.Equal("w500.webp", Path.GetFileName(result.FileName));
+        Assert.Equal("tmdb-movie-100", ctx.Releases.GetForPoster(release)!.PosterStoreDir);
+        Assert.Equal("The Matrix", ctx.Releases.GetForPoster(release)!.ExtTitle);
+    }
 
     private sealed class ThumbContext : IDisposable
     {
@@ -208,7 +229,6 @@ public sealed class PostersControllerThumbTests
             PosterFetch = new PosterFetchService(
                 Releases, activity,
                 null!, null!, null!, null!, null!, null!, null!, null!, null!, null!, null!,
-                new PosterMatchCacheService(Db),
                 Options, _env,
                 new PosterMatchingOrchestrator(
                     new VideoMatchingStrategy(),

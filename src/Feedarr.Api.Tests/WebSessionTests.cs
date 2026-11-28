@@ -177,7 +177,7 @@ public sealed class WebSessionTests
     [Theory]
     [InlineData("/api/settings/security")]
     [InlineData("/api/settings/general")]
-    [InlineData("/api/setup/configuration-restore/prepare")]
+    [InlineData("/api/configuration-backups/restore")]
     [InlineData("/api/system/onboarding")]
     [InlineData("/api/sources")]
     [InlineData("/api/releases/7/seen")]
@@ -204,9 +204,22 @@ public sealed class WebSessionTests
         }
     }
 
+    [Fact]
+    public async Task ActivityPurgeRequiresAuthenticationAndSessionCsrf()
+    {
+        using var f = new Fixture();
+        var anonymous = f.Context("/api/activity/purge", "POST");
+        Assert.False(await f.Invoke(anonymous)); Assert.Equal(401, anonymous.Response.StatusCode);
+        var (cookie, session) = f.Login();
+        var context = f.Context("/api/activity/purge", "POST", cookie);
+        Assert.False(await f.Invoke(context)); Assert.Equal(403, context.Response.StatusCode);
+        context = f.Context("/api/activity/purge", "POST", cookie);
+        context.Request.Headers[WebSessionSecurity.CsrfHeader] = session.CsrfToken;
+        Assert.True(await f.Invoke(context)); Assert.Equal(200, context.Response.StatusCode);
+    }
+
     [Theory]
-    [InlineData("open", false)]
-    [InlineData("smart", false)]
+    [InlineData("open", true)]
     [InlineData("smart", true)]
     [InlineData("strict", true)]
     public async Task Modes_CookieMutationsAlwaysRequireCsrf(string mode, bool required)
@@ -287,37 +300,37 @@ public sealed class WebSessionTests
     }
 
     [Fact]
-    public async Task SetupLock_IsNotBypassedByCookie_AndAuthEndpointsRemainJson()
+    public async Task OnboardingFlag_DoesNotRestrictAuthenticatedAccess()
     {
         using var f = new Fixture();
         var (cookie, _) = f.Login();
         f.Setup.ResetSetupCompleted();
         var protectedRequest = f.Context("/api/feed/releases", cookie: cookie);
-        Assert.False(await f.Invoke(protectedRequest));
-        Assert.Equal(403, protectedRequest.Response.StatusCode);
+        Assert.True(await f.Invoke(protectedRequest));
         var login = f.Context("/api/auth/login", "POST", cookie);
         Assert.True(await f.Invoke(login));
         Assert.IsType<OkObjectResult>(f.Controller(login).Login(new("admin", Fixture.Password)));
         var state = JsonSerializer.SerializeToElement(Assert.IsType<OkObjectResult>(f.Controller(f.Context()).Session()).Value);
-        Assert.False(state.GetProperty("setupCompleted").GetBoolean());
+        Assert.True(state.GetProperty("setupCompleted").GetBoolean());
         var unknown = f.Context("/api/auth/login/child");
         Assert.False(await f.Invoke(unknown));
     }
 
     [Fact]
-    public async Task HttpLan_RefusesCookieLogin_ButBasicStillWorks_AndRawForwardingCannotGrantHttps()
+    public async Task HttpsOnlyPolicy_RefusesBothCookieAndBasicOverHttp()
     {
         using var f = new Fixture();
         var c = f.Context("/api/auth/login", "POST");
         c.Request.Scheme = "http";
         c.Request.Headers.Origin = "http://feedarr.example";
         c.Request.Headers["X-Forwarded-Proto"] = "https";
-        Assert.Equal(400, Assert.IsType<ObjectResult>(f.Controller(c).Login(new("admin", Fixture.Password))).StatusCode);
+        Assert.Equal(403, Assert.IsType<ObjectResult>(f.Controller(c).Login(new("admin", Fixture.Password))).StatusCode);
         Assert.False(c.Response.Headers.ContainsKey("Set-Cookie"));
         var basic = f.Context("/api/feed/releases");
         basic.Request.Scheme = "http";
         basic.Request.Headers.Authorization = Basic("admin", Fixture.Password);
-        Assert.True(await f.Invoke(basic));
+        Assert.False(await f.Invoke(basic));
+        Assert.Equal(403, basic.Response.StatusCode);
     }
 
     [Theory]
@@ -335,7 +348,6 @@ public sealed class WebSessionTests
         var options = new ForwardedHeadersOptions { ForwardedHeaders = ForwardedHeaders.XForwardedProto | ForwardedHeaders.XForwardedHost };
         options.KnownNetworks.Clear(); options.KnownProxies.Clear();
         options.KnownProxies.Add(IPAddress.Parse(trusted ? "10.0.0.2" : "10.0.0.3"));
-        SmartAuthPolicy.CaptureConnection(c, options);
         IActionResult? result = null;
         await new ForwardedHeadersMiddleware(ctx => { result = f.Controller(ctx).Login(new("admin", Fixture.Password)); return Task.CompletedTask; },
             NullLoggerFactory.Instance, OptionsFactory.Create(options)).Invoke(c);
@@ -437,17 +449,7 @@ public sealed class WebSessionTests
         Assert.NotNull(f.Sessions.Authenticate(f.Context(cookie: Cookie(c))));
     }
 
-    [Fact]
-    public async Task CookieCannotAuthorizeRemoteBootstrapIssuance()
-    {
-        using var f = new Fixture();
-        var (cookie, session) = f.Login();
-        var context = f.Context("/api/setup/bootstrap-token", "POST", cookie);
-        context.Request.Headers[WebSessionSecurity.CsrfHeader] = session.CsrfToken;
-        Assert.False(await f.Invoke(context));
-        Assert.Equal(403, context.Response.StatusCode);
-        Assert.Equal("bootstrap_secret_required", ReadJson(context).GetProperty("error").GetString());
-    }
+
 
     [Fact]
     public void UnknownAlteredAndRevokedCookies_CannotAuthenticate()
@@ -508,7 +510,7 @@ public sealed class WebSessionTests
     }
 
     [Fact]
-    public async Task ConfiguredSetupSession_CanContinueWizard_ButCannotReadPrivateFeed()
+    public async Task AuthenticatedSession_DoesNotDependOnOnboardingCompletion()
     {
         using var f = new Fixture();
         f.Setup.ResetSetupCompleted();
@@ -518,9 +520,7 @@ public sealed class WebSessionTests
         Assert.True(await f.Invoke(setup));
         Assert.True(setup.Items.ContainsKey(WebSessionSecurity.SessionKey));
         var feed = f.Context("/api/feed/releases", cookie: cookie);
-        Assert.False(await f.Invoke(feed));
-        Assert.Equal(403, feed.Response.StatusCode);
-        Assert.Equal("setup_required", ReadJson(feed).GetProperty("error").GetString());
+        Assert.True(await f.Invoke(feed));
     }
 
     private static JsonElement ReadJson(DefaultHttpContext context)
@@ -537,6 +537,79 @@ public sealed class WebSessionTests
     private static string Basic(string user, string password) => "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes(user + ":" + password));
     private static string Cookie(HttpContext context) => context.Response.Headers.SetCookie.ToString().Split(';')[0];
 
+    [Fact]
+    public async Task PosterBurst_MeasuresAndBoundsPersistedActivityUpdates()
+    {
+        using var f = new Fixture(); var (cookie, _) = f.Login(); f.CountActivityUpdates();
+        f.Clock.Advance(TimeSpan.FromSeconds(1));
+        for (var i = 0; i < 200; i++) Assert.True(await f.Invoke(f.Context($"/api/posters/release/{i}", cookie: cookie)));
+        Console.WriteLine($"200 poster requests immediately after login: {f.ActivityUpdates()} session UPDATEs");
+        Assert.Equal(0, f.ActivityUpdates());
+        f.Clock.Advance(TimeSpan.FromSeconds(59));
+        for (var i = 0; i < 200; i++) Assert.True(await f.Invoke(f.Context($"/api/posters/release/{i}", cookie: cookie)));
+        Console.WriteLine($"200 poster requests at activity refresh boundary: {f.ActivityUpdates()} session UPDATEs");
+        Assert.Equal(1, f.ActivityUpdates());
+    }
+
+    [Fact]
+    public async Task ConcurrentPosterBurst_CoalescesWritesAndLogoutImmediatelyRejectsRemainder()
+    {
+        using var f = new Fixture(); var (cookie, _) = f.Login(); f.CountActivityUpdates();
+        f.Clock.Advance(TimeSpan.FromSeconds(60));
+        await Parallel.ForEachAsync(Enumerable.Range(0, 100), new ParallelOptions { MaxDegreeOfParallelism = 8 },
+            async (i, _) => Assert.True(await f.Invoke(f.Context($"/api/posters/release/{i}", cookie: cookie))));
+        f.Sessions.Revoke(f.Context(cookie: cookie));
+        await Parallel.ForEachAsync(Enumerable.Range(100, 100), new ParallelOptions { MaxDegreeOfParallelism = 8 }, async (i, _) =>
+        {
+            var context = f.Context($"/api/posters/release/{i}", cookie: cookie);
+            Assert.False(await f.Invoke(context)); Assert.Equal(401, context.Response.StatusCode);
+        });
+        Assert.Equal(1, f.ActivityUpdates());
+        var restarted = new WebSessionService(f.Db, f.Clock, f.Settings);
+        Assert.Null(restarted.Authenticate(f.Context(cookie: cookie)));
+        Console.WriteLine("Concurrent burst: 100 accepted, revoke, 100 rejected; 1 activity UPDATE");
+    }
+
+    [Fact]
+    public async Task ConcurrentPosterBurst_200ValidRequestsPerformOnlyOneDueUpdate()
+    {
+        using var f = new Fixture(); var (cookie, _) = f.Login(); f.CountActivityUpdates();
+        f.Clock.Advance(TimeSpan.FromSeconds(60));
+        await Parallel.ForEachAsync(Enumerable.Range(0, 200), new ParallelOptions { MaxDegreeOfParallelism = 8 },
+            async (i, _) => Assert.True(await f.Invoke(f.Context($"/api/posters/release/{i}", cookie: cookie))));
+        Assert.Equal(1, f.ActivityUpdates());
+        Console.WriteLine("200 concurrent poster requests: 1 persisted activity UPDATE");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ThrottledActivity_UsesPersistedIdleDeadlineAndSurvivesRestart(bool remember)
+    {
+        using var f = new Fixture(); var (cookie, initial) = f.Login(remember); f.CountActivityUpdates();
+        f.Clock.Advance(TimeSpan.FromSeconds(59));
+        var restarted = new WebSessionService(f.Db, f.Clock, f.Settings);
+        var active = Assert.IsType<WebSession>(restarted.Authenticate(f.Context(cookie: cookie)));
+        Assert.Equal(initial.ExpiresAt, active.ExpiresAt); // No fictitious renewal on a read.
+        Assert.Equal(0, f.ActivityUpdates());
+        f.Clock.Advance(TimeSpan.FromSeconds(1));
+        var renewed = Assert.IsType<WebSession>(restarted.Authenticate(f.Context(cookie: cookie)));
+        Assert.Equal(initial.ExpiresAt.AddSeconds(60), renewed.ExpiresAt);
+        Assert.Equal(1, f.ActivityUpdates());
+        f.Clock.Advance(TimeSpan.FromSeconds(remember ? WebSessionService.PersistentIdleSeconds : WebSessionService.IdleSeconds));
+        Assert.Null(new WebSessionService(f.Db, f.Clock, f.Settings).Authenticate(f.Context(cookie: cookie)));
+        Assert.Equal(1, f.ActivityUpdates());
+
+        // An access below the threshold never grants an unpersisted grace period.
+        var (secondCookie, secondInitial) = f.Login(remember);
+        f.Clock.Advance(TimeSpan.FromSeconds(59));
+        Assert.Equal(secondInitial.ExpiresAt,
+            restarted.Authenticate(f.Context(cookie: secondCookie))!.ExpiresAt);
+        f.Clock.Advance(TimeSpan.FromSeconds((remember ? WebSessionService.PersistentIdleSeconds : WebSessionService.IdleSeconds) - 59));
+        Assert.Null(restarted.Authenticate(f.Context(cookie: secondCookie)));
+        Assert.Equal(1, f.ActivityUpdates());
+    }
+
     private sealed class Fixture : IDisposable
     {
         internal const string Password = "WebSessionPassword123!";
@@ -551,11 +624,7 @@ public sealed class WebSessionTests
         internal Fixture()
         {
             Db = new(OptionsFactory.Create(new AppOptions { DataDir = root, DbFileName = "test.db" }));
-            using (var connection = Db.Open())
-            {
-                foreach (var file in new[] { "0006_app_settings.sql", "0059_web_sessions.sql" })
-                    connection.Execute(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Data", "Migrations", file)));
-            }
+            new MigrationsRunner(Db, NullLogger<MigrationsRunner>.Instance).Run();
             Settings = new(Db);
             Setup = new(Settings, cache);
             Sessions = new(Db, Clock, Settings);
@@ -576,7 +645,7 @@ public sealed class WebSessionTests
             context.Response.Body = new MemoryStream();
             return context;
         }
-        internal AuthController Controller(HttpContext context) => new(Settings, Setup, Sessions, Throttle)
+        internal AuthController Controller(HttpContext context) => new(Settings, Sessions, Throttle, new InitialAdminWindow(Clock, Clock.GetTimestamp()))
             { ControllerContext = new() { HttpContext = context } };
         internal (string Cookie, WebSession Session) Login(bool remember = false)
         {
@@ -591,9 +660,24 @@ public sealed class WebSessionTests
             var config = new ConfigurationBuilder().Build();
             var csrf = new AntiCsrfOriginMiddleware(_ => { called = true; return Task.CompletedTask; });
             var middleware = new BasicAuthMiddleware(ctx => csrf.InvokeAsync(ctx, config, NullLogger<AntiCsrfOriginMiddleware>.Instance), config);
-            await middleware.InvokeAsync(context, Settings, cache, Setup, new BootstrapTokenService(), Throttle,
+            await middleware.InvokeAsync(context, Settings, cache, Throttle,
                 NullLogger<BasicAuthMiddleware>.Instance, Sessions);
             return called;
+        }
+        internal void CountActivityUpdates()
+        {
+            using var c = Db.Open();
+            // Test-only instrumentation: count modified session rows, not WAL bytes.
+            c.Execute("""
+                CREATE TABLE fixture_session_writes(count INTEGER NOT NULL);
+                INSERT INTO fixture_session_writes VALUES(0);
+                CREATE TRIGGER fixture_session_touch AFTER UPDATE OF last_seen_ts ON web_sessions
+                BEGIN UPDATE fixture_session_writes SET count=count+1; END;
+                """);
+        }
+        internal long ActivityUpdates()
+        {
+            using var c = Db.Open(); return c.ExecuteScalar<long>("SELECT count FROM fixture_session_writes");
         }
         internal WebApplication Application()
         {
@@ -602,8 +686,8 @@ public sealed class WebSessionTests
             builder.Services.AddSingleton(Setup);
             builder.Services.AddSingleton(Sessions);
             builder.Services.AddSingleton(Throttle);
+            builder.Services.AddSingleton(new InitialAdminWindow(Clock, Clock.GetTimestamp()));
             builder.Services.AddSingleton<IMemoryCache>(cache);
-            builder.Services.AddSingleton<BootstrapTokenService>();
             builder.Services.AddScoped<RequireAuthFilter>();
             builder.Services.AddScoped<ApiErrorNormalizationFilter>();
             builder.Services.AddControllers(options =>

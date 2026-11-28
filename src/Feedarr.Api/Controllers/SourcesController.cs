@@ -159,6 +159,7 @@ public sealed class SourcesController : ControllerBase
         return Ok(new
         {
             id = src.Id,
+            sourceKind = src.SourceKind,
             name = src.Name,
             enabled = src.Enabled,
             torznabUrl = src.TorznabUrl,
@@ -257,6 +258,7 @@ public sealed class SourcesController : ControllerBase
     {
         var src = _sources.Get(id);
         if (src is null) return NotFound(new { error = "source not found" });
+        if (src.SourceKind == "rss") return BadRequest(new { error = "Test each RSS feed through api/sources/rss/test" });
 
         var req = new SourceTestRequestDto
         {
@@ -390,6 +392,8 @@ public sealed class SourcesController : ControllerBase
         if (src is null) return NotFound(new { error = "source not found" });
 
         var result = await _syncOrchestration.ExecuteManualSyncAsync(src, rssOnly ?? false, ct);
+        if (result.Error == SyncOrchestrationService.AlreadyRunningError)
+            return Conflict(new { ok = false, error = result.Error, message = "Synchronisation déjà en cours pour cette source." });
         if (result.Error == SsrfBlockedException.Code) throw new SsrfBlockedException();
         if (!result.Ok)
             return StatusCode(500, new { ok = false, error = "internal server error" });
@@ -424,6 +428,7 @@ public sealed class SourcesController : ControllerBase
     {
         var current = _sources.Get(id);
         if (current is null) return NotFound(new { error = "source not found" });
+        if (current.SourceKind == "rss") return BadRequest(new { error = "Use the RSS source configuration endpoint" });
 
         var name = string.IsNullOrWhiteSpace(dto.Name) ? current.Name : dto.Name!.Trim();
         var url = string.IsNullOrWhiteSpace(dto.TorznabUrl) ? current.TorznabUrl : dto.TorznabUrl!.Trim();

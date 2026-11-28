@@ -1,3 +1,4 @@
+import { posterThumbUrls } from "../../../utils/posterUrls.js";
 import React, { useMemo } from "react";
 import { CheckCircle, Image, ImageOff } from "lucide-react";
 import { useVirtualGrid } from "../hooks/useVirtualGrid.js";
@@ -27,10 +28,7 @@ function PosterViewCard({
     [item.titleClean, item.title]
   );
 
-  const thumbBase = item.id ? `/api/posters/release/${item.id}/thumb` : "";
-  const basePosterUrl = item.posterUrl
-    ? thumbBase ? `${thumbBase}/500` : item.posterUrl
-    : thumbBase ? `${thumbBase}/500` : "";
+  const { src: basePosterUrl, srcSet: thumbSrcset } = posterThumbUrls(item);
   const {
     posterSrc,
     imgError,
@@ -38,9 +36,6 @@ function PosterViewCard({
     handleImageLoad,
   } = usePosterRetryOn404(item.id, basePosterUrl);
 
-  const thumbSrcset = thumbBase
-    ? `${thumbBase}/342 342w, ${thumbBase}/500 500w, ${thumbBase}/780 780w`
-    : undefined;
 
   const indexer = String(indexerLabel || "").trim();
   const showIndexer = showIndexerPill && indexer;
@@ -229,7 +224,7 @@ function LibraryPoster({
   const { containerRef, rows, numCols, scrollMargin, virtualizer } = useVirtualGrid(
     items,
     cardSize,
-    { gap: GAP, cardHeightRatio: 1.5, titleAreaPx: 0, minColsFn: POSTER_MIN_COLS_FN },
+    { gap: GAP, cardHeightRatio: 1.5, titleAreaPx: 0, minColsFn: POSTER_MIN_COLS_FN, measureRows: true },
   );
 
   const scaleStyle = useMemo(
@@ -237,7 +232,7 @@ function LibraryPoster({
     [cardSize],
   );
 
-  const totalHeight = Math.max(0, virtualizer.getTotalSize() - scrollMargin);
+  const totalHeight = Math.max(0, virtualizer.getTotalSize());
 
   return (
     <div
@@ -251,6 +246,8 @@ function LibraryPoster({
         return (
           <div
             key={virtualRow.key}
+            data-index={virtualRow.index}
+            ref={virtualizer.measureElement}
             style={{
               position: "absolute",
               top: 0,

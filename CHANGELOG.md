@@ -1,5 +1,19 @@
 # Changelog
 
+## 3.0.0
+
+**Breaking change:** a fresh installation with a new empty data directory is required for legacy V1 users. In-place migration is unsupported. Preserve the old volume and image; see the transition guide.
+
+- V2 matching engine across supported media categories.
+- Administrator onboarding with a server-enforced five-minute initialization window; no bootstrap token or extra environment variable. Web sessions.
+- Encrypted configuration-only backups and transactional restore.
+- Opt-in historical maintenance, poster-store protection and SQLite metrics.
+- Release details, library, synchronization and performance improvements.
+- Hardened outbound security, Vite 7.3.8 and guarded Docker publication.
+- Refuse incompatible V1 SQLite data before migrations or data-volume writes, including Docker permission changes.
+
+[Full release notes](docs/release-3.0.0.md) · [Transition guide](docs/upgrade-v3.md)
+
 ## [2.5.5](https://github.com/Guizmos/Feedarr/compare/v2.5.4...v2.5.5) (2026-04-05)
 
 

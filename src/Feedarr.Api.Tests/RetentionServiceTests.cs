@@ -16,7 +16,7 @@ using OptionsFactory = Microsoft.Extensions.Options.Options;
 
 namespace Feedarr.Api.Tests;
 
-public sealed class RetentionServiceTests
+public sealed partial class RetentionServiceTests
 {
     // -------------------------------------------------------------------------
     // Fix 3: single GetPosterFilesForReleaseIds call for both deletion passes
@@ -148,11 +148,11 @@ public sealed class RetentionServiceTests
     }
 
     // -------------------------------------------------------------------------
-    // RetentionService: periodic full-scan GC
+    // RetentionService: store sweep belongs to autonomous/manual maintenance
     // -------------------------------------------------------------------------
 
     [Fact]
-    public void ApplyRetention_PeriodicFullScanGc_PurgesOrphanedStoreDirFromPosterUpdate()
+    public void ApplyRetention_DoesNotRunAutonomousStoreSweep()
     {
         using var context = new RetentionTestContext();
 
@@ -163,14 +163,16 @@ public sealed class RetentionServiceTests
         // from a poster update that was never cleaned up)
         var orphanPath = context.CreateStoreDirectory("tmdb-orphan");
 
-        // First call: _lastFullScanTs=0, so full-scan GC always runs immediately
+        // Synchronization keeps targeted cleanup but never launches a full store sweep.
         var (result, _, failedDeletes) = context.Service.ApplyRetention(
             context.SourceId, perCatLimit: 0, globalLimit: 0);
 
         Assert.Empty(result.DeletedReleaseIds);
         Assert.Equal(0, failedDeletes);
-        Assert.False(Directory.Exists(orphanPath),
-            "Orphaned store dir from a poster update should be purged by the periodic full-scan GC");
+        Assert.True(Directory.Exists(orphanPath));
+        var sweep = context.Service.CleanupProgressiveStores();
+        Assert.Equal(1, sweep.StoresDeleted);
+        Assert.False(Directory.Exists(orphanPath));
     }
 
     private sealed class RetentionTestContext : IDisposable
@@ -179,7 +181,7 @@ public sealed class RetentionServiceTests
         private readonly TestWebHostEnvironment _environment;
         private readonly Microsoft.Extensions.Options.IOptions<AppOptions> _options;
 
-        public RetentionTestContext(IPosterFileStore? fileStore = null)
+        public RetentionTestContext(IPosterFileStore? fileStore = null, IPosterThumbQueue? thumbQueue = null, Feedarr.Api.Services.Backup.BackupExecutionCoordinator? coordinator = null)
         {
             _workspace = new TestWorkspace();
             _environment = new TestWebHostEnvironment(_workspace.RootDir);
@@ -196,7 +198,7 @@ public sealed class RetentionServiceTests
             Activity = new ActivityRepository(Db, new BadgeSignal());
 
             var protection = new PassthroughProtectionService();
-            var settings = new SettingsRepository(Db, protection, NullLogger<SettingsRepository>.Instance);
+            var settings = Settings = new SettingsRepository(Db, protection, NullLogger<SettingsRepository>.Instance);
             var registry = new ExternalProviderRegistry();
             var instances = new ExternalProviderInstanceRepository(
                 Db,
@@ -223,7 +225,6 @@ public sealed class RetentionServiceTests
                 null!,
                 null!,
                 null!,
-                new PosterMatchCacheService(Db),
                 _options,
                 _environment,
                 new PosterMatchingOrchestrator(
@@ -233,9 +234,10 @@ public sealed class RetentionServiceTests
                     new AudioMatchingStrategy(),
                     new GenericMatchingStrategy()),
                 resolver,
-                NullLogger<PosterFetchService>.Instance);
+                NullLogger<PosterFetchService>.Instance, thumbQueue: thumbQueue, fileStore: fileStore);
 
-            Service = new RetentionService(Releases, Posters, fileStore ?? new PosterFileStore(), NullLogger<RetentionService>.Instance);
+            Coordinator = coordinator ?? new Feedarr.Api.Services.Backup.BackupExecutionCoordinator();
+            Service = new RetentionService(Releases, Posters, fileStore ?? new PosterFileStore(), NullLogger<RetentionService>.Instance, Coordinator);
 
             using var conn = Db.Open();
             var ts = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
@@ -253,6 +255,9 @@ public sealed class RetentionServiceTests
         public ActivityRepository Activity { get; }
         public PosterFetchService Posters { get; }
         public RetentionService Service { get; }
+        public SettingsRepository Settings { get; }
+        public MaintenanceLockService MaintenanceLock { get; } = new();
+        public Feedarr.Api.Services.Backup.BackupExecutionCoordinator Coordinator { get; }
         public long SourceId { get; }
 
         public long CreateRelease(string guid, long publishedAtTs, string posterFile, string? storeDir = null)
@@ -359,6 +364,11 @@ public sealed class RetentionServiceTests
             File.WriteAllBytes(path, new byte[] { 1, 2, 3, 4 });
             return path;
         }
+
+        public Feedarr.Api.Controllers.MaintenanceController CreateMaintenanceController() => new(
+            Db, Releases, Activity, null!, Posters, null!, null!, null!, null!, null!,
+            _options, _environment, MaintenanceLock,
+            NullLogger<Feedarr.Api.Controllers.MaintenanceController>.Instance);
 
         public void Dispose()
         {

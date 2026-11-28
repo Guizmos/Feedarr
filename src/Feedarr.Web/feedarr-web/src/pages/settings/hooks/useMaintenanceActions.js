@@ -1,5 +1,5 @@
-import { useCallback, useRef, useState } from "react";
-import { apiDelete, apiGet, apiPost, resolveApiUrl } from "../../../api/client.js";
+import { useCallback, useState } from "react";
+import { apiGet, apiPost } from "../../../api/client.js";
 import { triggerPosterPolling } from "../../../hooks/usePosterPollingService.js";
 
 export default function useMaintenanceActions() {
@@ -47,51 +47,6 @@ export default function useMaintenanceActions() {
   const [duplicatesPurgeOpen, setDuplicatesPurgeOpen] = useState(false);
   const [duplicatesPurgeLoading, setDuplicatesPurgeLoading] = useState(false);
 
-  // Backups
-  const [backupCreateOpen, setBackupCreateOpen] = useState(false);
-  const [backupCreateLoading, setBackupCreateLoading] = useState(false);
-  const [backups, setBackups] = useState([]);
-  const [backupsLoading, setBackupsLoading] = useState(false);
-  const [backupDownloadName, setBackupDownloadName] = useState("");
-  const [backupRestoreOpen, setBackupRestoreOpen] = useState(false);
-  const [backupRestoreTarget, setBackupRestoreTarget] = useState(null);
-  const [backupRestoreLoading, setBackupRestoreLoading] = useState(false);
-  const [backupRestorePreview, setBackupRestorePreview] = useState(null);
-  const [backupRestorePreviewLoading, setBackupRestorePreviewLoading] = useState(false);
-  const [backupDeleteOpen, setBackupDeleteOpen] = useState(false);
-  const [backupDeleteTarget, setBackupDeleteTarget] = useState(null);
-  const [backupDeleteLoading, setBackupDeleteLoading] = useState(false);
-  const [backupError, setBackupError] = useState("");
-  const [backupNotice, setBackupNotice] = useState("");
-  const [backupState, setBackupState] = useState(null);
-  const backupRestorePreviewRequestRef = useRef(0);
-  const restartRequired = !!backupState?.needsRestart;
-  const backupLockedByRestartMessage = "Redemarrage requis apres restauration. Action impossible avant redemarrage.";
-
-  // Load backups
-  const loadBackups = useCallback(async () => {
-    setBackupsLoading(true);
-    setBackupError("");
-    try {
-      const list = await apiGet("/api/system/backups");
-      setBackups(Array.isArray(list) ? list : []);
-    } catch (e) {
-      setBackupError(e?.message || "Erreur chargement backups");
-      setBackups([]);
-    } finally {
-      setBackupsLoading(false);
-    }
-  }, []);
-
-  const loadBackupState = useCallback(async () => {
-    try {
-      const state = await apiGet("/api/system/backups/state");
-      setBackupState(state || null);
-    } catch {
-      // no-op: state is optional for UX
-    }
-  }, []);
-
   // Load stats
   const loadStats = useCallback(async () => {
     setStatsLoading(true);
@@ -124,7 +79,7 @@ export default function useMaintenanceActions() {
   async function handlePurgeLogs() {
     setPurgeLogsLoading(true);
     try {
-      await apiPost("/api/activity/purge", {});
+      await apiPost("/api/activity/purge?scope=logs", {});
       setPurgeLogsOpen(false);
     } catch (e) {
       throw new Error(e?.message || "Erreur purge logs");
@@ -243,207 +198,6 @@ export default function useMaintenanceActions() {
     }
   }
 
-  // Backup create functions
-  function openBackupCreate() {
-    if (restartRequired || backupState?.isBusy) return;
-    setBackupCreateOpen(true);
-  }
-
-  function closeBackupCreate() {
-    if (backupCreateLoading) return;
-    setBackupCreateOpen(false);
-  }
-
-  async function handleBackupCreate() {
-    if (backupState?.isBusy) return;
-    if (restartRequired) {
-      setBackupError(backupLockedByRestartMessage);
-      return;
-    }
-    setBackupCreateLoading(true);
-    setBackupError("");
-    setBackupNotice("");
-    try {
-      await apiPost("/api/system/backups", {});
-      setBackupCreateOpen(false);
-      await loadBackups();
-      await loadBackupState();
-      setBackupNotice("Sauvegarde créée avec succès.");
-    } catch (e) {
-      setBackupError(e?.message || "Erreur sauvegarde");
-    } finally {
-      setBackupCreateLoading(false);
-    }
-  }
-
-  // Backup download
-  async function handleBackupDownload(name) {
-    if (restartRequired) {
-      setBackupError(backupLockedByRestartMessage);
-      return;
-    }
-    setBackupDownloadName(name);
-    setBackupError("");
-    setBackupNotice("");
-    try {
-      const response = await fetch(
-        resolveApiUrl(`/api/system/backups/${encodeURIComponent(name)}/download`),
-        { method: "GET", credentials: "include" }
-      );
-      if (!response.ok) {
-        const ct = response.headers.get("content-type") || "";
-        if (ct.includes("application/json")) {
-          let msg = "";
-          try {
-            const payload = await response.json();
-            msg = payload?.error || payload?.message || "";
-          } catch {
-            // keep default empty message
-          }
-          throw new Error(msg ? `HTTP ${response.status} - ${msg}` : `HTTP ${response.status}`);
-        }
-
-        const text = await response.text();
-        const cleaned = String(text || "").replace(/\s+/g, " ").trim();
-        throw new Error(cleaned ? `HTTP ${response.status} - ${cleaned.slice(0, 180)}` : `HTTP ${response.status}`);
-      }
-
-      const blob = await response.blob();
-      const url = window.URL.createObjectURL(blob);
-      let a;
-      try {
-        a = document.createElement("a");
-        a.href = url;
-        a.download = name;
-        document.body.appendChild(a);
-        a.click();
-        setBackupNotice("Téléchargement terminé.");
-      } finally {
-        window.URL.revokeObjectURL(url);
-        if (a && document.body.contains(a)) document.body.removeChild(a);
-      }
-    } catch (e) {
-      setBackupError(e?.message || "Erreur telechargement backup");
-    } finally {
-      setBackupDownloadName("");
-    }
-  }
-
-  // Backup restore functions
-  const loadBackupRestorePreview = useCallback(async (name) => {
-    const requestId = ++backupRestorePreviewRequestRef.current;
-    setBackupRestorePreviewLoading(true);
-    setBackupRestorePreview(null);
-    try {
-      const res = await apiPost(
-        `/api/system/backups/${encodeURIComponent(name)}/restore`,
-        {}
-      );
-      if (backupRestorePreviewRequestRef.current !== requestId) return;
-      setBackupRestorePreview(res || null);
-    } catch (e) {
-      if (backupRestorePreviewRequestRef.current !== requestId) return;
-      setBackupError(e?.message || "Erreur analyse sauvegarde");
-      setBackupRestorePreview(null);
-    } finally {
-      if (backupRestorePreviewRequestRef.current === requestId) {
-        setBackupRestorePreviewLoading(false);
-      }
-    }
-  }, []);
-
-  function openBackupRestore(item) {
-    if (restartRequired || backupState?.isBusy) return;
-    backupRestorePreviewRequestRef.current += 1;
-    setBackupError("");
-    setBackupNotice("");
-    setBackupRestoreTarget(item);
-    setBackupRestorePreview(null);
-    setBackupRestorePreviewLoading(false);
-    setBackupRestoreOpen(true);
-    void loadBackupRestorePreview(item.name);
-  }
-
-  function closeBackupRestore() {
-    if (backupRestoreLoading) return;
-    backupRestorePreviewRequestRef.current += 1;
-    setBackupRestoreOpen(false);
-    setBackupRestoreTarget(null);
-    setBackupRestorePreview(null);
-    setBackupRestorePreviewLoading(false);
-  }
-
-  async function handleBackupRestore() {
-    if (!backupRestoreTarget) return;
-    if (backupState?.isBusy) return;
-    if (backupRestorePreviewLoading || !backupRestorePreview?.dryRun) return;
-    if (restartRequired) {
-      setBackupError(backupLockedByRestartMessage);
-      return;
-    }
-    setBackupRestoreLoading(true);
-    setBackupError("");
-    setBackupNotice("");
-    try {
-      const res = await apiPost(
-        `/api/system/backups/${encodeURIComponent(backupRestoreTarget.name)}/restore?confirm=true`,
-        {}
-      );
-      const notices = [];
-      if (res?.needsRestart) {
-        notices.push("Restauration terminée. Redémarrage de l'application requis.");
-      } else {
-        notices.push("Restauration terminée.");
-      }
-      if (res?.warning) notices.push(res.warning);
-      setBackupNotice(notices.join(" "));
-      setBackupRestoreOpen(false);
-      setBackupRestoreTarget(null);
-      setBackupRestorePreview(null);
-      await loadBackups();
-      await loadBackupState();
-    } catch (e) {
-      setBackupError(e?.message || "Erreur restauration backup");
-    } finally {
-      setBackupRestoreLoading(false);
-    }
-  }
-
-  // Backup delete functions
-  function openBackupDelete(item) {
-    if (restartRequired || backupState?.isBusy) return;
-    setBackupDeleteTarget(item);
-    setBackupDeleteOpen(true);
-  }
-
-  function closeBackupDelete() {
-    setBackupDeleteOpen(false);
-    setBackupDeleteTarget(null);
-  }
-
-  async function handleBackupDelete() {
-    if (!backupDeleteTarget) return;
-    if (backupState?.isBusy) return;
-    if (restartRequired) {
-      setBackupError(backupLockedByRestartMessage);
-      return;
-    }
-    setBackupDeleteLoading(true);
-    setBackupError("");
-    setBackupNotice("");
-    try {
-      await apiDelete(`/api/system/backups/${encodeURIComponent(backupDeleteTarget.name)}`);
-      closeBackupDelete();
-      await loadBackups();
-      await loadBackupState();
-      setBackupNotice("Sauvegarde supprimée.");
-    } catch (e) {
-      setBackupError(e?.message || "Erreur suppression backup");
-    } finally {
-      setBackupDeleteLoading(false);
-    }
-  }
-
   return {
     // Cache
     clearCacheLoading,
@@ -499,34 +253,5 @@ export default function useMaintenanceActions() {
     setDuplicatesPurgeOpen,
     duplicatesPurgeLoading,
     handlePurgeDuplicates,
-    // Backups
-    backups,
-    backupsLoading,
-    backupError,
-    backupNotice,
-    backupState,
-    loadBackups,
-    loadBackupState,
-    backupCreateOpen,
-    backupCreateLoading,
-    openBackupCreate,
-    closeBackupCreate,
-    handleBackupCreate,
-    backupDownloadName,
-    handleBackupDownload,
-    backupRestoreOpen,
-    backupRestoreTarget,
-    backupRestoreLoading,
-    backupRestorePreview,
-    backupRestorePreviewLoading,
-    openBackupRestore,
-    closeBackupRestore,
-    handleBackupRestore,
-    backupDeleteOpen,
-    backupDeleteTarget,
-    backupDeleteLoading,
-    openBackupDelete,
-    closeBackupDelete,
-    handleBackupDelete,
   };
 }

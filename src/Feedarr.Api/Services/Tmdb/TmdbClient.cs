@@ -8,9 +8,9 @@ using Feedarr.Api.Services;
 
 namespace Feedarr.Api.Services.Tmdb;
 
-public sealed class TmdbClient
+public sealed partial class TmdbClient : IDisposable
 {
-    public sealed record SearchResult(int TmdbId, string Title, string? OriginalTitle, string? PosterPath, string MediaType, int? Year, string? OriginalLanguage);
+    public sealed record SearchResult(int TmdbId, string Title, string? OriginalTitle, string? PosterPath, string MediaType, int? Year, string? OriginalLanguage, string? Overview = null);
     public sealed record DetailsResult(
         string? Title,
         string? Overview,
@@ -22,7 +22,11 @@ public sealed class TmdbClient
         int? Votes,
         string? Directors,
         string? Writers,
-        string? Cast);
+        string? Cast,
+        string? PosterPath = null);
+
+    private readonly Feedarr.Api.Services.Matching.ProviderResponseCache _matchingResponses = new();
+    public void Dispose() => _matchingResponses.Dispose();
 
     private readonly HttpClient _http;
     private readonly SettingsRepository _settings;
@@ -80,14 +84,19 @@ public sealed class TmdbClient
         return s.Length > 200 ? s[..200] : s;
     }
 
-    private async Task<T?> GetJsonAsync<T>(string relativeUrl, CancellationToken ct)
+    private async Task<T?> GetJsonAsync<T>(string relativeUrl, CancellationToken ct, bool disableRetries = false)
     {
         var recorded = false;
         var sw = Stopwatch.StartNew();
 
         try
         {
-            using var resp = await _http.GetAsync(relativeUrl, ct).ConfigureAwait(false);            var ok = resp.IsSuccessStatusCode;
+            using var request = disableRetries ? new HttpRequestMessage(HttpMethod.Get, relativeUrl) : null;
+            if (request is not null) request.Options.Set(Feedarr.Api.Services.Resilience.TransientHttpRetryHandler.DisableRetries, true);
+            using var resp = request is null
+                ? await _http.GetAsync(relativeUrl, ct).ConfigureAwait(false)
+                : await _http.SendAsync(request, ct).ConfigureAwait(false);
+            var ok = resp.IsSuccessStatusCode;
             _stats.RecordTmdb(ok, sw.ElapsedMilliseconds);
             recorded = true;
             if (!ok) resp.EnsureSuccessStatusCode();
@@ -228,23 +237,40 @@ public sealed class TmdbClient
     /// Picks a poster path with language priority based on UI media-info settings,
     /// then common fallbacks, then language-agnostic posters.
     /// </summary>
-    public async Task<string?> GetPreferredPosterPathAsync(int tmdbId, string mediaType, CancellationToken ct)
+    internal sealed record PreferredPoster(string? Path, string? Language);
+    internal string PreferredPosterLanguage => UiLanguageCatalog.GetMediaInfoIso639_1(GetMediaInfoLanguage());
+
+    public async Task<string?> GetPreferredPosterPathAsync(int tmdbId, string mediaType, CancellationToken ct, bool verifyIdentity = false)
+        => (await GetPreferredPosterAsync(tmdbId, mediaType, ct, verifyIdentity).ConfigureAwait(false)).Path;
+
+    internal async Task<PreferredPoster> GetPreferredPosterAsync(int tmdbId, string mediaType, CancellationToken ct,
+        bool verifyIdentity = true, bool forceRefresh = false)
+    {
+        if (forceRefresh) return await GetPreferredPosterCoreAsync(tmdbId, mediaType, ct, verifyIdentity).ConfigureAwait(false);
+        var credential = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(TryGetApiKey() ?? "")));
+        return await _matchingResponses.GetAsync($"preferred-image:{credential}:{mediaType}:{tmdbId}:{PreferredPosterLanguage}:{verifyIdentity}",
+            async token => (PreferredPoster?)await GetPreferredPosterCoreAsync(tmdbId, mediaType, token, verifyIdentity).ConfigureAwait(false), value => value.Path is not null, ct).ConfigureAwait(false) ?? new(null, null);
+    }
+
+    private async Task<PreferredPoster> GetPreferredPosterCoreAsync(int tmdbId, string mediaType, CancellationToken ct, bool verifyIdentity = false)
     {
         var key = TryGetApiKey();
-        if (string.IsNullOrWhiteSpace(key)) return null;
-        if (tmdbId <= 0) return null;
+        if (string.IsNullOrWhiteSpace(key)) return new(null, null);
+        if (tmdbId <= 0) return new(null, null);
 
         var kind = mediaType == "series" ? "tv" : "movie";
         var posterLanguagePriority = UiLanguageCatalog.BuildPosterLanguagePriority(GetMediaInfoLanguage());
         var includeImageLanguage = string.Join(",", posterLanguagePriority);
         var url = $"{kind}/{tmdbId}/images?api_key={Uri.EscapeDataString(key)}&include_image_language={Uri.EscapeDataString(includeImageLanguage)}";
-        var data = await GetJsonAsync<ImagesResponse>(url, ct).ConfigureAwait(false);        var posters = data?.Posters?
+        var data = await GetJsonAsync<ImagesResponse>(url, ct).ConfigureAwait(false);
+        if (verifyIdentity && (data is null || !MatchesResponseIdentity(data.Id, tmdbId))) throw new InvalidDataException("tmdb_images_identity_mismatch");
+        var posters = data?.Posters?
             .Where(x => !string.IsNullOrWhiteSpace(x.FilePath))
             .OrderByDescending(x => x.VoteCount)
             .ThenByDescending(x => x.VoteAverage)
             .ThenByDescending(x => x.Width * x.Height)
             .ToList();
-        if (posters is null || posters.Count == 0) return null;
+        if (posters is null || posters.Count == 0) return new(null, null);
 
         static bool IsLang(ImageItem item, string lang)
             => string.Equals((item.Iso639_1 ?? "").Trim(), lang, StringComparison.OrdinalIgnoreCase);
@@ -259,13 +285,13 @@ public sealed class TmdbClient
 
             var match = posters.FirstOrDefault(x => IsLang(x, language));
             if (!string.IsNullOrWhiteSpace(match?.FilePath))
-                return match.FilePath;
+                return new(match.FilePath, match.Iso639_1);
         }
 
         var noLang = posters.FirstOrDefault(IsNoLang);
-        if (!string.IsNullOrWhiteSpace(noLang?.FilePath)) return noLang.FilePath;
+        if (!string.IsNullOrWhiteSpace(noLang?.FilePath)) return new(noLang.FilePath, "null");
 
-        return posters.FirstOrDefault()?.FilePath;
+        return new(posters.FirstOrDefault()?.FilePath, posters.FirstOrDefault()?.Iso639_1);
     }
 
     // --------- Backdrops (banner) ----------
@@ -344,7 +370,13 @@ public sealed class TmdbClient
     }
 
     // --------- Details (Overview/Genres/etc) ----------
-    public async Task<DetailsResult?> GetMovieDetailsAsync(int tmdbId, CancellationToken ct)
+    public Task<DetailsResult?> GetMovieDetailsAsync(int tmdbId, CancellationToken ct)
+        => GetMovieDetailsCoreAsync(tmdbId, ct, false);
+
+    internal Task<DetailsResult?> GetMoviePublicationDetailsAsync(int tmdbId, CancellationToken ct, bool forceRefresh = false)
+        => GetPublicationDetailsAsync(tmdbId, "movie", ct, forceRefresh);
+
+    private async Task<DetailsResult?> GetMovieDetailsCoreAsync(int tmdbId, CancellationToken ct, bool verifyIdentity, Action? identityVerified = null)
     {
         var key = TryGetApiKey();
         if (string.IsNullOrWhiteSpace(key)) return null;
@@ -362,7 +394,12 @@ public sealed class TmdbClient
             return null;
         }
         if (r is null) return null;
-        var credits = await GetMovieCreditsAsync(tmdbId, mediaInfoLanguage, ct).ConfigureAwait(false);
+        if (verifyIdentity && (!MatchesResponseIdentity(r.Id, tmdbId) ||
+            (r.MediaType is { } media && (media.ValueKind != JsonValueKind.String || media.GetString() != "movie"))))
+            throw new InvalidDataException("tmdb_details_identity_mismatch");
+        if (verifyIdentity && !string.IsNullOrWhiteSpace(r.Title)) identityVerified?.Invoke();
+        var credits = await GetMovieCreditsAsync(tmdbId, mediaInfoLanguage, ct, verifyIdentity).ConfigureAwait(false);
+        if (verifyIdentity && credits is null) throw new InvalidDataException("tmdb_credits_unavailable");
         return new DetailsResult(
             r.Title?.Trim(),
             r.Overview?.Trim(),
@@ -374,11 +411,34 @@ public sealed class TmdbClient
             r.VoteCount > 0 ? r.VoteCount : null,
             credits?.Directors,
             credits?.Writers,
-            credits?.Cast
+            credits?.Cast,
+            r.PosterPath
         );
     }
 
-    public async Task<DetailsResult?> GetTvDetailsAsync(int tmdbId, CancellationToken ct)
+    public Task<DetailsResult?> GetTvDetailsAsync(int tmdbId, CancellationToken ct)
+        => GetTvDetailsCoreAsync(tmdbId, ct, false);
+
+    internal Task<DetailsResult?> GetTvPublicationDetailsAsync(int tmdbId, CancellationToken ct, bool forceRefresh = false)
+        => GetPublicationDetailsAsync(tmdbId, "tv", ct, forceRefresh);
+
+    // Report existence/type before credits: a later metadata failure must never
+    // send an authoritative RSS identity back through textual selection.
+    internal Task<DetailsResult?> GetRssPublicationDetailsAsync(int id, string type, CancellationToken ct, Action identityVerified)
+        => type == "tv" ? GetTvDetailsCoreAsync(id, ct, true, identityVerified) : GetMovieDetailsCoreAsync(id, ct, true, identityVerified);
+
+    private Task<DetailsResult?> GetPublicationDetailsAsync(int id, string type, CancellationToken ct, bool forceRefresh)
+    {
+        Task<DetailsResult?> Fetch(CancellationToken token) => type == "tv"
+            ? GetTvDetailsCoreAsync(id, token, true, allowEvidenceReuse: !forceRefresh) : GetMovieDetailsCoreAsync(id, token, true);
+        if (forceRefresh) return Fetch(ct);
+        var credential = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(GetApiKeyOrThrow())));
+        // Localized details + credits have already passed their identity checks. Never
+        // substitute the unlocalized/incomplete TV search evidence for this snapshot.
+        return _matchingResponses.GetAsync($"publication:{credential}:{type}:{id}:{GetMediaInfoLanguage()}", Fetch, details => !string.IsNullOrWhiteSpace(details.Title), ct);
+    }
+
+    private async Task<DetailsResult?> GetTvDetailsCoreAsync(int tmdbId, CancellationToken ct, bool verifyIdentity, Action? identityVerified = null, bool allowEvidenceReuse = false)
     {
         var key = TryGetApiKey();
         if (string.IsNullOrWhiteSpace(key)) return null;
@@ -389,14 +449,20 @@ public sealed class TmdbClient
         TvDetailsResponse? r;
         try
         {
-            r = await GetJsonAsync<TvDetailsResponse>(url, ct).ConfigureAwait(false);
+            var evidence = allowEvidenceReuse ? PublicationTvEvidence(tmdbId) : null;
+            r = evidence ?? await GetJsonAsync<TvDetailsResponse>(url, ct).ConfigureAwait(false);
         }
         catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.NotFound)
         {
             return null;
         }
         if (r is null) return null;
-        var credits = await GetTvCreditsAsync(tmdbId, mediaInfoLanguage, ct).ConfigureAwait(false);
+        if (verifyIdentity && (!MatchesResponseIdentity(r.Id, tmdbId) ||
+            (r.MediaType is { } media && (media.ValueKind != JsonValueKind.String || media.GetString() != "tv"))))
+            throw new InvalidDataException("tmdb_details_identity_mismatch");
+        if (verifyIdentity && !string.IsNullOrWhiteSpace(r.Name)) identityVerified?.Invoke();
+        var credits = await GetTvCreditsAsync(tmdbId, mediaInfoLanguage, ct, verifyIdentity).ConfigureAwait(false);
+        if (verifyIdentity && credits is null) throw new InvalidDataException("tmdb_credits_unavailable");
         var runtime = r.EpisodeRunTime?.FirstOrDefault(x => x > 0);
         return new DetailsResult(
             r.Name?.Trim(),
@@ -409,19 +475,29 @@ public sealed class TmdbClient
             r.VoteCount > 0 ? r.VoteCount : null,
             credits?.Directors,
             credits?.Writers,
-            credits?.Cast
+            credits?.Cast,
+            r.PosterPath
         );
     }
 
     // DTOs TMDB (snake_case)
     private sealed class SearchResponse
     {
+        // JsonElement avoids changing historical deserialization/error behavior for malformed metadata.
+        [JsonPropertyName("page")] public JsonElement? Page { get; set; }
+        [JsonPropertyName("total_pages")] public JsonElement? TotalPages { get; set; }
+        [JsonPropertyName("total_results")] public JsonElement? TotalResults { get; set; }
+
         [JsonPropertyName("results")]
         public List<SearchItem>? Results { get; set; }
     }
 
     private sealed class SearchItem
     {
+        [JsonPropertyName("overview")]
+        public string? Overview { get; set; }
+        [JsonPropertyName("media_type")]
+        public JsonElement? MediaType { get; set; }
         [JsonPropertyName("id")]
         public int Id { get; set; }
 
@@ -470,6 +546,7 @@ public sealed class TmdbClient
 
     private sealed class ImagesResponse
     {
+        [JsonPropertyName("id")] public JsonElement? Id { get; set; }
         [JsonPropertyName("backdrops")]
         public List<ImageItem>? Backdrops { get; set; }
 
@@ -500,6 +577,9 @@ public sealed class TmdbClient
 
     private sealed class MovieDetailsResponse
     {
+        [JsonPropertyName("poster_path")] public string? PosterPath { get; set; }
+        [JsonPropertyName("id")] public JsonElement? Id { get; set; }
+        [JsonPropertyName("media_type")] public JsonElement? MediaType { get; set; }
         [JsonPropertyName("title")]
         public string? Title { get; set; }
 
@@ -527,6 +607,10 @@ public sealed class TmdbClient
 
     private sealed class TvDetailsResponse
     {
+        [JsonPropertyName("poster_path")] public string? PosterPath { get; set; }
+        [JsonPropertyName("media_type")]
+        public JsonElement? MediaType { get; set; }
+        [JsonPropertyName("id")] public JsonElement? Id { get; set; }
         [JsonPropertyName("name")]
         public string? Name { get; set; }
 
@@ -562,6 +646,7 @@ public sealed class TmdbClient
 
     private sealed class CreditsResponse
     {
+        [JsonPropertyName("id")] public JsonElement? Id { get; set; }
         [JsonPropertyName("cast")]
         public List<CastItem>? Cast { get; set; }
 
@@ -587,6 +672,9 @@ public sealed class TmdbClient
         public string? Job { get; set; }
     }
 
+    private static bool MatchesResponseIdentity(JsonElement? element, int expected)
+        => element is { ValueKind: JsonValueKind.Number } value && value.TryGetInt32(out var id) && id == expected;
+
     private static int? ExtractYear(string? date)
     {
         if (string.IsNullOrWhiteSpace(date)) return null;
@@ -604,7 +692,7 @@ public sealed class TmdbClient
         return names.Count == 0 ? null : string.Join(", ", names);
     }
 
-    private async Task<CreditsResult?> GetMovieCreditsAsync(int tmdbId, string mediaInfoLanguage, CancellationToken ct)
+    private async Task<CreditsResult?> GetMovieCreditsAsync(int tmdbId, string mediaInfoLanguage, CancellationToken ct, bool verifyIdentity = false)
     {
         var key = TryGetApiKey();
         if (string.IsNullOrWhiteSpace(key)) return null;
@@ -621,6 +709,7 @@ public sealed class TmdbClient
             return null;
         }
         if (r is null) return null;
+        if (verifyIdentity && !MatchesResponseIdentity(r.Id, tmdbId)) throw new InvalidDataException("tmdb_credits_identity_mismatch");
 
         var directors = r.Crew?
             .Where(x => string.Equals(x.Job, "Director", StringComparison.OrdinalIgnoreCase))
@@ -654,7 +743,7 @@ public sealed class TmdbClient
         );
     }
 
-    private async Task<CreditsResult?> GetTvCreditsAsync(int tmdbId, string mediaInfoLanguage, CancellationToken ct)
+    private async Task<CreditsResult?> GetTvCreditsAsync(int tmdbId, string mediaInfoLanguage, CancellationToken ct, bool verifyIdentity = false)
     {
         var key = TryGetApiKey();
         if (string.IsNullOrWhiteSpace(key)) return null;
@@ -671,6 +760,8 @@ public sealed class TmdbClient
             return null;
         }
         if (r is null) return null;
+
+        if (verifyIdentity && !MatchesResponseIdentity(r.Id, tmdbId)) throw new InvalidDataException("tmdb_credits_identity_mismatch");
 
         var directors = r.Crew?
             .Where(x => string.Equals(x.Job, "Creator", StringComparison.OrdinalIgnoreCase)
@@ -721,7 +812,8 @@ public sealed class TmdbClient
             url += $"&language={Uri.EscapeDataString(language)}";
         if (year is >= 1800 and <= 2100) url += $"&year={year.Value}";
 
-        var r = await GetJsonAsync<SearchResponse>(url, ct).ConfigureAwait(false);        if (r?.Results is null) return new List<SearchResult>();
+        var r = await GetJsonAsync<SearchResponse>(url, ct).ConfigureAwait(false);
+        if (r?.Results is null) return new List<SearchResult>();
 
         return r.Results
             .Where(x => x.Id > 0)
@@ -756,7 +848,8 @@ public sealed class TmdbClient
             url += $"&language={Uri.EscapeDataString(language)}";
         if (year is >= 1800 and <= 2100) url += $"&first_air_date_year={year.Value}";
 
-        var r = await GetJsonAsync<SearchResponse>(url, ct).ConfigureAwait(false);        if (r?.Results is null) return new List<SearchResult>();
+        var r = await GetJsonAsync<SearchResponse>(url, ct).ConfigureAwait(false);
+        if (r?.Results is null) return new List<SearchResult>();
 
         return r.Results
             .Where(x => x.Id > 0)

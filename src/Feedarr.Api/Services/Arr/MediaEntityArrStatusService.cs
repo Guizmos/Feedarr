@@ -110,19 +110,14 @@ public sealed class MediaEntityArrStatusService
 
     private List<MediaEntityArrStatusRow> RefreshEntityStatusesInternal(IEnumerable<long> entityIds, long now)
     {
+        using var publication = _releases.PosterLifecycle.EnterPublication();
         var list = entityIds.Distinct().ToArray();
         if (list.Length == 0) return new List<MediaEntityArrStatusRow>();
 
         var entities = _entities.GetByIds(list);
         if (entities.Count == 0) return new List<MediaEntityArrStatusRow>();
 
-        var rows = ComputeStatuses(entities, now);
-        if (rows.Count > 0)
-        {
-            _statusRepo.UpsertMany(rows);
-        }
-
-        return rows;
+        return _statusRepo.UpsertMany(ComputeStatuses(entities, now));
     }
 
     private List<MediaEntityArrStatusRow> ComputeStatuses(List<MediaEntityInfo> entities, long now)
@@ -131,19 +126,26 @@ public sealed class MediaEntityArrStatusService
             .Select(e => new EntityWork
             {
                 Entity = e,
-                MediaType = ResolveMediaType(e.UnifiedCategory),
+                MediaType = e.TmdbMediaType == "tv" ? "series" : e.TmdbMediaType ?? ResolveMediaType(e.UnifiedCategory),
                 NormalizedTitle = TitleNormalizer.NormalizeTitleStrict(e.TitleClean)
             })
             .ToList();
 
+        var libraries = _library.GetSyncStatus();
+        var sonarrReady = LibraryReady(libraries, "sonarr", now);
+        var radarrReady = LibraryReady(libraries, "radarr", now);
+        works.RemoveAll(work => !(work.AllowSeriesMatch && sonarrReady)
+            && !(work.AllowMovieMatch && radarrReady));
+        if (works.Count == 0) return [];
+
         var tmdbIds = works
-            .Where(w => w.Entity.TmdbId.HasValue && w.Entity.TmdbId.Value > 0 && w.AllowMovieMatch)
+            .Where(w => w.Entity.TmdbId.HasValue && w.Entity.TmdbId.Value > 0 && radarrReady && w.AllowMovieMatch)
             .Select(w => w.Entity.TmdbId!.Value)
             .Distinct()
             .ToArray();
 
         var tvdbIds = works
-            .Where(w => w.Entity.TvdbId.HasValue && w.Entity.TvdbId.Value > 0 && w.AllowSeriesMatch)
+            .Where(w => w.Entity.TvdbId.HasValue && w.Entity.TvdbId.Value > 0 && sonarrReady && w.AllowSeriesMatch)
             .Select(w => w.Entity.TvdbId!.Value)
             .Distinct()
             .ToArray();
@@ -160,13 +162,13 @@ public sealed class MediaEntityArrStatusService
             .ToDictionary(g => g.Key, g => g.First());
 
         var titleMovieCandidates = _library.FindMoviesByNormalizedTitles(
-            works.Where(w => w.NeedsTitleFallback && w.AllowMovieMatch)
+            works.Where(w => w.NeedsTitleFallback && radarrReady && w.AllowMovieMatch)
                  .Select(w => w.NormalizedTitle)
                  .Where(t => !string.IsNullOrWhiteSpace(t))
                  .Select(t => t!)
         );
         var titleSeriesCandidates = _library.FindSeriesByNormalizedTitles(
-            works.Where(w => w.NeedsTitleFallback && w.AllowSeriesMatch)
+            works.Where(w => w.NeedsTitleFallback && sonarrReady && w.AllowSeriesMatch)
                  .Select(w => w.NormalizedTitle)
                  .Where(t => !string.IsNullOrWhiteSpace(t))
                  .Select(t => t!)
@@ -185,6 +187,7 @@ public sealed class MediaEntityArrStatusService
         foreach (var work in works)
         {
             var entity = work.Entity;
+            var incomplete = (work.AllowSeriesMatch && !sonarrReady) || (work.AllowMovieMatch && !radarrReady);
             var row = new MediaEntityArrStatusRow
             {
                 EntityId = entity.Id,
@@ -193,13 +196,16 @@ public sealed class MediaEntityArrStatusService
                 SonarrUrl = null,
                 RadarrUrl = null,
                 CheckedAtTs = now,
-                MatchMethod = "none",
+                // Only a complete negative can become retention-eligible ("none").
+                MatchMethod = incomplete ? "partial" : "none",
+                PreserveSonarr = !sonarrReady,
+                PreserveRadarr = !radarrReady,
                 SonarrItemId = null,
                 RadarrItemId = null
             };
 
             var matchedById = false;
-            if (entity.TvdbId.HasValue && entity.TvdbId.Value > 0 && work.AllowSeriesMatch)
+            if (entity.TvdbId.HasValue && entity.TvdbId.Value > 0 && sonarrReady && work.AllowSeriesMatch)
             {
                 if (seriesByTvdb.TryGetValue(entity.TvdbId.Value, out var series))
                 {
@@ -212,7 +218,7 @@ public sealed class MediaEntityArrStatusService
                 }
             }
 
-            if (entity.TmdbId.HasValue && entity.TmdbId.Value > 0 && work.AllowMovieMatch)
+            if (entity.TmdbId.HasValue && entity.TmdbId.Value > 0 && radarrReady && work.AllowMovieMatch)
             {
                 if (movieByTmdb.TryGetValue(entity.TmdbId.Value, out var movie))
                 {
@@ -227,7 +233,7 @@ public sealed class MediaEntityArrStatusService
 
             if (!matchedById && work.NeedsTitleFallback && !string.IsNullOrWhiteSpace(work.NormalizedTitle))
             {
-                if (work.AllowSeriesMatch && seriesByTitle.TryGetValue(work.NormalizedTitle, out var seriesCandidates))
+                if (sonarrReady && work.AllowSeriesMatch && seriesByTitle.TryGetValue(work.NormalizedTitle, out var seriesCandidates))
                 {
                     var picked = PickBestTitleMatch(seriesCandidates, entity.Year, entity.Id);
                     if (picked is not null)
@@ -240,7 +246,7 @@ public sealed class MediaEntityArrStatusService
                     }
                 }
 
-                if (work.AllowMovieMatch && movieByTitle.TryGetValue(work.NormalizedTitle, out var movieCandidates))
+                if (radarrReady && work.AllowMovieMatch && movieByTitle.TryGetValue(work.NormalizedTitle, out var movieCandidates))
                 {
                     var picked = PickBestTitleMatch(movieCandidates, entity.Year, entity.Id);
                     if (picked is not null)
@@ -254,7 +260,7 @@ public sealed class MediaEntityArrStatusService
                 }
             }
 
-            if (row.InSonarr || row.InRadarr)
+            if (!incomplete && (row.InSonarr || row.InRadarr))
             {
                 row.MatchMethod = matchedById ? "id" : "title";
             }
@@ -266,6 +272,17 @@ public sealed class MediaEntityArrStatusService
         _logger.LogInformation("Arr entity status refreshed: {Matched}/{Total}", matched, rows.Count);
 
         return rows;
+    }
+
+    internal static bool LibraryReady(IEnumerable<SyncStatusDto> statuses, string type, long now)
+    {
+        var enabled = statuses.Where(row => row.IsEnabled && row.AppType == type).ToArray();
+        return enabled.Length > 0 && enabled.All(row =>
+            string.IsNullOrEmpty(row.LastError)
+            && DateTimeOffset.TryParse(row.LastSyncAt, CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal, out var checkedAt)
+            && checkedAt.ToUnixTimeSeconds() <= now
+            && checkedAt.ToUnixTimeSeconds() >= now - DefaultTtlSeconds);
     }
 
     private LibraryTitleMatchResult? PickBestTitleMatch(List<LibraryTitleMatchResult> candidates, int? entityYear, long entityId)

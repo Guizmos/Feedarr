@@ -18,6 +18,8 @@ export default function Settings() {
   const location = useLocation();
   const section = location.pathname.split("/")[2] || "general";
 
+  if (section === "backup") return <SettingsBackup />;
+
   if (section === "ui") {
     return (
       <Suspense fallback={<Loader label="Chargement des paramètres…" />}>
@@ -54,7 +56,6 @@ function SettingsStandardPage({ section }) {
     showGeneral,
     showExternals,
     showMaintenance,
-    showBackup,
     handleRefresh,
     handleSave,
     saveState,
@@ -64,31 +65,27 @@ function SettingsStandardPage({ section }) {
     general,
     providers,
     maintenance,
-    backup,
   } = controller;
 
   // Refs for stable callback references in subbar - direct assignment (refs don't trigger re-renders)
-  const openBackupCreateRef = useRef(null);
   const handleSaveRef = useRef(null);
   const openExternalModalAddRef = useRef(null);
 
   // Sync refs directly during render (safe because refs don't trigger re-renders)
-  openBackupCreateRef.current = backup?.openBackupCreate;
   handleSaveRef.current = handleSave;
   openExternalModalAddRef.current = openExternalModalAdd;
   const [posterModalOpen, setPosterModalOpen] = useState(false);
-  const backupActionsLocked = !!backup?.backupState?.isBusy || !!backup?.backupState?.needsRestart;
-  const backupLockedTitle = backup?.backupState?.needsRestart
-    ? "Redemarrage requis apres restauration"
-    : "Operation de sauvegarde en cours";
-
   useEffect(() => {
     setContent(
       <div
         className="settings-subbar-content"
         subbarClassName=""
       >
-        <SubAction icon="refresh" label="Rafraîchir" onClick={handleRefresh} />
+        <SubAction
+          icon="refresh"
+          label="Rafraîchir"
+          onClick={handleRefresh}
+        />
         {showMaintenance && (
           <>
             <SubAction
@@ -129,16 +126,7 @@ function SettingsStandardPage({ section }) {
             />
           </>
         )}
-        {showBackup && (
-          <SubAction
-            icon="add_circle"
-            label="Ajouter"
-            onClick={() => openBackupCreateRef.current?.()}
-            disabled={backupActionsLocked}
-            title={backupActionsLocked ? backupLockedTitle : "Ajouter"}
-          />
-        )}
-        {!showMaintenance && !showBackup && !showExternals && (
+        {!showMaintenance && !showExternals && (
           <SubAction
             icon={
               saveState === "loading"
@@ -182,13 +170,11 @@ function SettingsStandardPage({ section }) {
     setContent,
     handleRefresh,
     showMaintenance,
-    showBackup,
+    loading,
     showExternals,
     saveState,
     canSave,
     canAddExternalProvider,
-    backupActionsLocked,
-    backupLockedTitle,
     maintenance.toggleAdvancedOptions,
     maintenance.maintenanceSettings?.maintenanceAdvancedOptionsEnabled,
   ]);
@@ -198,7 +184,9 @@ function SettingsStandardPage({ section }) {
       <div className="pagehead">
         <div>
           <h1>{settingsTitle}</h1>
-          <div className="muted">Configuration de l'application</div>
+          <div className="muted">{showMaintenance
+            ? "Outils d’entretien, diagnostic et optimisation de l’application"
+            : "Configuration de l'application"}</div>
         </div>
       </div>
       <div className="pagehead__divider" />
@@ -221,7 +209,6 @@ function SettingsStandardPage({ section }) {
               <SettingsMaintenance {...maintenance} />
             </Suspense>
           )}
-          {showBackup && <SettingsBackup {...backup} />}
         </div>
       )}
     </div>

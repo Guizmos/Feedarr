@@ -38,11 +38,16 @@ public sealed class PosterFetchJobProcessor : IPosterFetchJobProcessor
 
     public async Task<PosterFetchProcessResult> ProcessJobAsync(PosterFetchJob job, int workerId, CancellationToken stoppingToken)
     {
+        if (stoppingToken.IsCancellationRequested) return new PosterFetchProcessResult(false);
+        using var diagnostic = MatchingAttemptDiagnostics.Begin(job.ItemId);
+        using var budgetCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+        budgetCts.CancelAfter(TimeSpan.FromSeconds(Math.Max(1, _opt.MaxItemDurationSeconds)));
+        var jobToken = budgetCts.Token;
+
         _log.LogInformation(
-            "Poster worker {WorkerId} job start {ItemId} title={Title} year={Year} category={Category} force={Force} attempt={Attempt}",
+            "Poster worker {WorkerId} job start {ItemId} year={Year} category={Category} force={Force} attempt={Attempt}",
             workerId,
             job.ItemId,
-            job.Title,
             job.Year,
             job.Category,
             job.ForceRefresh,
@@ -57,7 +62,9 @@ public sealed class PosterFetchJobProcessor : IPosterFetchJobProcessor
 
         var maxAttempts = Math.Max(1, _opt.MaxAttempts);
         var requestTimeout = TimeSpan.FromSeconds(Math.Max(1, _opt.RequestTimeoutSeconds));
-        var maxItemDuration = TimeSpan.FromSeconds(Math.Max(1, _opt.MaxItemDurationSeconds));
+
+        if (stoppingToken.IsCancellationRequested) return new PosterFetchProcessResult(false);
+        if (jobToken.IsCancellationRequested) return TimeBudgetExceeded(job, workerId);
 
         if (!job.ForceRefresh && ShouldSkipByTtl(release))
         {
@@ -66,22 +73,27 @@ public sealed class PosterFetchJobProcessor : IPosterFetchJobProcessor
         }
 
         var attempt = job.AttemptCount;
-        var startedAt = DateTimeOffset.UtcNow;
         while (attempt < maxAttempts)
         {
+            if (stoppingToken.IsCancellationRequested) return new PosterFetchProcessResult(false);
+            if (jobToken.IsCancellationRequested) return TimeBudgetExceeded(job, workerId);
+            using var attemptDiagnostic = MatchingAttemptDiagnostics.Begin(job.ItemId);
             attempt++;
             string? lastFailureOverride = null;
 
             try
             {
-                using var timeoutCts = new CancellationTokenSource(requestTimeout);
-                using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, timeoutCts.Token);
+                // Each attempt keeps its own cap, but all stages/retries share the
+                // job deadline. Never detach work with WaitAsync on an uncancelled task.
+                using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(jobToken);
+                linkedCts.CancelAfter(requestTimeout);
 
                 var res = await _posters.FetchPosterAsync(
                     job.ItemId,
                     linkedCts.Token,
                     logSingle: false,
                     skipIfExists: !job.ForceRefresh).ConfigureAwait(false);
+                if (!res.PublicationCommitted) linkedCts.Token.ThrowIfCancellationRequested();
 
                 if (res.Ok)
                 {
@@ -93,7 +105,7 @@ public sealed class PosterFetchJobProcessor : IPosterFetchJobProcessor
                     return new PosterFetchProcessResult(true);
                 }
 
-                if (!ShouldRetry(res.StatusCode))
+                if (!res.Retryable || !ShouldRetry(res.StatusCode))
                 {
                     _log.LogWarning(
                         "Poster worker {WorkerId} job failed (no retry) {ItemId} status={Status}",
@@ -109,6 +121,10 @@ public sealed class PosterFetchJobProcessor : IPosterFetchJobProcessor
                 _log.LogWarning("Poster worker {WorkerId} job cancelled {ItemId}", workerId, job.ItemId);
                 return new PosterFetchProcessResult(false);
             }
+            catch (OperationCanceledException) when (budgetCts.IsCancellationRequested)
+            {
+                return TimeBudgetExceeded(job, workerId);
+            }
             catch (OperationCanceledException)
             {
                 _log.LogWarning("Poster worker {WorkerId} job timed out {ItemId} attempt={Attempt}", workerId, job.ItemId, attempt);
@@ -117,26 +133,21 @@ public sealed class PosterFetchJobProcessor : IPosterFetchJobProcessor
             }
             catch (Exception ex)
             {
-                _log.LogError(ex, "Poster worker {WorkerId} job error {ItemId} attempt={Attempt}", workerId, job.ItemId, attempt);
-                var error = $"exception: {ex.GetType().Name}: {ex.Message}";
+                _log.LogError("Poster worker {WorkerId} job error {ItemId} attempt={Attempt} exceptionType={ExceptionType}", workerId, job.ItemId, attempt, ex.GetType().Name);
+                var error = $"exception: {ex.GetType().Name}";
                 if (error.Length > 200)
                     error = error[..200];
                 PosterAudit.UpdateAttemptFailure(_releases, job.ItemId, null, null, null, null, error);
                 lastFailureOverride = error;
             }
 
+            if (stoppingToken.IsCancellationRequested) return new PosterFetchProcessResult(false);
+            if (jobToken.IsCancellationRequested) return TimeBudgetExceeded(job, workerId);
+
             if (attempt >= maxAttempts)
             {
                 _log.LogError("Poster worker {WorkerId} job failed after retries {ItemId}", workerId, job.ItemId);
                 LogRetroFailure(job, lastFailureOverride);
-                return new PosterFetchProcessResult(false);
-            }
-
-            if (DateTimeOffset.UtcNow - startedAt >= maxItemDuration)
-            {
-                _log.LogWarning("Poster worker {WorkerId} job time budget exceeded {ItemId}", workerId, job.ItemId);
-                PosterAudit.UpdateAttemptFailure(_releases, job.ItemId, null, null, null, null, "time budget exceeded");
-                LogRetroFailure(job, "time budget exceeded");
                 return new PosterFetchProcessResult(false);
             }
 
@@ -151,15 +162,27 @@ public sealed class PosterFetchJobProcessor : IPosterFetchJobProcessor
             _queue.RecordRetry();
             try
             {
-                await Task.Delay(delay, stoppingToken).ConfigureAwait(false);
+                await Task.Delay(delay, jobToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
                 _log.LogWarning("Poster worker {WorkerId} job cancelled during retry delay {ItemId}", workerId, job.ItemId);
                 return new PosterFetchProcessResult(false);
             }
+            catch (OperationCanceledException)
+            {
+                return TimeBudgetExceeded(job, workerId);
+            }
         }
 
+        return new PosterFetchProcessResult(false);
+    }
+
+    private PosterFetchProcessResult TimeBudgetExceeded(PosterFetchJob job, int workerId)
+    {
+        _log.LogWarning("Poster worker {WorkerId} job time budget exceeded {ItemId}", workerId, job.ItemId);
+        PosterAudit.UpdateAttemptFailure(_releases, job.ItemId, null, null, null, null, "time budget exceeded");
+        LogRetroFailure(job, "time budget exceeded");
         return new PosterFetchProcessResult(false);
     }
 
@@ -186,7 +209,8 @@ public sealed class PosterFetchJobProcessor : IPosterFetchJobProcessor
         if (string.IsNullOrWhiteSpace(mediaType))
             mediaType = "unknown";
 
-        var provider = release.PosterProvider;
+        var diagnostic = MatchingAttemptDiagnostics.Current;
+        var provider = diagnostic?.Providers ?? "not_recorded";
         var reason = reasonOverride ?? release.PosterLastError;
         if (string.IsNullOrWhiteSpace(reason))
             reason = "unknown";
@@ -200,7 +224,13 @@ public sealed class PosterFetchJobProcessor : IPosterFetchJobProcessor
             mediaType,
             provider,
             query,
-            reason));
+            reason,
+            ReleaseId: job.ItemId,
+            AttemptedAtUtc: diagnostic?.StartedAtUtc ?? DateTimeOffset.UtcNow,
+            Strategy: diagnostic?.Strategy,
+            Coverage: diagnostic?.Coverage,
+            Stage: diagnostic?.Stage,
+            Ranking: diagnostic?.Ranking));
     }
 
     private bool ShouldSkipByTtl(ReleaseForPoster release)

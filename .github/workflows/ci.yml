@@ -1,10 +1,14 @@
 name: CI
 
 on:
+  workflow_call:
   pull_request:
-    branches: [ main, beta ]
+    branches: [ dev, beta, main ]
   push:
-    branches: [ main, beta ]
+    branches: [ dev, beta, main ]
+
+permissions:
+  contents: read
 
 jobs:
   quality:
@@ -76,6 +80,10 @@ jobs:
       - name: Run frontend tests
         working-directory: src/Feedarr.Web/feedarr-web
         run: npm run test
+
+      - name: Run initial administrator HTTP integration tests
+        working-directory: src/Feedarr.Web/feedarr-web
+        run: npm run test:initial-admin-http
 
       - name: Run categories domain guard
         working-directory: src/Feedarr.Web/feedarr-web

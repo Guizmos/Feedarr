@@ -37,17 +37,16 @@ public sealed class MediaEntityArrStatusRepository
         ).AsList();
     }
 
-    public void UpsertMany(IEnumerable<MediaEntityArrStatusRow> rows)
+    internal List<MediaEntityArrStatusRow> UpsertMany(List<MediaEntityArrStatusRow> rows)
     {
-        if (rows is null) return;
-        var list = rows.ToList();
-        if (list.Count == 0) return;
+        if (rows.Count == 0) return [];
 
         using var conn = _db.Open();
         using var tx = conn.BeginTransaction();
 
-        conn.Execute(
-            """
+        // Preserve the latest stored side atomically when that library was unavailable.
+        // Return the merged observation so the immediate API response matches the database.
+        const string upsert = """
             INSERT INTO media_entity_arr_status (
               entity_id,
               in_sonarr,
@@ -71,20 +70,21 @@ public sealed class MediaEntityArrStatusRepository
               @RadarrItemId
             )
             ON CONFLICT(entity_id) DO UPDATE SET
-              in_sonarr = excluded.in_sonarr,
-              in_radarr = excluded.in_radarr,
-              sonarr_url = excluded.sonarr_url,
-              radarr_url = excluded.radarr_url,
+              in_sonarr = CASE WHEN @PreserveSonarr THEN media_entity_arr_status.in_sonarr ELSE excluded.in_sonarr END,
+              in_radarr = CASE WHEN @PreserveRadarr THEN media_entity_arr_status.in_radarr ELSE excluded.in_radarr END,
+              sonarr_url = CASE WHEN @PreserveSonarr THEN media_entity_arr_status.sonarr_url ELSE excluded.sonarr_url END,
+              radarr_url = CASE WHEN @PreserveRadarr THEN media_entity_arr_status.radarr_url ELSE excluded.radarr_url END,
               checked_at_ts = excluded.checked_at_ts,
               match_method = excluded.match_method,
-              sonarr_item_id = excluded.sonarr_item_id,
-              radarr_item_id = excluded.radarr_item_id;
-            """,
-            list,
-            tx
-        );
-
+              sonarr_item_id = CASE WHEN @PreserveSonarr THEN media_entity_arr_status.sonarr_item_id ELSE excluded.sonarr_item_id END,
+              radarr_item_id = CASE WHEN @PreserveRadarr THEN media_entity_arr_status.radarr_item_id ELSE excluded.radarr_item_id END
+            RETURNING entity_id AS EntityId, in_sonarr AS InSonarr, in_radarr AS InRadarr,
+              sonarr_url AS SonarrUrl, radarr_url AS RadarrUrl, checked_at_ts AS CheckedAtTs,
+              match_method AS MatchMethod, sonarr_item_id AS SonarrItemId, radarr_item_id AS RadarrItemId;
+            """;
+        var written = rows.Select(row => conn.QuerySingle<MediaEntityArrStatusRow>(upsert, row, tx)).ToList();
         tx.Commit();
+        return written;
     }
 
     public List<long> GetEntityIdsNeedingRefresh(long minCheckedAtTs, int limit)
@@ -97,8 +97,10 @@ public sealed class MediaEntityArrStatusRepository
             FROM media_entities me
             LEFT JOIN media_entity_arr_status s
               ON s.entity_id = me.id
-            WHERE s.entity_id IS NULL
-               OR s.checked_at_ts < @minTs
+            WHERE (s.entity_id IS NULL OR s.checked_at_ts < @minTs)
+              AND (EXISTS(SELECT 1 FROM releases r WHERE r.entity_id=me.id)
+                OR me.request_tmdb_id IS NOT NULL OR COALESCE(me.request_tmdb_status,'')<>''
+                OR me.request_tmdb_updated_at_ts IS NOT NULL)
             ORDER BY me.updated_at_ts DESC, me.id DESC
             LIMIT @lim;
             """,
@@ -118,4 +120,6 @@ public sealed class MediaEntityArrStatusRow
     public string? MatchMethod { get; set; }
     public int? SonarrItemId { get; set; }
     public int? RadarrItemId { get; set; }
+    public bool PreserveSonarr { get; set; }
+    public bool PreserveRadarr { get; set; }
 }
