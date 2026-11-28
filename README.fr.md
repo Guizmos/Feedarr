@@ -21,7 +21,9 @@
 - Enrichissement des métadonnées et affiches (TMDB, TVmaze, Fanart, IGDB).
 - Bibliothèque visuelle, recherche et filtres avancés.
 - Intégrations Sonarr et Radarr.
-- Gestion des sources, sauvegarde et restauration.
+- Moteur de matching V2 : identification des releases et sélection des métadonnées par catégorie.
+- Authentification par compte administrateur et sessions web.
+- Gestion des sources, sauvegardes chiffrées de configuration et maintenance historique.
 
 ## Captures d’écran
 
@@ -65,10 +67,6 @@ services:
       # App__Security__TrustedHosts__Seer: "seer:5055"
       # App__Security__TrustedNetworks__0: "10.50.0.0/24"
 
-      # Ancienne authentification uniquement (V1)
-      # FEEDARR_BOOTSTRAP_SECRET: "${FEEDARR_BOOTSTRAP_SECRET}"
-      # Security__TrustedReverseProxyTls: "true"
-      # Security__RequireHttpsForBasicAuth: "true"
     volumes:
       - ./data:/app/data
     ports:
@@ -85,11 +83,6 @@ Seul `App__DataDir` est renseigné dans cet exemple pour rendre le chemin persis
 | `Security__KnownNetworks__0` | Réseau de proxies de confiance ; préférez une IP exacte. |
 | `App__Security__TrustedHosts__<Nom>` | Autorise une intégration privée précise (hôte et port). |
 | `App__Security__TrustedNetworks__0` | Autorise un sous-réseau privé RFC1918 ; moins restrictif. |
-| `FEEDARR_BOOTSTRAP_SECRET` | Secret de bootstrap de l'ancienne authentification V1. |
-| `Security__TrustedReverseProxyTls` | Option TLS de l'ancienne authentification V1 ; uniquement avec un proxy explicitement approuvé. |
-| `Security__RequireHttpsForBasicAuth` | Exigence HTTPS de Basic Auth V1 (défaut : true dans la configuration de main). |
-
-Les options d'authentification V1 ne doivent pas être reprises automatiquement sur la beta : la politique de transport V2 se configure dans l'application. Les anciennes variables expérimentales `App__MatchingV2MoviesEnabled` et `App__MatchingV2MoviesMinReleaseId` ne sont pas incluses dans la stack recommandée : leur prise en charge n'a pas été confirmée dans le moteur beta actuel.
 
 Utilisez un chemin absolu sur NAS/Portainer si nécessaire. Pour les secrets optionnels, fournissez les variables via un environnement sécurisé et ne publiez jamais leur valeur. Recréez le conteneur après modification des variables.
 
@@ -104,19 +97,19 @@ Ouvrez **http://localhost:8888** pour accéder à Feedarr (remplacez localhost p
 | Image Docker | Usage |
 | --- | --- |
 | `guizmos/feedarr:latest` | Dernière version stable publiée |
-| `guizmos/feedarr:beta` | Version de test — moteur de matching V2 |
+| `guizmos/feedarr:beta` | Canal de test des prochaines évolutions |
 
-Le moteur V2 est en validation. Les publications Docker sont temporairement suspendues ; les images existantes restent disponibles. Utilisez un volume distinct pour la beta et sauvegardez vos données avant toute mise à niveau. Un retour à V1 ne garantit pas la compatibilité SQLite.
+Feedarr 3 introduit le moteur de matching V2. Utilisez un volume distinct pour la beta. Avant de mettre à niveau une installation 2.x, consultez le [guide de migration](docs/upgrade-v3.fr.md) et sauvegardez intégralement le volume de données.
 
-[Versions GitHub](https://github.com/Guizmos/Feedarr/releases) · [Docker Hub](https://hub.docker.com/r/guizmos/feedarr/tags)
+[Notes de version 3.0.0](docs/release-3.0.0.fr.md) · [Versions GitHub](https://github.com/Guizmos/Feedarr/releases) · [Docker Hub](https://hub.docker.com/r/guizmos/feedarr/tags)
 
 ## Configuration et sécurité
 
-Pour un accès distant, activez l'authentification et utilisez un reverse proxy HTTPS vers le port 8080 du conteneur (ou le port 8888 de l'hôte). Conservez le dossier de données complet, notamment les clés de chiffrement.
+L'authentification est obligatoire. Créez un compte administrateur si Feedarr le demande. Pour un accès distant, utilisez un reverse proxy HTTPS vers le port 8080 du conteneur (ou le port 8888 de l'hôte). Conservez le dossier de données complet, notamment les clés de chiffrement.
 
 ### Intégrations Docker/LAN privées et protection SSRF
 
-Les destinations privées sont bloquées par défaut. Autorisez uniquement les services nécessaires via `App__Security__TrustedHosts__<Nom>` avec un hôte et un port exacts. L'exemple Prowlarr dans la stack est facultatif. Recréez le conteneur après modification. Les exceptions ne s'appliquent pas aux téléchargements de torrents privés.
+Les destinations privées sont bloquées par défaut. Autorisez uniquement les services nécessaires via `App__Security__TrustedHosts__<Nom>` avec un hôte et un port exacts. L'exemple Prowlarr dans la stack est facultatif. Recréez le conteneur après modification. Les téléchargements via les intégrations approuvées et les flux RSS directs suivent des politiques distinctes ; consultez le guide réseau.
 
 - [Configuration réseau et limites SSRF](docs/network-security.fr.md)
 
