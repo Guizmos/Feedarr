@@ -184,7 +184,9 @@ function SettingsStandardPage({ section }) {
       <div className="pagehead">
         <div>
           <h1>{settingsTitle}</h1>
-          <div className="muted">Configuration de l'application</div>
+          <div className="muted">{showMaintenance
+            ? "Outils d’entretien, diagnostic et optimisation de l’application"
+            : "Configuration de l'application"}</div>
         </div>
       </div>
       <div className="pagehead__divider" />

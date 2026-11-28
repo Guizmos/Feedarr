@@ -139,7 +139,17 @@ public sealed class ConfigurationRestoreService(Db db, ConfigurationArchiveServi
                 if (table == "source_category_mappings") { values["created_at_ts"] = now; values["updated_at_ts"] = now; }
                 Insert(table, values);
             }
-        foreach (var setting in model.Settings) SaveSetting(setting.Key, setting.Value.DeepClone());
+        foreach (var setting in model.Settings)
+        {
+            var value = setting.Value.DeepClone();
+            if (setting.Key == "maintenance")
+            {
+                // Restoring parameters never authorizes background deletion.
+                value["automaticHistoryPurgeEnabled"] = false;
+                value["automaticDerivedStoreEvictionEnabled"] = false;
+            }
+            SaveSetting(setting.Key, value);
+        }
         var ui = Clone(model.Settings["ui"]);
         var sourceFilter = Text(ui, "defaultFilterSourceId"); var appFilter = Text(ui, "defaultFilterApplication");
         ui["defaultFilterSourceId"] = sourceIds.TryGetValue(sourceFilter, out var sourceId) ? sourceId.ToString() : "";

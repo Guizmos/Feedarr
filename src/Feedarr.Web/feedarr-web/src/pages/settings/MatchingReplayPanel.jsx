@@ -50,17 +50,26 @@ export default function MatchingReplayPanel() {
     } catch { if (mounted.current) setError("Arrêt non confirmé. Actualisez l’état."); }
     finally { if (mounted.current) setBusy(false); }
   };
-  return <section className="settings-card settings-card--full" aria-label="Diagnostic du matching">
+  return <section className="settings-card" aria-label="Diagnostic du matching">
     <div className="settings-card__title">Diagnostic du matching</div>
-    <p className="muted">Analyse ciblée avec TMDB, sans modifier les associations, métadonnées ou posters.
-      Les séries et autres catégories conservent leur pipeline de production ; cette analyse ne publie aucun résultat.</p>
-    <label>IDs des releases (10 maximum)
-      <input value={ids} maxLength={200} disabled={busy || report?.running} onChange={e => setIds(e.target.value)} placeholder="523, 403" />
-    </label>
-    <div className="indexer-actions">
-      <button type="button" className="btn btn-primary" disabled={!report || busy || report.running} onClick={analyze}>Analyser</button>
-      {report?.running && <button type="button" className="btn" disabled={busy} onClick={stop}>Arrêter</button>}
-      <button type="button" className="btn" disabled={busy || report?.running} onClick={load}>Actualiser</button>
+    <div className="indexer-list">
+      <div className="indexer-card">
+        <div className="indexer-row indexer-row--settings">
+          <label className="indexer-title" htmlFor="matching-replay-ids">IDs des releases (10 maximum)</label>
+          <div className="indexer-actions">
+            <div className="fieldWrap">
+              <input id="matching-replay-ids" value={ids} maxLength={200}
+                disabled={busy || report?.running} onChange={e => setIds(e.target.value)} placeholder="523, 403" />
+            </div>
+          </div>
+        </div>
+        <p className="settings-help">Analyse TMDB sans publication ni modification des associations, métadonnées ou posters.</p>
+        <div className="formactions">
+          <button type="button" className="btn btn-primary" disabled={!report || busy || report.running} onClick={analyze}>Analyser</button>
+          {report?.running && <button type="button" className="btn" disabled={busy} onClick={stop}>Arrêter</button>}
+          <button type="button" className="btn" disabled={busy || report?.running} onClick={load}>Actualiser</button>
+        </div>
+      </div>
     </div>
     {error && <p role="alert">{error}</p>}
     {report?.sessionId && <>

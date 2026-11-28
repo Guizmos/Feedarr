@@ -129,8 +129,11 @@ public sealed class PostersController : ControllerBase
     {
         var r = _releases.GetForPoster(id);
         if (r is null) return NotFound();
+        var store = r.PosterStoreDir;
+        if (string.IsNullOrWhiteSpace(store))
+            store = await _posterFetch.RestoreDerivedStoreAsync(id, ct).ConfigureAwait(false);
         return await BuildThumbResultAsync(
-            storeDir: r.PosterStoreDir,
+            storeDir: store,
             posterFile: r.PosterFile,
             w: w,
             logContext: $"release-thumb:{id}",

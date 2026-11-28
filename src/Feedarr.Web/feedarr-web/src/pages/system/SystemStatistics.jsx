@@ -1,3 +1,4 @@
+import StatTab from "../../ui/StatTab.jsx";
 import React, { useEffect, useMemo, useState, useCallback } from 'react';
 import { apiGet } from '../../api/client.js';
 import { fmtUptime, fmtBytes } from './systemUtils.js';
@@ -411,23 +412,6 @@ function PeriodSelector({ value, onChange }) {
         </button>
       ))}
     </div>
-  );
-}
-
-/* ─────────────────────── NEW: Stat Tab ─────────────────────── */
-
-function StatTab({ id, label, value, sub, active, onClick }) {
-  const isActive = active === id;
-  return (
-    <button
-      className={`card card-fourth stat-tab${isActive ? ' stat-tab--active' : ''}`}
-      onClick={() => onClick(id)}
-      type="button"
-    >
-      <div className="card-title" style={{ fontSize: 13 }}>{label}</div>
-      <div className="card-value" style={{ fontSize: 22 }}>{value ?? '-'}</div>
-      {sub && <div className="stat-tab__sub" style={{ fontSize: 11, color: "var(--muted)", marginTop: 2 }}>{sub}</div>}
-    </button>
   );
 }
 

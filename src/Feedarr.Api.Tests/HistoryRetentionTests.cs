@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using Dapper;
 using Feedarr.Api.Services;
+using Feedarr.Api.Services.Posters;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Feedarr.Api.Tests;
@@ -364,4 +365,185 @@ public sealed partial class RetentionServiceTests
         Assert.Equal(0, result.ReclaimedBytes);
         Assert.True(File.Exists(file));
     }
+    private static System.Text.Json.JsonElement LegacyCleanup(RetentionTestContext c)
+    {
+        var result = Assert.IsType<OkObjectResult>(c.CreateMaintenanceController().CleanupPosters(c.Service));
+        return System.Text.Json.JsonSerializer.SerializeToElement(result.Value);
+    }
+
+    [Theory]
+    [InlineData("tmdb-201-w500.jpg", false, true)]
+    [InlineData("tmdb-202-w500.jpg", true, false)]
+    [InlineData("tmdb-movie-203-manual-abc.jpg", false, false)]
+    [InlineData("unknown.jpg", false, false)]
+    public void LegacyCleanup_OnlyOldOwnedAutomaticFilesAreDeleted(string name, bool recent, bool deleted)
+    {
+        using var c = new RetentionTestContext();
+        var file = AddHistoryFile(c, name, recent);
+        var entity = AddHistoryEntity(c, "do not collect entities");
+        var result = LegacyCleanup(c);
+        Assert.Equal(deleted ? 1 : 0, result.GetProperty("deleted").GetInt32());
+        Assert.Equal(!deleted, File.Exists(file));
+        Assert.True(HistoryExists(c, entity));
+    }
+
+    [Theory]
+    [InlineData("release")]
+    [InlineData("entity")]
+    [InlineData("cache")]
+    [InlineData("other")]
+    public void LegacyCleanup_PersistentOwnersProtectFiles(string owner)
+    {
+        using var c = new RetentionTestContext();
+        const string name = "tmdb-204-w500.jpg";
+        var file = AddHistoryFile(c, name);
+        using var conn = c.Db.Open();
+        switch (owner)
+        {
+            case "release":
+                c.CreateRelease("shared one", 100, name);
+                c.CreateRelease("shared two", 100, name);
+                conn.Execute("UPDATE sources SET enabled=0");
+                break;
+            case "entity": AddHistoryEntity(c, "entity only", name); break;
+            case "cache":
+                conn.Execute("INSERT INTO poster_matches(fingerprint,media_type,normalized_title,confidence,poster_file,created_ts,last_seen_ts) VALUES('legacy','movie','test',1,@name,1,1)", new { name });
+                break;
+            case "other":
+                conn.Execute("CREATE TABLE extra_owner(poster_file TEXT); INSERT INTO extra_owner VALUES(@name)", new { name });
+                break;
+        }
+        Assert.Equal(0, LegacyCleanup(c).GetProperty("deleted").GetInt32());
+        Assert.True(File.Exists(file));
+        Assert.True(c.Releases.HistoryPosterReferenced(name));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LegacyCleanup_RevalidatesNewReferenceAndPreservesIt(bool cacheOnly)
+    {
+        using var c = new RetentionTestContext();
+        const string name = "tmdb-205-w500.jpg";
+        var file = AddHistoryFile(c, name);
+        c.Service.HistoryFaultPoint = point =>
+        {
+            if (point != "before-poster-revalidation") return;
+            if (!cacheOnly) c.CreateRelease("concurrent reference", 100, name);
+            else
+            {
+                using var conn = c.Db.Open();
+                conn.Execute("INSERT INTO poster_matches(fingerprint,poster_file,created_ts,last_seen_ts) VALUES('concurrent',@name,1,1)", new { name });
+            }
+        };
+        Assert.Equal(0, LegacyCleanup(c).GetProperty("deleted").GetInt32());
+        Assert.True(File.Exists(file));
+        Assert.True(c.Releases.HistoryPosterReferenced(name));
+    }
+
+    [Fact]
+    public async Task LegacyCleanup_SkipsActivePublicationThenRevalidatesOnRetry()
+    {
+        using var c = new RetentionTestContext();
+        const string name = "tmdb-206-w500.jpg";
+        var file = AddHistoryFile(c, name);
+        using (await c.Releases.PosterLifecycle.EnterPublicationAsync(default))
+        {
+            var result = LegacyCleanup(c);
+            Assert.True(result.GetProperty("publicationBusy").GetBoolean());
+            Assert.Equal(0, result.GetProperty("deleted").GetInt32());
+            c.CreateRelease("publisher", 100, name);
+        }
+        Assert.Equal(0, LegacyCleanup(c).GetProperty("deleted").GetInt32());
+        Assert.True(File.Exists(file));
+    }
+
+    [Fact]
+    public async Task LegacyCleanup_NewPublicationWaitsForDeletionLease()
+    {
+        using var c = new RetentionTestContext();
+        AddHistoryFile(c, "tmdb-207-w500.jpg");
+        Task<IDisposable>? publication = null;
+        c.Service.HistoryFaultPoint = point =>
+        {
+            if (point != "before-poster-revalidation") return;
+            publication = c.Releases.PosterLifecycle.EnterPublicationAsync(default).AsTask();
+            Assert.False(publication.IsCompleted);
+        };
+        Assert.Equal(1, LegacyCleanup(c).GetProperty("deleted").GetInt32());
+        Assert.NotNull(publication);
+        using var lease = await publication.WaitAsync(TimeSpan.FromSeconds(3));
+    }
+
+    private sealed class RetryLegacyPosterStore : IPosterFileStore
+    {
+        public bool Fail { get; set; } = true;
+        public bool Exists(string path) => File.Exists(path);
+        public void Delete(string path)
+        {
+            if (Fail) throw new IOException("simulated failure");
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void LegacyCleanup_FailedDeletionCanBeRetried()
+    {
+        var store = new RetryLegacyPosterStore();
+        using var c = new RetentionTestContext(store);
+        var file = AddHistoryFile(c, "tmdb-208-w500.jpg");
+        var first = LegacyCleanup(c);
+        Assert.Equal(1, first.GetProperty("errors").GetInt32());
+        Assert.Equal(0, first.GetProperty("deleted").GetInt32());
+        Assert.True(File.Exists(file));
+        store.Fail = false;
+        Assert.Equal(1, LegacyCleanup(c).GetProperty("deleted").GetInt32());
+        Assert.False(File.Exists(file));
+        Assert.Equal(0, LegacyCleanup(c).GetProperty("deleted").GetInt32());
+    }
+
+    [Fact]
+    public void LegacyCleanup_RevalidatesFileChangedToSymlink()
+    {
+        using var c = new RetentionTestContext();
+        var target = AddHistoryFile(c, "manual-target.jpg");
+        var file = AddHistoryFile(c, "tmdb-210-w500.jpg");
+        c.Service.HistoryFaultPoint = point =>
+        {
+            if (point != "before-poster-revalidation") return;
+            File.Delete(file);
+            File.CreateSymbolicLink(file, target);
+        };
+        Assert.Equal(0, LegacyCleanup(c).GetProperty("deleted").GetInt32());
+        Assert.True(File.Exists(target));
+        Assert.NotNull(new FileInfo(file).LinkTarget);
+    }
+
+    [Fact]
+    public void LegacyCleanup_RejectsSymlinkFileAndSymlinkRoot()
+    {
+        using var c = new RetentionTestContext();
+        var target = AddHistoryFile(c, "unknown-target.jpg");
+        var link = Path.Combine(c.Posters.PostersDirPath, "tmdb-209-w500.jpg");
+        File.CreateSymbolicLink(link, target);
+        Assert.Equal(0, LegacyCleanup(c).GetProperty("deleted").GetInt32());
+        Assert.True(File.Exists(target));
+        Assert.NotNull(new FileInfo(link).LinkTarget);
+        File.Delete(link);
+        var root = c.Posters.PostersDirPath;
+        var moved = root + "-real";
+        Directory.Move(root, moved);
+        try
+        {
+            Directory.CreateSymbolicLink(root, moved);
+            Assert.Throws<IOException>(() => LegacyCleanup(c));
+            Assert.True(File.Exists(Path.Combine(moved, "unknown-target.jpg")));
+        }
+        finally
+        {
+            Directory.Delete(root);
+            Directory.Move(moved, root);
+        }
+    }
+
 }

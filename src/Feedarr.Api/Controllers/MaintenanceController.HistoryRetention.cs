@@ -6,6 +6,10 @@ namespace Feedarr.Api.Controllers;
 
 public sealed partial class MaintenanceController
 {
+    [HttpGet("history-maintenance")]
+    public IActionResult HistoryMaintenanceStatus([FromServices] HistoryMaintenanceWorker worker)
+        => Ok(worker.GetStatus());
+
     [HttpGet("history-cleanup")]
     public Task<IActionResult> PreviewHistoryCleanup([FromServices] RetentionService retention,
         CancellationToken ct, [FromQuery] int limit = 100, [FromQuery] int scanLimit = 1000,
@@ -17,6 +21,7 @@ public sealed partial class MaintenanceController
         [FromBody] HistoryCleanupRequest? request, CancellationToken ct)
     {
         request ??= new(); // simulation is the default, including an empty body
+        request = request with { TechnicalLogRetentionDays = request.TechnicalLogRetentionDays ?? _settings?.GetMaintenance(new()).TechnicalLogRetentionDays ?? 90 };
         if (!_maintenanceLock.TryEnter()) return Conflict(new { error = "Une maintenance est déjà en cours." });
         try
         {

@@ -21,12 +21,14 @@ const render = () => { globalThis.__historyUi.index = 0; return HistoryRetention
 function nodes(node) {
   if (!node || typeof node !== "object") return [];
   if (Array.isArray(node)) return node.flatMap(nodes);
+  if (typeof node.type === "function") return nodes(node.type(node.props));
   return [node, ...node.children.flatMap(nodes)];
 }
 const button = (tree, label) => nodes(tree).find(node => node.type === "button" && node.children.flat(Infinity).includes(label));
 const report = { dryRun: true, entityCandidates: 1, entityBatchCandidates: 1, protectedEntities: 3, posterCandidates: 1,
   postersScanned: 10, estimatedRecoverableBytes: 4, protectedPosters: 9, protectionReasons: { manual: 3 }, errors: 0,
-  missingStoreDirectories: 2, missingStoreReferenceRows: 5, missingPosterFiles: 1, windowAfterPoster: null, nextPoster: "cursor-1" };
+  missingStoreDirectories: 2, missingStoreReferenceRows: 5, missingPosterFiles: 1, windowAfterPoster: null, nextPoster: "cursor-1",
+  technicalLogsPreview: { examined: 500, eligible: 10, retentionDays: 90 } };
 
 test("maintenance starts with no request and the first action is GET-only simulation", async () => {
   const previous = globalThis.__historyUi;
@@ -40,10 +42,11 @@ test("maintenance starts with no request and the first action is GET-only simula
     assert.equal(calls.length, 1);
     assert.match(calls[0][0], /^\/api\/maintenance\/history-cleanup\?/);
     assert.equal(button(render(), "Confirmer le nettoyage du lot").props.disabled, true);
+    assert.ok(nodes(render()).some(node => node.type === "dt" && node.children.includes("Logs techniques analysés / éligibles (simulation)")));
   } finally { globalThis.__historyUi = previous; }
 });
 
-test("real cleanup needs checkbox plus confirmation and reuses the analyzed window, with no duplicate submission", async () => {
+test("real cleanup needs toggle plus confirmation and reuses the analyzed window, with no duplicate submission", async () => {
   const previous = globalThis.__historyUi, previousWindow = globalThis.window;
   const writes = []; let finish;
   globalThis.__historyUi = { values: [], index: 0,
@@ -53,7 +56,7 @@ test("real cleanup needs checkbox plus confirmation and reuses the analyzed wind
   try {
     await button(render(), "Analyser sans supprimer").props.onClick();
     await button(render(), "Analyser la fenêtre suivante").props.onClick();
-    nodes(render()).find(node => node.type === "input").props.onChange({ target: { checked: true } });
+    nodes(render()).find(node => node.props.role === "switch").props.onClick();
     await button(render(), "Confirmer le nettoyage du lot").props.onClick();
     assert.equal(writes.length, 0);
     globalThis.window.confirm = () => true;

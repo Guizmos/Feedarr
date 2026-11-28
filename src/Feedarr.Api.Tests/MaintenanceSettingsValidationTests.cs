@@ -20,9 +20,12 @@ public sealed class MaintenanceSettingsValidationTests
     {
         using var fixture = new ControllerFixture();
         var controller = fixture.CreateController(new AppOptions { SyncSourcesMaxConcurrency = 4 });
+        controller.Request.Headers["X-Feedarr-Confirm-Maintenance"] = "ENABLE_AUTOMATIC_HISTORY_MAINTENANCE";
 
         var result = controller.PutMaintenance(new MaintenanceSettings
         {
+            AutomaticHistoryPurgeEnabled = true,
+            AutomaticDerivedStoreEvictionEnabled = true,
             MaintenanceAdvancedOptionsEnabled = true,
             SyncSourcesMaxConcurrency = 3,
             PosterWorkers = 2,
@@ -40,6 +43,8 @@ public sealed class MaintenanceSettingsValidationTests
 
         var ok = Assert.IsType<OkObjectResult>(result);
         var payload = SerializeToElement(ok.Value);
+        Assert.True(GetPropertyInsensitive(payload, "automaticHistoryPurgeEnabled").GetBoolean());
+        Assert.True(GetPropertyInsensitive(payload, "automaticDerivedStoreEvictionEnabled").GetBoolean());
         Assert.True(GetPropertyInsensitive(payload, "maintenanceAdvancedOptionsEnabled").GetBoolean());
         Assert.Equal(3, GetPropertyInsensitive(payload, "syncSourcesMaxConcurrency").GetInt32());
         Assert.Equal(2, GetPropertyInsensitive(payload, "posterWorkers").GetInt32());
@@ -48,6 +53,8 @@ public sealed class MaintenanceSettingsValidationTests
 
         var get = Assert.IsType<OkObjectResult>(controller.GetMaintenance());
         var persisted = SerializeToElement(get.Value);
+        Assert.True(GetPropertyInsensitive(persisted, "automaticHistoryPurgeEnabled").GetBoolean());
+        Assert.True(GetPropertyInsensitive(persisted, "automaticDerivedStoreEvictionEnabled").GetBoolean());
         Assert.True(GetPropertyInsensitive(persisted, "maintenanceAdvancedOptionsEnabled").GetBoolean());
         Assert.Equal(3, GetPropertyInsensitive(persisted, "syncSourcesMaxConcurrency").GetInt32());
         Assert.Equal(2, GetPropertyInsensitive(persisted, "posterWorkers").GetInt32());
@@ -96,6 +103,9 @@ public sealed class MaintenanceSettingsValidationTests
         var ok = Assert.IsType<OkObjectResult>(controller.GetMaintenance());
         var payload = SerializeToElement(ok.Value);
 
+        Assert.Equal(90, GetPropertyInsensitive(payload, "technicalLogRetentionDays").GetInt32());
+        Assert.False(GetPropertyInsensitive(payload, "automaticHistoryPurgeEnabled").GetBoolean());
+        Assert.False(GetPropertyInsensitive(payload, "automaticDerivedStoreEvictionEnabled").GetBoolean());
         Assert.Equal(4, GetPropertyInsensitive(payload, "syncSourcesMaxConcurrency").GetInt32());
         Assert.Equal(1, GetPropertyInsensitive(payload, "posterWorkers").GetInt32());
         Assert.Equal("auto", GetPropertyInsensitive(payload, "providerRateLimitMode").GetString());
@@ -125,6 +135,23 @@ public sealed class MaintenanceSettingsValidationTests
             .ToArray();
 
         Assert.Equal(["igdb", "tmdb"], providers);
+    }
+
+    [Fact]
+    public void PutMaintenance_StaleActivationWithoutConfirmationFailsClosed()
+    {
+        using var fixture = new ControllerFixture();
+        var controller = fixture.CreateController();
+        var requested = new MaintenanceSettings { AutomaticHistoryPurgeEnabled = true, AutomaticDerivedStoreEvictionEnabled = true };
+        Assert.IsType<BadRequestObjectResult>(controller.PutMaintenance(requested));
+        Assert.False(fixture.Settings.GetMaintenance(new()).AutomaticHistoryPurgeEnabled);
+        controller.Request.Headers["X-Feedarr-Confirm-Maintenance"] = "ENABLE_AUTOMATIC_HISTORY_MAINTENANCE";
+        Assert.IsType<OkObjectResult>(controller.PutMaintenance(requested));
+        controller.Request.Headers.Remove("X-Feedarr-Confirm-Maintenance");
+        // Simulate restore resetting opt-ins while a browser still holds old true values.
+        fixture.Settings.SaveMaintenance(new());
+        Assert.IsType<BadRequestObjectResult>(controller.PutMaintenance(requested));
+        Assert.False(fixture.Settings.GetMaintenance(new()).AutomaticHistoryPurgeEnabled);
     }
 
     private static JsonElement SerializeToElement(object? value)

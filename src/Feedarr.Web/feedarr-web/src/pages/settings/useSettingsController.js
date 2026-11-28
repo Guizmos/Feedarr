@@ -372,6 +372,7 @@ export default function useSettingsController(section = "general") {
       duplicatesPurgeLoading: maintenance.duplicatesPurgeLoading,
       handlePurgeDuplicates,
       maintenanceSettings: maintenanceSettings.maintenanceSettings,
+      maintenanceSettingsLoaded: maintenanceSettings.loaded,
       setMaintenanceSettings: maintenanceSettings.setMaintenanceSettings,
       initialMaintenanceSettings: maintenanceSettings.initialMaintenanceSettings,
       maintenanceFieldErrors: maintenanceSettings.fieldErrors,

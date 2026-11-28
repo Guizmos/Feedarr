@@ -2,6 +2,10 @@ namespace Feedarr.Api.Models.Settings;
 
 public sealed class MaintenanceSettings
 {
+    // Opt-in only. Scheduling otherwise observes candidates without deleting them.
+    public bool AutomaticHistoryPurgeEnabled { get; set; } = false;
+    public bool AutomaticDerivedStoreEvictionEnabled { get; set; } = false;
+    public int TechnicalLogRetentionDays { get; set; } = 90;
     public bool MaintenanceAdvancedOptionsEnabled { get; set; } = false;
     public int SyncSourcesMaxConcurrency { get; set; } = 2;
     public int PosterWorkers { get; set; } = 1;
@@ -12,6 +16,10 @@ public sealed class MaintenanceSettings
 
 public sealed class MaintenanceSettingsResponse
 {
+    // Opt-in only. Scheduling otherwise observes candidates without deleting them.
+    public bool AutomaticHistoryPurgeEnabled { get; set; } = false;
+    public bool AutomaticDerivedStoreEvictionEnabled { get; set; } = false;
+    public int TechnicalLogRetentionDays { get; set; } = 90;
     public bool MaintenanceAdvancedOptionsEnabled { get; set; } = false;
     public int SyncSourcesMaxConcurrency { get; set; } = 2;
     public int PosterWorkers { get; set; } = 1;

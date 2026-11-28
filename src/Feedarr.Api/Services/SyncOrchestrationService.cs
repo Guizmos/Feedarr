@@ -148,7 +148,7 @@ public sealed class SyncOrchestrationService
             const string timeoutMessage = "manual sync timed out";
             _log.LogWarning("Manual sync timed out for sourceId={SourceId}", src.Id);
             _sources.UpdateLastSync(src.Id, "error", timeoutMessage);
-            _activity.Add(src.Id, "error", "sync", $"Sync ERROR: {timeoutMessage}");
+            _activity.AddTechnicalSync(src.Id, "error", $"Sync ERROR: {timeoutMessage}");
             _providerStats.RecordSyncJob(false);
             return new SyncOrchestrationResult(false, null, null, 0, 0, timeoutMessage);
         }
@@ -157,7 +157,7 @@ public sealed class SyncOrchestrationService
             _log.LogError(ex, "Manual sync failed for sourceId={SourceId}", src.Id);
             var safeError = ErrorMessageSanitizer.ToOperationalMessage(ex, "sync failed");
             _sources.UpdateLastSync(src.Id, "error", safeError);
-            _activity.Add(src.Id, "error", "sync", $"Sync ERROR: {safeError}");
+            _activity.AddTechnicalSync(src.Id, "error", $"Sync ERROR: {safeError}");
             _providerStats.RecordSyncJob(false);
             return new SyncOrchestrationResult(false, null, null, 0, 0, safeError);
         }

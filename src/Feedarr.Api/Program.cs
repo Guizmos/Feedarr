@@ -239,6 +239,8 @@ builder.Services.AddSingleton<RequestTmdbResolverService>();
 builder.Services.AddSingleton<RequestTmdbBackfillService>();
 builder.Services.AddSingleton<TmdbMetadataBackfillService>();
 builder.Services.AddSingleton<RetentionService>();
+builder.Services.AddSingleton<HistoryMaintenanceWorker>();
+builder.Services.AddHostedService<HistoryMaintenanceWorker>(sp => sp.GetRequiredService<HistoryMaintenanceWorker>());
 builder.Services.AddSingleton<ReleaseInfoService>();
 builder.Services.AddSingleton<SetupStateService>();
 builder.Services.AddSingleton<StorageUsageCacheService>();

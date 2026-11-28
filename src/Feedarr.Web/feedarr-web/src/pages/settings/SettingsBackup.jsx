@@ -80,7 +80,7 @@ export default function SettingsBackup() {
     <div className="settings-grid">
       <section className="settings-card">
         <div className="settings-card__title">Sauvegarder</div>
-        <p className="settings-help settings-help--spaced">Téléchargez vos paramètres et connexions dans un fichier chiffré. Conservez son mot de passe : il sera nécessaire pour le restaurer.</p>
+        <p className="settings-help settings-help--spaced">Téléchargez vos paramètres et connexions dans un fichier chiffré. Conservez son mot de passe : il sera nécessaire pour le restaurer. Après restauration, la purge automatique et l’éviction des copies dérivées sont désactivées ; leur réactivation demande une confirmation dans Maintenance.</p>
         <form onSubmit={exportBackup}>
           <fieldset disabled={!!busy} className="indexer-list configuration-backup-fields">
             <div className="indexer-card">

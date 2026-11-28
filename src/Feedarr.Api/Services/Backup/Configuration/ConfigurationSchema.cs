@@ -53,7 +53,7 @@ internal static class ConfigurationSchema
             general.RssLimitGlobalPerSource < general.RssLimitPerCategory || arr.ArrSyncIntervalMinutes is < 1 or > 1440 ||
             general.RequestIntegrationMode is not ("arr" or "overseerr" or "jellyseerr" or "seer") ||
             arr.RequestIntegrationMode is not ("arr" or "overseerr" or "jellyseerr" or "seer") ||
-            maintenance.SyncSourcesMaxConcurrency is < 1 or > 4 || maintenance.PosterWorkers is < 1 or > 2 ||
+            maintenance.TechnicalLogRetentionDays is < 1 or > 3650 || maintenance.SyncSourcesMaxConcurrency is < 1 or > 4 || maintenance.PosterWorkers is < 1 or > 2 ||
             maintenance.SyncRunTimeoutMinutes is < 3 or > 30 || maintenance.ProviderRateLimitMode is not ("auto" or "manual")) Fail();
         var manual = maintenance.ProviderConcurrencyManual;
         if (manual is null || manual.Tmdb is < 1 or > 3 || manual.Igdb is < 1 or > 2 || manual.Fanart is < 1 or > 2 ||
