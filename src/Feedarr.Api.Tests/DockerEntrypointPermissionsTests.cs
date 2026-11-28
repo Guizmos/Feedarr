@@ -4,6 +4,17 @@ namespace Feedarr.Api.Tests;
 
 public sealed class DockerEntrypointPermissionsTests
 {
+    [Fact]
+    public async Task IncompatibleDatabase_StopsBeforeCreatingVolumeDirectories()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var workspace = new ShellWorkspace();
+        Assert.NotEqual(0, await workspace.RunAsync("schema"));
+        Assert.False(Directory.Exists(workspace.Data));
+        Assert.False(File.Exists(workspace.StartedMarker));
+        Assert.Contains("Incompatible database", workspace.Error);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -55,6 +66,8 @@ public sealed class DockerEntrypointPermissionsTests
             Stub("getent", "echo 'feedarr:x:10001:'");
             Stub("usermod", "exit 0");
             Stub("groupmod", "exit 0");
+            Stub("dotnet", "test \"$1\" = /app/Feedarr.Api.dll\ntest \"$2\" = --check-data-compatibility\n" +
+                "if [ \"${TEST_FAIL:-}\" = schema ]; then echo 'Incompatible database' >&2; exit 1; fi\nexit 0");
             Stub("chown", "if [ \"${TEST_FAIL:-}\" = chown ]; then exit 1; fi\nexit 0");
             Stub("chmod", "if [ \"${TEST_FAIL:-}\" = chmod ]; then exit 1; fi\n" +
                 "case \"$*\" in *u+rwX*keys*) touch \"$TEST_BROADENED\"; exit 1;; esac\nexec /bin/chmod \"$@\"");
