@@ -2,6 +2,9 @@
 
 Feedarr 3 introduit le moteur de matching V2, l’authentification par compte administrateur, les sauvegardes chiffrées de configuration et la maintenance historique.
 
+> [!WARNING]
+> **Feedarr 3.0 nécessite une installation neuve pour les utilisateurs de l'ancien moteur V1 (y compris l'ancienne image Docker stable). La migration sur place n'est pas prise en charge.** Désactivez les mises à jour automatiques, conservez intégralement votre ancien dossier de données et votre image, puis déployez V3 avec un nouveau dossier vide. Ne montez jamais le volume V1 dans V3. Les utilisateurs de la beta V2 doivent sauvegarder leurs données et vérifier la compatibilité avant de réutiliser leur volume.
+
 ## Nouveautés principales
 
 - **Matching V2 :** reconnaissance contextuelle, classement des candidats et publication atomique des métadonnées pour les films, séries/émissions, animations, animés, jeux PC, audio, livres et BD. Meilleure prise en compte des suffixes, variantes de titres, années, saisons et épisodes. Les cas ambigus peuvent rester sans association ; les corrections manuelles sont protégées.
@@ -13,10 +16,10 @@ Feedarr 3 introduit le moteur de matching V2, l’authentification par compte ad
 - **Fiabilité :** stockage des affiches et déduplication plus sûrs, prévention des synchronisations concurrentes par source, gestion des délais HTTP, réduction des réécritures FTS et conservation des associations Arr connues lors des rafraîchissements partiels.
 - **Sécurité et déploiement :** contrôles des URL sortantes, autorisations explicites des intégrations privées, traitement d’images avec SkiaSharp et publication Docker multiarchitecture contrôlée avec labels OCI.
 
-## Changements importants pour les utilisateurs 2.x
+## Transition depuis V1
 
-Consultez le [guide de migration](upgrade-v3.fr.md). Sauvegardez l’intégralité du volume de données, clés de chiffrement comprises, avant de démarrer la 3.0.0. Une sauvegarde de configuration ne remplace pas une sauvegarde technique complète. Ne reconduisez pas automatiquement les anciennes variables de bootstrap et de déploiement progressif. La maintenance automatique reste désactivée par défaut.
+Consultez le [guide de transition](upgrade-v3.fr.md). Reconfigurez les sources et intégrations sur une installation neuve. L'historique, les corrections manuelles et les anciennes releases ne sont pas importés. Les anciens formats de sauvegarde ne sont pas compatibles ; conservez le volume V1 complet.
 
-Ce brouillon décrit la beta candidate `caddac3` ; la validation finale de sécurité et de migration ainsi que la confirmation du SHA publié restent nécessaires.
+Ce brouillon décrit la beta candidate `caddac3` ; la validation finale de sécurité, du garde-fou de démarrage et de la compatibilité des bases beta V2 ainsi que la confirmation du SHA publié restent nécessaires.
 
 [Comparaison du candidat](https://github.com/Guizmos/Feedarr/compare/v2.5.20...caddac3c10383e5a8092e6c8db589b79e1816683)
