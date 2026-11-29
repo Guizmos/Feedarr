@@ -15,6 +15,7 @@ const compiled = await build({
   stdin: { contents: `export {default as Gate} from './src/auth/AuthGate.jsx'; export {default as Login} from './src/pages/Login.jsx'; export {default as Shell} from './src/layout/Shell.jsx'; export {default as Library} from './src/pages/library/Library.jsx'; export {default as Top} from './src/pages/TopReleases.jsx'; export {default as Indexers} from './src/pages/Indexers.jsx'; export {default as Settings} from './src/pages/Settings.jsx'; export * from './src/auth/session.js';`, resolveDir: fileURLToPath(new URL("../../", import.meta.url)), loader: "jsx" },
   alias: Object.fromEntries([["@", ""], ["@api", "api"], ["@utils", "utils"], ["@pages", "pages"], ["@ui", "ui"], ["@hooks", "hooks"], ["@layout", "layout"]].map(([key, value]) => [key, join(source, value)])),
   define: { "import.meta.env": JSON.stringify({ BASE_URL: "/", DEV: false }) },
+  loader: { ".css": "empty" },
   jsx: "automatic",
   bundle: true, platform: "node", format: "esm", write: false,
   plugins: [{ name: "shared-react", setup(b) { b.onResolve({ filter: /^(?:react(?:$|[-/])|lucide-react$)/ }, args => ({ path: pathToFileURL(require.resolve(args.path)).href, external: true })); } }],

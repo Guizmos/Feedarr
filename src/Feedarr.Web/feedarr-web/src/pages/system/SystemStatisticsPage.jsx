@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from "react";
 import { useSubbarSetter } from "../../layout/useSubbar.js";
 import SubAction from "../../ui/SubAction.jsx";
+import { tr } from "../../app/uiText.js";
+import { SectionNavigationProvider, SectionNavigationHeader } from "../../ui/SectionNavigation.jsx";
 import SystemStatistics from "./SystemStatistics.jsx";
 
 export default function SystemStatisticsPage() {
@@ -14,15 +16,16 @@ export default function SystemStatisticsPage() {
   }, [setContent]);
 
   return (
-    <div className="page page--system">
-      <div className="pagehead">
+    <SectionNavigationProvider>
+    <div className="page page--system section-navigation-page">
+      <SectionNavigationHeader>
         <div>
-          <h1>Statistiques</h1>
-          <div className="muted">Configuration de l'application</div>
+          <h1>{tr("Statistiques", "Statistics")}</h1>
+          <div className="muted">{tr("Activité et performances de Feedarr", "Feedarr activity and performance")}</div>
         </div>
-      </div>
-      <div className="pagehead__divider" />
+      </SectionNavigationHeader>
       <SystemStatistics refreshKey={refreshTick} />
     </div>
+    </SectionNavigationProvider>
   );
 }

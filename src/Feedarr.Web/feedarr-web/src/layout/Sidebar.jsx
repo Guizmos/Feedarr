@@ -1,3 +1,4 @@
+import { tr } from "../app/uiText.js";
 import React, { useEffect, useRef, useState } from "react";
 import { NavLink, useLocation } from "react-router-dom";
 import useBadges from "../hooks/useBadges.js";
@@ -152,7 +153,7 @@ export default function Sidebar({ onNavigate }) {
               className={() => "snav__subitem" + (path === "/settings/ui" ? " is-active" : "")}
               onClick={onNavigate}
             >
-              UI
+              {tr("Apparence", "Appearance")}
             </NavLink>
             <NavLink
               to="/settings/providers"

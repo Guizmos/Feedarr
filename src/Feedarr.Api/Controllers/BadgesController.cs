@@ -69,7 +69,9 @@ public sealed class BadgesController : ControllerBase
             safeActivityLimit,
             includeInfo: ui.BadgeInfo,
             includeWarn: ui.BadgeWarn,
-            includeError: ui.BadgeError);
+            includeError: ui.BadgeError,
+            includeDebug: ui.BadgeDebug,
+            includeTrace: ui.BadgeTrace);
 
         var releasesStats = _releases.GetBadgeSummaryStats(safeReleasesSinceTs);
 

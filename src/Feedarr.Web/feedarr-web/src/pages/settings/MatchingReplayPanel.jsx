@@ -1,3 +1,5 @@
+import { tr } from "../../app/uiText.js";
+import InfoTooltip from "../../ui/InfoTooltip.jsx";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { apiGet, apiPost } from "../../api/client.js";
 import MatchingShadowEntry from "./MatchingShadowEntry.jsx";
@@ -55,7 +57,7 @@ export default function MatchingReplayPanel() {
     <div className="indexer-list">
       <div className="indexer-card">
         <div className="indexer-row indexer-row--settings">
-          <label className="indexer-title" htmlFor="matching-replay-ids">IDs des releases (10 maximum)</label>
+          <div className="settings-label-info"><label className="indexer-title" htmlFor="matching-replay-ids">IDs des releases (10 maximum)</label><InfoTooltip label={tr("Analyse TMDB", "Analyse TMDB")}>{tr("Analyse TMDB sans publication ni modification des associations, métadonnées ou posters.", "TMDB analysis without publishing or changing associations, metadata or posters.")}</InfoTooltip></div>
           <div className="indexer-actions">
             <div className="fieldWrap">
               <input id="matching-replay-ids" value={ids} maxLength={200}
@@ -63,8 +65,7 @@ export default function MatchingReplayPanel() {
             </div>
           </div>
         </div>
-        <p className="settings-help">Analyse TMDB sans publication ni modification des associations, métadonnées ou posters.</p>
-        <div className="formactions">
+        <div className="formactions formactions--spaced">
           <button type="button" className="btn btn-primary" disabled={!report || busy || report.running} onClick={analyze}>Analyser</button>
           {report?.running && <button type="button" className="btn" disabled={busy} onClick={stop}>Arrêter</button>}
           <button type="button" className="btn" disabled={busy || report?.running} onClick={load}>Actualiser</button>

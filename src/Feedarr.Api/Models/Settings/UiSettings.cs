@@ -45,6 +45,8 @@ public class UiSettings
     public bool BadgeInfo { get; set; } = false;
     public bool BadgeWarn { get; set; } = true;
     public bool BadgeError { get; set; } = true;
+    public bool BadgeDebug { get; set; } = false;
+    public bool BadgeTrace { get; set; } = false;
 
     // Theme: "light" | "dark" | "system"
     public string Theme { get; set; } = "light";

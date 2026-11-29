@@ -3,6 +3,7 @@ import { useLocation } from "react-router-dom";
 import { useSubbarSetter } from "../layout/useSubbar.js";
 import SubAction from "../ui/SubAction.jsx";
 import Loader from "../ui/Loader.jsx";
+import { SectionNavigationHeader, SectionNavigationProvider } from "../ui/SectionNavigation.jsx";
 
 import useSettingsController from "./settings/useSettingsController.js";
 import SettingsGeneral from "./settings/SettingsGeneral.jsx";
@@ -179,9 +180,13 @@ function SettingsStandardPage({ section }) {
     maintenance.maintenanceSettings?.maintenanceAdvancedOptionsEnabled,
   ]);
 
+  const PageNavigation = showMaintenance ? SectionNavigationProvider : React.Fragment;
+  const PageHeader = showMaintenance ? SectionNavigationHeader : React.Fragment;
   return (
-    <div className="page page--settings">
-      <div className="pagehead">
+    <PageNavigation>
+    <div className={`page page--settings${showMaintenance ? " section-navigation-page" : ""}`}>
+      <PageHeader>
+      <div className={showMaintenance ? undefined : "pagehead"}>
         <div>
           <h1>{settingsTitle}</h1>
           <div className="muted">{showMaintenance
@@ -189,7 +194,8 @@ function SettingsStandardPage({ section }) {
             : "Configuration de l'application"}</div>
         </div>
       </div>
-      <div className="pagehead__divider" />
+      {!showMaintenance && <div className="pagehead__divider" />}
+      </PageHeader>
 
       {loading && <Loader label="Chargement des paramètres…" />}
 
@@ -212,5 +218,6 @@ function SettingsStandardPage({ section }) {
         </div>
       )}
     </div>
+    </PageNavigation>
   );
 }

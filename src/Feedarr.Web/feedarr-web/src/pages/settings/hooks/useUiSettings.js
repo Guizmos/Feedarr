@@ -28,6 +28,8 @@ export const defaultUi = {
   badgeInfo: false,
   badgeWarn: true,
   badgeError: true,
+  badgeDebug: false,
+  badgeTrace: false,
   theme: "light",
   enableMissingPosterView: false,
   animationsEnabled: true,
@@ -54,6 +56,8 @@ function normalizeUiModel(source, overrides = {}) {
     badgeInfo: !!merged.badgeInfo,
     badgeWarn: !!merged.badgeWarn,
     badgeError: !!merged.badgeError,
+    badgeDebug: !!merged.badgeDebug,
+    badgeTrace: !!merged.badgeTrace,
     theme: merged.theme || "light",
     enableMissingPosterView: !!merged.enableMissingPosterView,
     animationsEnabled: merged.animationsEnabled !== false,
@@ -117,6 +121,8 @@ export function collectChangedUiKeys(current, initial) {
   if (current.badgeInfo !== initial.badgeInfo) changed.add("ui.badgeInfo");
   if (current.badgeWarn !== initial.badgeWarn) changed.add("ui.badgeWarn");
   if (current.badgeError !== initial.badgeError) changed.add("ui.badgeError");
+  if (current.badgeDebug !== initial.badgeDebug) changed.add("ui.badgeDebug");
+  if (current.badgeTrace !== initial.badgeTrace) changed.add("ui.badgeTrace");
   if (current.theme !== initial.theme) changed.add("ui.theme");
   if (current.animationsEnabled !== initial.animationsEnabled) changed.add("ui.animations");
   if (current.onboardingDone !== initial.onboardingDone) changed.add("ui.onboardingDone");

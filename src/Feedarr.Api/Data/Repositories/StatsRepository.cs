@@ -4,6 +4,14 @@ using System.Text;
 
 namespace Feedarr.Api.Data.Repositories;
 
+public sealed class PosterCategoryCoverage
+{
+    public string CategoryKey { get; set; } = "";
+    public int Count { get; set; }
+    public int WithPoster { get; set; }
+}
+public sealed record MatchingEvidence(int ManualEntities, int LocalReuseReleases);
+
 public sealed record ProviderStatDelta(string Key, long Delta, long TotalAfterIncrement);
 
 public interface IProviderStatsStore
@@ -27,6 +35,19 @@ public sealed class StatsRepository : IProviderStatsStore
     {
         _db = db;
         _cache = cache;
+    }
+
+    // Current explicit evidence only: never infer engine version, automatic success or accuracy.
+    internal static MatchingEvidence ReadMatchingEvidence(System.Data.IDbConnection connection)
+    {
+        using var batch = connection.QueryMultiple("""
+            SELECT COUNT(*) FROM media_entities me
+            WHERE NULLIF(TRIM(me.manual_match_provider), '') IS NOT NULL
+              AND NULLIF(TRIM(me.manual_match_id), '') IS NOT NULL
+              AND EXISTS(SELECT 1 FROM releases r WHERE r.entity_id=me.id);
+            SELECT COUNT(*) FROM local_identity_reuse;
+            """);
+        return new(batch.ReadSingle<int>(), batch.ReadSingle<int>());
     }
 
     public long Get(string key)

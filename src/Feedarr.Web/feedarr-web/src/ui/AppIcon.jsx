@@ -14,6 +14,7 @@ import {
   CirclePlus,
   CircleX,
   Clock,
+  Copy,
   Database,
   Download,
   Eye,
@@ -51,6 +52,7 @@ import {
 } from "lucide-react";
 
 const ICON_MAP = {
+  content_copy: Copy,
   logout: LogOut,
   add_circle: CirclePlus,
   arrow_downward: ArrowDown,

@@ -1,3 +1,5 @@
+import { tr } from "../../app/uiText.js";
+import InfoTooltip from "../../ui/InfoTooltip.jsx";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import Modal from "../../ui/Modal.jsx";
 import ItemRow from "../../ui/ItemRow.jsx";
@@ -301,7 +303,7 @@ export default function SettingsApplications({
                 <div className="indexer-list">
                   <div className={`indexer-card${optionPulseClass("arr.arrAutoSyncEnabled")}${!hasEnabledArrApps ? " is-disabled" : ""}`}>
                     <div className="indexer-row indexer-row--settings">
-                      <span className="indexer-title">Synchronisation Automatique</span>
+                      <span className="settings-label-info"><span className="indexer-title">Synchronisation Automatique</span><InfoTooltip label={tr("Synchronisation Automatique", "Automatic synchronization")}>{tr("Synchronise périodiquement les bibliothèques des applications actives selon l’intervalle configuré.", "Periodically synchronizes the libraries of enabled applications at the configured interval.")}</InfoTooltip></span>
                       <div className="indexer-actions">
                         <span className="indexer-status">
                           {arrSyncSettings.arrAutoSyncEnabled ? "Actif" : "Desactive"}
@@ -469,7 +471,7 @@ export default function SettingsApplications({
           </div>
 
           <div className="field" style={{ marginBottom: 12 }}>
-            <label className="muted">URL</label>
+            <div className="settings-label-info"><label className="muted">URL</label><InfoTooltip label={tr("Adresse de l’application", "Application address")}>{tr("IP, nom d’hôte ou URL de reverse proxy HTTP/HTTPS.", "IP address, hostname or HTTP/HTTPS reverse proxy URL.")}</InfoTooltip></div>
             <input
               type="text"
               value={arrModalBaseUrl}
@@ -481,7 +483,6 @@ export default function SettingsApplications({
               placeholder={getAppBaseUrlPlaceholder(arrModalType)}
               disabled={arrModalTesting || arrModalSaving}
             />
-            <span className="field-hint">IP, hostname ou URL reverse proxy (http/https)</span>
           </div>
 
           <div className="field" style={{ marginBottom: 12 }}>

@@ -1,3 +1,5 @@
+import { tr } from "../../app/uiText.js";
+import InfoTooltip from "../../ui/InfoTooltip.jsx";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useSubbarSetter } from "../../layout/useSubbar.js";
 import { configurationFileError, configurationRequest, configurationUpload, downloadConfiguration } from "../../components/backup/configurationBackupApi.js";
@@ -79,8 +81,8 @@ export default function SettingsBackup() {
     {notice && <InlineNotice {...notice} />}
     <div className="settings-grid">
       <section className="settings-card">
-        <div className="settings-card__title">Sauvegarder</div>
-        <p className="settings-help settings-help--spaced">Téléchargez vos paramètres et connexions dans un fichier chiffré. Conservez son mot de passe : il sera nécessaire pour le restaurer. Après restauration, la purge automatique et l’éviction des copies dérivées sont désactivées ; leur réactivation demande une confirmation dans Maintenance.</p>
+        <div className="settings-card__title settings-label-info">Sauvegarder<InfoTooltip label={tr("Sauvegarde", "Backup")}>{tr("Télécharge les paramètres et les connexions dans un fichier chiffré.", "Downloads settings and connections as an encrypted file.")}</InfoTooltip></div>
+        <p className="settings-help settings-help--spaced">Conservez le mot de passe de la sauvegarde : il sera nécessaire pour le restaurer.</p>
         <form onSubmit={exportBackup}>
           <fieldset disabled={!!busy} className="indexer-list configuration-backup-fields">
             <div className="indexer-card">
@@ -100,8 +102,7 @@ export default function SettingsBackup() {
         </form>
       </section>
       <section className="settings-card">
-        <div className="settings-card__title">Restaurer</div>
-        <p className="settings-help settings-help--spaced">Le compte administrateur, la politique HTTP/HTTPS et votre bibliothèque restent conservés.</p>
+        <div className="settings-card__title settings-label-info">Restaurer<InfoTooltip label={tr("Restauration", "Restore")}>{tr("Le compte administrateur, la politique HTTP/HTTPS et votre bibliothèque restent conservés. Après restauration, la purge automatique et l’éviction des copies dérivées sont désactivées ; leur réactivation demande une confirmation dans Maintenance.", "The administrator account, HTTP/HTTPS policy and library are preserved. Restoring disables automatic purge and derived-copy eviction; re-enabling them requires confirmation under Maintenance.")}</InfoTooltip></div>
         <form onSubmit={analyse}>
           <fieldset disabled={!!busy} className="indexer-list configuration-backup-fields">
             <div className="indexer-card">

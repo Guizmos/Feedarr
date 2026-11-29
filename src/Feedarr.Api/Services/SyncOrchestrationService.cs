@@ -148,7 +148,8 @@ public sealed class SyncOrchestrationService
             const string timeoutMessage = "manual sync timed out";
             _log.LogWarning("Manual sync timed out for sourceId={SourceId}", src.Id);
             _sources.UpdateLastSync(src.Id, "error", timeoutMessage);
-            _activity.AddTechnicalSync(src.Id, "error", $"Sync ERROR: {timeoutMessage}");
+            _activity.AddTechnicalSync(src.Id, "error", $"Sync ERROR: {timeoutMessage}",
+                System.Text.Json.JsonSerializer.Serialize(new { sourceId = src.Id, stage = "sync_orchestration", outcome = "timeout" }));
             _providerStats.RecordSyncJob(false);
             return new SyncOrchestrationResult(false, null, null, 0, 0, timeoutMessage);
         }
@@ -157,7 +158,9 @@ public sealed class SyncOrchestrationService
             _log.LogError(ex, "Manual sync failed for sourceId={SourceId}", src.Id);
             var safeError = ErrorMessageSanitizer.ToOperationalMessage(ex, "sync failed");
             _sources.UpdateLastSync(src.Id, "error", safeError);
-            _activity.AddTechnicalSync(src.Id, "error", $"Sync ERROR: {safeError}");
+            _activity.AddTechnicalSync(src.Id, "error", $"Sync ERROR: {safeError}",
+                System.Text.Json.JsonSerializer.Serialize(new { sourceId = src.Id, stage = "sync_orchestration", outcome = "failed",
+                    exception = new { type = ex.GetType().Name, message = safeError } }));
             _providerStats.RecordSyncJob(false);
             return new SyncOrchestrationResult(false, null, null, 0, 0, safeError);
         }

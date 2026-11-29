@@ -1,3 +1,5 @@
+import { tr } from "../app/uiText.js";
+import InfoTooltip from "../ui/InfoTooltip.jsx";
 import { shouldRetryDiscovery } from "../utils/ssrfErrors.js";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { apiDelete, apiGet, apiPost, apiPut } from "../api/client.js";
@@ -532,14 +534,13 @@ export default function Providers() {
           </div>
 
           <div className="field">
-            <label className="muted">Base URL</label>
+            <div className="settings-label-info"><label className="muted">Base URL</label><InfoTooltip label={tr("Base URL", "Base URL")}>{tr("IP, nom d’hôte ou URL de reverse proxy HTTP/HTTPS de Jackett ou Prowlarr.", "IP address, hostname or HTTP/HTTPS reverse proxy URL for Jackett or Prowlarr.")}</InfoTooltip></div>
             <input
               value={baseUrl}
               onChange={(e) => setBaseUrl(e.target.value)}
               placeholder={type === "prowlarr" ? "http://192.168.1.x:9696 ou https://domaine.tld/prowlarr" : "http://192.168.1.x:9117 ou https://domaine.tld/jackett"}
               disabled={modalTestStatus === "pending"}
             />
-            <span className="field-hint">IP, hostname ou URL reverse proxy (http/https)</span>
           </div>
 
           <div className="field">

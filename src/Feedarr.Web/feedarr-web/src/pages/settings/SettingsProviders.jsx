@@ -1,3 +1,5 @@
+import InfoTooltip from "../../ui/InfoTooltip.jsx";
+import { tr } from "../../app/uiText.js";
 import React from "react";
 import Modal from "../../ui/Modal.jsx";
 import ExternalProviderInstancesSection from "./ExternalProviderInstancesSection.jsx";
@@ -45,7 +47,7 @@ export default function SettingsProviders({
             </div>
             <div className="indexer-card">
               <div className="indexer-row indexer-row--settings">
-                <span className="indexer-title">Posters manquants</span>
+                <span className="settings-label-info"><span className="indexer-title">Posters manquants</span><InfoTooltip label={tr("Posters manquants", "Missing posters")}>{tr("Retro Fetch recherche les posters manquants via les fournisseurs de métadonnées configurés.", "Retro Fetch searches for missing posters using the configured metadata providers.")}</InfoTooltip></span>
                 <div className="indexer-actions">
                   <span className="indexer-status">{Math.max(0, missingPosterCount || 0)}</span>
                 </div>
@@ -65,21 +67,7 @@ export default function SettingsProviders({
             </div>
           </div>
 
-          <div style={{ marginTop: 16, display: "flex", alignItems: "center", gap: 10 }}>
-            <div
-              className="muted"
-              style={{
-                fontSize: 11,
-                lineHeight: 1.2,
-                flex: 1,
-                minWidth: 0,
-                whiteSpace: "nowrap",
-                overflow: "hidden",
-                textOverflow: "ellipsis",
-              }}
-            >
-              Recherche des posters manquants via les providers configurés.
-            </div>
+          <div style={{ marginTop: 16, display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 10 }}>
             {retroActive ? (
               <button
                 className="btn btn-fixed-danger btn-nohover"

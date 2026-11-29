@@ -462,6 +462,8 @@ function extractActivityInfoFromLegacy({
       if (level === "info") return badgeLevels.info;
       if (level === "warn" || level === "warning") return badgeLevels.warn;
       if (level === "error") return badgeLevels.error;
+      if (level === "debug") return badgeLevels.debug;
+      if (level === "trace") return badgeLevels.trace;
       return false;
     }
     if (activityMode === "errorOnly") return level === "error";
@@ -704,6 +706,8 @@ export function useBadgeStore({
           info: !!ui.badgeInfo,
           warn: !!ui.badgeWarn,
           error: !!ui.badgeError,
+          debug: !!ui.badgeDebug,
+          trace: !!ui.badgeTrace,
         }
       : null;
 

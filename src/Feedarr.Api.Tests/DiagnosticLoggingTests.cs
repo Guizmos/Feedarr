@@ -1,0 +1,191 @@
+using System.Diagnostics;
+using System.Text.Json;
+using Dapper;
+using Feedarr.Api.Controllers;
+using Feedarr.Api.Data;
+using Feedarr.Api.Data.Repositories;
+using Feedarr.Api.Models.Settings;
+using Feedarr.Api.Options;
+using Feedarr.Api.Services;
+using Feedarr.Api.Services.Diagnostics;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using OptionsFactory = Microsoft.Extensions.Options.Options;
+
+namespace Feedarr.Api.Tests;
+
+public sealed class DiagnosticLoggingTests : IDisposable
+{
+    private sealed class Clock : TimeProvider
+    {
+        public DateTimeOffset Now = DateTimeOffset.UtcNow;
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+    private readonly Clock clock = new();
+    private readonly string directory = Path.Combine(Path.GetTempPath(), "feedarr-diagnostics-" + Guid.NewGuid().ToString("N"));
+    private Db Database()
+    {
+        var db = new Db(OptionsFactory.Create(new AppOptions { DataDir = directory }));
+        new MigrationsRunner(db, NullLogger<MigrationsRunner>.Instance).Run(); return db;
+    }
+    private const string Torznab = "Feedarr.Api.Services.Torznab.TorznabClient";
+    private static KeyValuePair<string, object?>[] State(int id = 1) => [new("{OriginalFormat}", "Torznab category {CategoryId} returned 0 items"), new("CategoryId", id)];
+    [Fact]
+    public void TemporaryLevelExpiresAcrossRestartWithoutExtendingOnGetAndPreservesPermanentChanges()
+    {
+        var db = Database(); var settings = new SettingsRepository(db); var levels = new RuntimeLogLevel(clock);
+        var api = new LoggingSettingsController(settings, levels, clock);
+        Assert.IsType<BadRequestObjectResult>(api.Start(new("Information", 15)));
+        Assert.IsType<BadRequestObjectResult>(api.Start(new("Debug", 5)));
+        api.Put(new() { MinimumLevel = "Error" }); api.Start(new("Trace", 15));
+        var deadline = settings.GetLogging().DiagnosticExpiresAt;
+        Assert.True(levels.IsEnabled(LogLevel.Trace, Torznab));
+        Assert.False(levels.IsEnabled(LogLevel.Debug, "Feedarr.Api.Services.Unrelated"));
+        Assert.False(levels.IsEnabled(LogLevel.Warning));
+        clock.Now = clock.Now.AddMinutes(7); api.Get();
+        Assert.Equal(deadline, settings.GetLogging().DiagnosticExpiresAt);
+        var restarted = new RuntimeLogLevel(clock); restarted.Configure(new SettingsRepository(db).GetLogging());
+        Assert.True(restarted.IsEnabled(LogLevel.Trace, Torznab));
+        api.Put(new() { MinimumLevel = "Warning", DiagnosticLevel = "Trace", DiagnosticExpiresAt = clock.Now.AddDays(1) });
+        Assert.Equal(deadline, settings.GetLogging().DiagnosticExpiresAt);
+        clock.Now = clock.Now.AddMinutes(9);
+        restarted.Configure(settings.GetLogging());
+        Assert.False(restarted.DiagnosticActive); Assert.False(restarted.IsEnabled(LogLevel.Debug, Torznab));
+        Assert.True(restarted.IsEnabled(LogLevel.Warning, Torznab));
+        api.Start(new("Debug", 30)); api.Stop();
+        Assert.False(levels.DiagnosticActive); Assert.Equal("Warning", settings.GetLogging().MinimumLevel);
+    }
+    [Fact]
+    public void ProviderUsesStrictTemplatesDoesNotFormatSecretsAndDeduplicates()
+    {
+        var buffer = new DiagnosticLogBuffer(clock); var levels = new RuntimeLogLevel(clock); levels.Apply("Trace");
+        using var provider = new ActivityDiagnosticLoggerProvider(buffer, levels);
+        var logger = provider.CreateLogger(Torznab);
+        var state = new KeyValuePair<string, object?>[] { new("{OriginalFormat}", "Torznab fetch url={Url} mode={Mode}"), new("Url", "https://user:password@test/?apikey=secret"), new("Mode", "query"), new("Authorization", "Bearer secret"), new("Title", "private title") };
+        for (var i = 0; i < 2; i++) logger.Log(LogLevel.Debug, 0, state, new Exception("secret exception body"), (_, _) => throw new Exception("formatter must never run"));
+        Assert.True(buffer.Reader.TryRead(out var row));
+        Assert.DoesNotContain("secret", row.Data); Assert.DoesNotContain("private", row.Data); Assert.DoesNotContain("password", row.Data);
+        Assert.Contains("Exception", row.Data); Assert.Contains("query", row.Data);
+        Assert.False(buffer.Reader.TryRead(out _)); Assert.Equal(1, buffer.Dropped);
+        logger.Log(LogLevel.Error, 0, new[] { new KeyValuePair<string, object?>("{OriginalFormat}", "unlisted template") }, null, (_, _) => "ignored");
+        provider.CreateLogger("Feedarr.Api.Unlisted").LogInformation("Library sync completed");
+        Assert.False(buffer.Reader.TryRead(out _));
+        // Existing SQLite sync summaries must not acquire a second diagnostic row.
+        provider.CreateLogger("Feedarr.Api.Services.Sync.SyncExecutor").LogInformation("Sync completed");
+        Assert.False(buffer.Reader.TryRead(out _));
+    }
+    [Fact]
+    public void QueueRateAndDedupMemoryAreBoundedAndProducersNeverWaitForSqlite()
+    {
+        var buffer = new DiagnosticLogBuffer(clock); var scope = new LoggerExternalScopeProvider();
+        var stopwatch = Stopwatch.StartNew();
+        for (var i = 0; i < 10000; i++) buffer.Capture(Torznab, LogLevel.Debug, State(i), null, scope);
+        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(3));
+        var count = 0; while (buffer.Reader.TryRead(out _)) count++;
+        Assert.Equal(20, count); Assert.Equal(9980, buffer.Dropped);
+        for (var second = 0; second < 20; second++)
+        {
+            clock.Now = clock.Now.AddSeconds(1);
+            for (var i = 0; i < 20; i++) buffer.Capture(Torznab, LogLevel.Debug, State(20000 + second * 20 + i), null, scope);
+        }
+        count = 0; while (buffer.Reader.TryRead(out _)) count++;
+        Assert.Equal(DiagnosticLogBuffer.Capacity, count);
+        clock.Now = clock.Now.AddSeconds(31);
+        buffer.Capture(Torznab, LogLevel.Debug, State(), null, scope);
+        Assert.True(buffer.Reader.TryRead(out _));
+    }
+    [Fact]
+    public void RetentionIsBoundedIndependentAndDiagnosticRowsUseExistingSearchAndFilters()
+    {
+        var db = Database(); var activity = new ActivityRepository(db, new BadgeSignal());
+        var now = clock.Now.ToUnixTimeSeconds();
+        using (var c = db.Open())
+        using (var tx = c.BeginTransaction())
+        {
+            for (var i = 0; i < 10100; i++) c.Execute("INSERT INTO activity_log(level,event_type,message,created_at_ts) VALUES('debug','diagnostic','old',@ts)", new { ts = now - 8 * 86400 }, tx);
+            c.Execute("INSERT INTO activity_log(level,event_type,message,created_at_ts) VALUES('info','sync','history',1),('info','provider','durable',1),('error','SYNC','legacy history',1)", transaction: tx);
+            tx.Commit();
+        }
+        activity.WriteDiagnostics([], now);
+        using (var c = db.Open()) Assert.Equal(9850, c.ExecuteScalar<int>("SELECT count(*) FROM activity_log WHERE event_type='diagnostic'"));
+        for (var i = 0; i < 42; i++) activity.WriteDiagnostics([], now);
+        var rows = Enumerable.Range(0, 50).Select(i => new DiagnosticRecord("debug", "safe matching", "{\"family\":\"matching\"}", now)).ToArray();
+        for (var i = 0; i < 201; i++) activity.WriteDiagnostics(rows, now);
+        using (var c = db.Open())
+        {
+            Assert.Equal(10000, c.ExecuteScalar<int>("SELECT count(*) FROM activity_log WHERE event_type='diagnostic'"));
+            Assert.Equal(3, c.ExecuteScalar<int>("SELECT count(*) FROM activity_log WHERE event_type<>'diagnostic'"));
+        }
+        Assert.Equal(2, activity.List(scope: "history").Count());
+        var page = JsonSerializer.SerializeToElement(activity.ListLogsPage(1, 15, "diagnostic", "debug", "matching"));
+        Assert.Equal(10000, page.GetProperty("total").GetInt32());
+        activity.WriteDiagnostics([], now + 8 * 86400);
+        using (var c = db.Open()) Assert.Equal(9750, c.ExecuteScalar<int>("SELECT count(*) FROM activity_log WHERE event_type='diagnostic'"));
+    }
+    [Fact]
+    public async Task WorkerSurvivesSqliteErrorsWithoutBlockingCapture()
+    {
+        var db = Database(); var activity = new ActivityRepository(db, new BadgeSignal());
+        var buffer = new DiagnosticLogBuffer(clock); var scopes = new LoggerExternalScopeProvider();
+        using var c = db.Open(); c.Execute("DROP TABLE activity_log");
+        buffer.Capture(Torznab, LogLevel.Debug, State(), null, scopes);
+        using var worker = new DiagnosticLogWorker(buffer, activity, clock);
+        await worker.StartAsync(CancellationToken.None);
+        await Task.Delay(100);
+        Assert.Equal(1, buffer.Dropped);
+        Assert.False(worker.ExecuteTask!.IsFaulted);
+        await worker.StopAsync(CancellationToken.None);
+    }
+    [Fact]
+    public async Task LockedSqliteCannotBlockProducerAndPersistenceHasShortTimeout()
+    {
+        var db = Database(); db.EnsureWalMode(); var activity = new ActivityRepository(db, new BadgeSignal());
+        using var locked = db.Open(); using var tx = locked.BeginTransaction();
+        locked.Execute("INSERT INTO activity_log(level,event_type,message,created_at_ts) VALUES('info','sync','locked history',1)", transaction: tx);
+        var buffer = new DiagnosticLogBuffer(clock); var scopes = new LoggerExternalScopeProvider();
+        var watch = Stopwatch.StartNew();
+        for (var i = 0; i < 100; i++) buffer.Capture(Torznab, LogLevel.Debug, State(i), null, scopes);
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(1));
+        var write = Task.Run(() => Record.Exception(() => activity.WriteDiagnostics([new("debug", "safe", "{}", clock.Now.ToUnixTimeSeconds())], clock.Now.ToUnixTimeSeconds())));
+        var completed = await Task.WhenAny(write, Task.Delay(4000));
+        Assert.Same(write, completed); Assert.IsType<Microsoft.Data.Sqlite.SqliteException>(await write);
+        tx.Rollback();
+    }
+    [Fact]
+    public void PersistenceSuppressionAndOversizedStateCannotRecurseOrGrowTheQueue()
+    {
+        var buffer = new DiagnosticLogBuffer(clock); var scopes = new LoggerExternalScopeProvider();
+        using (DiagnosticLogBuffer.Suppress()) buffer.Capture(Torznab, LogLevel.Debug, State(), null, scopes);
+        Assert.False(buffer.Reader.TryRead(out _));
+        var oversized = Enumerable.Range(0, 100).Select(i => new KeyValuePair<string, object?>("key" + i, new string('x', 10000))).ToArray();
+        buffer.Capture(Torznab, LogLevel.Debug, oversized, null, scopes);
+        Assert.False(buffer.Reader.TryRead(out _));
+        buffer.Capture(Torznab, LogLevel.Debug, State(), null, scopes);
+        Assert.True(buffer.Reader.TryRead(out var row)); Assert.True(row.Data.Length <= 4096); Assert.True(row.Message.Length <= 256);
+    }
+    [Fact]
+    public void RealLoggerFactoryAppliesTemporaryOverrideOnlyToCatalogCategories()
+    {
+        var levels = new RuntimeLogLevel(clock); levels.Configure(new LoggingSettings { MinimumLevel = "Error", DiagnosticLevel = "Debug", DiagnosticExpiresAt = clock.Now.AddMinutes(15) });
+        var buffer = new DiagnosticLogBuffer(clock);
+        using var factory = LoggerFactory.Create(builder =>
+        {
+            builder.AddProvider(new ActivityDiagnosticLoggerProvider(buffer, levels));
+            foreach (var category in DiagnosticEventCatalog.Categories) builder.AddFilter(category, level => levels.IsEnabled(level, category));
+            builder.AddFilter("Feedarr", level => levels.IsEnabled(level));
+            builder.AddFilter("Microsoft", LogLevel.Warning);
+        });
+        var logger = factory.CreateLogger(Torznab);
+        logger.LogDebug("Torznab category {CategoryId} returned 0 items", 42);
+        Assert.True(buffer.Reader.TryRead(out _));
+        Assert.False(factory.CreateLogger("Feedarr.Api.Unrelated").IsEnabled(LogLevel.Debug));
+        clock.Now = clock.Now.AddMinutes(16);
+        logger.LogDebug("Torznab category {CategoryId} returned 0 items", 43);
+        Assert.False(buffer.Reader.TryRead(out _));
+        var activity = new ActivityRepository(Database(), new BadgeSignal(), levels);
+        activity.Add(null, "info", "sync", "history remains");
+        Assert.Single(activity.List(scope: "history"));
+    }
+    public void Dispose() { Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools(); if (Directory.Exists(directory)) Directory.Delete(directory, true); }
+}

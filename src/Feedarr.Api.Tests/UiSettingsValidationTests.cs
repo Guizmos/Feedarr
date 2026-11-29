@@ -16,6 +16,22 @@ namespace Feedarr.Api.Tests;
 public sealed class UiSettingsValidationTests
 {
     [Fact]
+    public void DiagnosticBadgePreferencesDefaultOffAndRoundTripThroughUiApi()
+    {
+        using var fixture = new ControllerFixture(); var controller = fixture.CreateController();
+        var initial = SerializeToElement(Assert.IsType<OkObjectResult>(controller.GetUi()).Value);
+        Assert.False(GetPropertyInsensitive(initial, "badgeDebug").GetBoolean());
+        Assert.False(GetPropertyInsensitive(initial, "badgeTrace").GetBoolean());
+        controller.PutUi(new UiSettings { BadgeInfo = true, BadgeWarn = false, BadgeError = true, BadgeDebug = true, BadgeTrace = true });
+        var saved = SerializeToElement(Assert.IsType<OkObjectResult>(controller.GetUi()).Value);
+        Assert.True(GetPropertyInsensitive(saved, "badgeDebug").GetBoolean());
+        Assert.True(GetPropertyInsensitive(saved, "badgeTrace").GetBoolean());
+        Assert.True(GetPropertyInsensitive(saved, "badgeInfo").GetBoolean());
+        Assert.False(GetPropertyInsensitive(saved, "badgeWarn").GetBoolean());
+        Assert.True(GetPropertyInsensitive(saved, "badgeError").GetBoolean());
+    }
+
+    [Fact]
     public void GetUi_UsesDefaultsWhenNoPersistedValueExists()
     {
         using var fixture = new ControllerFixture();

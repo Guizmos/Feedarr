@@ -1,0 +1,25 @@
+.maintenance-cycle__mode { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-bottom: 14px; font-size: 12px; }
+.maintenance-cycle__overview { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 0 0 16px; padding-bottom: 14px; border-bottom: 1px solid var(--panel-border); }
+.maintenance-cycle__overview dt { color: var(--muted); font-size: 12px; }
+.maintenance-cycle__overview dd { margin: 4px 0 0; font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.maintenance-cycle__table-wrap { overflow-x: auto; border: 1px solid var(--panel-border); border-radius: var(--radius); scrollbar-width: thin; }
+.maintenance-cycle__table { width: 100%; border-collapse: collapse; background: var(--panel); font-size: 13px; }
+.maintenance-cycle__table th, .maintenance-cycle__table td { padding: 8px 12px; border-bottom: 1px solid var(--panel-border); text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.maintenance-cycle__table thead th { background: var(--bg); color: var(--muted); font-size: 12px; font-weight: 600; }
+.maintenance-cycle__table th:first-child { text-align: left; }
+.maintenance-cycle__table tbody th { font-weight: 500; }
+.maintenance-cycle__table th .app-icon { color: var(--muted); flex-shrink: 0; }
+.maintenance-cycle__table tfoot th, .maintenance-cycle__table tfoot td { border-bottom: 0; background: var(--bg); font-weight: 600; }
+.maintenance-cycle__muted { color: var(--muted); }
+.maintenance-cycle__removed { color: var(--success, var(--accent)); font-weight: 600; }
+.maintenance-cycle__errors { color: var(--danger, var(--text)); }
+.maintenance-cycle__additional { padding: 12px 0; margin: 8px 0; border-bottom: 1px solid var(--panel-border); align-items: center; font-size: 13px; }
+.maintenance-cycle__additional dt { color: var(--muted); }
+@media (max-width: 480px) {
+  .maintenance-cycle__overview { gap: 8px; }
+  .maintenance-cycle__overview dt { align-items: flex-start; font-size: 11px; }
+  .maintenance-cycle__overview dd { font-size: 19px; }
+  .maintenance-cycle__table th, .maintenance-cycle__table td { padding: 7px 8px; }
+}
+
+.maintenance-cycle__table caption { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

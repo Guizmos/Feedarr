@@ -219,7 +219,7 @@ public sealed class TorznabClient
             catch (HttpRequestException ex) when (!SsrfBlockedException.IsBlocked(ex) && !isProwlarr && mode != "search")
             {
                 // For Jackett, if recent/rss fails, try next mode
-                _log.LogDebug("Torznab mode={Mode} failed: {Error}, trying next", mode, ex.Message);
+                _log.LogDebug("Torznab mode={Mode} failed exceptionType={ExceptionType}: {Error}, trying next", mode, ex.GetType().Name, ErrorMessageSanitizer.ToOperationalMessage(ex));
                 continue;
             }
         }

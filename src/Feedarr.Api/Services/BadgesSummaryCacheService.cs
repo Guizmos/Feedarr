@@ -20,7 +20,9 @@ public sealed record BadgesBaseSummary(
     bool HasAdvancedMaintenanceEnabled,
     bool IsSyncRunning,
     bool SchedulerBusy,
-    bool UpdatesBadge);
+    bool UpdatesBadge,
+    bool IncludeDebug = false,
+    bool IncludeTrace = false);
 
 public interface IBadgesBaseSummaryProvider
 {
@@ -83,6 +85,8 @@ public sealed class BadgesBaseSummaryProvider : IBadgesBaseSummaryProvider
             IncludeInfo: settings.BadgeInfo,
             IncludeWarn: settings.BadgeWarn,
             IncludeError: settings.BadgeError,
+            IncludeDebug: settings.BadgeDebug,
+            IncludeTrace: settings.BadgeTrace,
             MissingExternalCount: missingExternalCount,
             HasAdvancedMaintenanceEnabled: settings.HasAdvancedMaintenanceEnabled,
             IsSyncRunning: backupState.ActiveSyncActivities > 0,

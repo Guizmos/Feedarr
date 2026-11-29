@@ -409,7 +409,9 @@ public sealed class SyncExecutor : ISyncExecutor
 
             var safeError = ErrorMessageSanitizer.ToOperationalMessage(ex, "sync failed");
             _sources.UpdateLastSync(id, "error", safeError);
-            _activity.AddTechnicalSync(id, "error", BuildErrorActivityMessage(plan, name, safeError));
+            _activity.AddTechnicalSync(id, "error", BuildErrorActivityMessage(plan, name, safeError),
+                JsonSerializer.Serialize(new { sourceId = id, correlationId = plan.Telemetry.CorrelationId,
+                    stage = "sync", outcome = "failed", exception = new { type = ex.GetType().Name, message = safeError } }));
 
             return new SyncExecutionResult(
                 Ok: false,

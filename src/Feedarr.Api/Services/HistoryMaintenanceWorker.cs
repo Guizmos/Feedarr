@@ -145,7 +145,8 @@ public sealed class HistoryMaintenanceWorker : BackgroundService
         {
             report.Cleanup.Errors++;
             report.DeferredReason = "cycle_error";
-            _log.LogWarning(ex, "History maintenance cycle failed; checkpoints retained");
+            _log.LogWarning(ex, "History maintenance cycle failed; checkpoints retained startedAt={StartedAt} entitiesExamined={EntitiesExamined} logsExamined={LogsExamined} errors={Errors}",
+                report.StartedAt, report.EntitiesExamined, report.LogsExamined, report.Cleanup.Errors);
         }
         finally
         {

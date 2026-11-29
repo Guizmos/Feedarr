@@ -32,11 +32,15 @@ public sealed class DirectRssSyncService(DirectRssClient client, DirectRssReposi
             {
                 failed++;
                 feeds.RecordFetch(feed.Id, 0, ex.Message, false);
-                activity.AddTechnicalSync(sourceId, "warn", $"RSS feed #{feed.Id}: {ex.Message}");
+                var safeError = Feedarr.Api.Services.Security.ErrorMessageSanitizer.ToOperationalMessage(ex, "RSS fetch failed");
+                activity.AddTechnicalSync(sourceId, "warn", $"RSS feed #{feed.Id}: {safeError}",
+                    System.Text.Json.JsonSerializer.Serialize(new { sourceId, feedId = feed.Id, category = feed.CategoryKey,
+                        stage = "rss_fetch", outcome = "failed", exception = new { type = ex.GetType().Name, message = safeError } }));
             }
         }
         if (failed > 0 && succeeded == 0) throw new DirectRssException("All enabled RSS feeds failed");
-        if (failed > 0) activity.AddTechnicalSync(sourceId, "warn", $"RSS partial success: {succeeded} feeds succeeded, {failed} failed");
+        if (failed > 0) activity.AddTechnicalSync(sourceId, "warn", $"RSS partial success: {succeeded} feeds succeeded, {failed} failed",
+            System.Text.Json.JsonSerializer.Serialize(new { sourceId, succeededFeeds = succeeded, failedFeeds = failed, outcome = "partial" }));
         var merged = DirectRssMerger.Merge(entries, feeds.ExistingCategories(sourceId));
         if (merged.Conflicts.Count > 0)
             activity.AddTechnicalSync(sourceId, "warn", $"RSS category conflicts: {merged.Conflicts.Count}; existing assignments preserved, ambiguous new releases skipped");

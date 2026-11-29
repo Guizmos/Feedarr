@@ -1,3 +1,5 @@
+import { tr } from "../../app/uiText.js";
+import InfoTooltip from "../../ui/InfoTooltip.jsx";
 import React, { useRef, useState } from "react";
 import { apiGet, apiPost } from "../../api/client.js";
 import ToggleSwitch from "../../ui/ToggleSwitch.jsx";
@@ -51,12 +53,11 @@ export default function HistoryRetentionMaintenance({ hidden = false, disabled =
   // Keep reports and in-flight guards when advanced options are temporarily hidden.
   return <div className="indexer-card" hidden={hidden}>
     <div className="indexer-row indexer-row--settings">
-      <span className="indexer-title">Historique des entités et posters</span>
+      <span className="settings-label-info"><span className="indexer-title">Historique des entités et posters</span><InfoTooltip label={tr("Analyse de rétention", "Retention analysis")}>{tr("Analyse en simulation, sans suppression. L’analyse des logs porte sur les 500 premières entrées ; l’ordonnanceur parcourt la suite. Elle ne supprime aucun log lors du nettoyage manuel de ce lot. Les copies dérivées nécessitent aussi une validation de leur source. Les volumes sont les tailles logiques des fichiers ; le gain disque dépend notamment des snapshots. Les compteurs de fichiers et de volume sont partiels : au maximum 1 000 fichiers et 1 000 stores examinés par fenêtre. Le nettoyage réel réévalue la fenêtre analysée.", "Dry-run analysis without deleting data. Log analysis covers the first 500 entries; the scheduler processes the remainder. Manual cleanup of this batch deletes no logs. Derived copies also require source validation. Sizes are logical file lengths; disk recovery also depends on snapshots. File and size counts are partial: at most 1,000 files and 1,000 stores per window. Live cleanup revalidates the analyzed window.")}</InfoTooltip></span>
       <div className="indexer-actions">
         <button type="button" className="btn" disabled={disabled || busy} onClick={() => run()}>{busy ? "Analyse en cours…" : "Analyser sans supprimer"}</button>
       </div>
     </div>
-    <p className="settings-help">Analyse en simulation, sans suppression.</p>
     {error && <p role="alert" className="onboarding__error">{error}</p>}
     {report && <>
       <dl>
@@ -77,8 +78,6 @@ export default function HistoryRetentionMaintenance({ hidden = false, disabled =
       <details><summary>Raisons de protection</summary><ul>{Object.entries(report.protectionReasons || {}).map(([reason, count]) => <li key={reason}>{protectionLabels[reason] || reason} : {count}</li>)}</ul></details>
       {(report.restoreProtected || report.publicationBusy) && <p role="status">Nettoyage différé : restauration ou publication de poster protégée. Aucune suppression ne sera forcée.</p>}
       {(report.nextPoster || report.nextStore) && <button type="button" className="btn" disabled={disabled || busy} onClick={() => run(false, true)}>Analyser la fenêtre suivante</button>}
-      <p className="muted">L’analyse des logs porte sur les 500 premières entrées ; l’ordonnanceur parcourt la suite. Elle ne supprime aucun log lors du nettoyage manuel de ce lot. Les copies dérivées nécessitent aussi une validation de leur source.</p>
-      <p className="muted">Les volumes sont les tailles logiques des fichiers ; le gain disque dépend notamment des snapshots. Les compteurs de fichiers et de volume sont partiels : au maximum 1 000 fichiers et 1 000 stores examinés par fenêtre. Le nettoyage réel réévalue la fenêtre analysée.</p>
       <div className="maintenance-status__option"><span id="maintenance-cleanup-confirmation">Activer explicitement un nettoyage réel borné (100 entities et 100 posters maximum).</span><ToggleSwitch aria-labelledby="maintenance-cleanup-confirmation" checked={confirmed} disabled={disabled || busy} onChange={e => setConfirmed(e.target.checked)} /></div>
       <button type="button" className="btn btn-danger" disabled={disabled || busy || !confirmed || report.restoreProtected || report.errors > 0} onClick={() => run(true)}>Confirmer le nettoyage du lot</button>
     </>}

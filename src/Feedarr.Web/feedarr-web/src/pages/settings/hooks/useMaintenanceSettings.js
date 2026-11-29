@@ -186,11 +186,25 @@ export default function useMaintenanceSettings() {
   const [pulseKinds, setPulseKinds] = useState({});
   const pulseTimerRef = useRef(null);
 
-  const isDirty = loaded &&
+  const [loggingLevel, setLoggingLevel] = useState("Information");
+  const [initialLoggingLevel, setInitialLoggingLevel] = useState("Information");
+  const [loggingLoaded, setLoggingLoaded] = useState(false);
+  const [loggingError, setLoggingError] = useState("");
+  const loggingDirty = loggingLoaded && loggingLevel !== initialLoggingLevel;
+  const isDirty = loggingDirty || (loaded &&
     JSON.stringify(buildMaintenancePayload(maintenanceSettings)) !==
-    JSON.stringify(buildMaintenancePayload(initialMaintenanceSettings));
+    JSON.stringify(buildMaintenancePayload(initialMaintenanceSettings)));
+
+  const loadLoggingSettings = useCallback(async () => {
+    try {
+      const value = await apiGet("/api/settings/logging");
+      setLoggingLevel(value.minimumLevel); setInitialLoggingLevel(value.minimumLevel);
+      setLoggingLoaded(true); setLoggingError("");
+    } catch (error) { setLoggingLoaded(false); setLoggingError(error.message); }
+  }, []);
 
   const loadMaintenanceSettings = useCallback(async () => {
+    const loggingRequest = loadLoggingSettings();
     try {
       const data = await apiGet("/api/settings/maintenance");
       const normalized = buildMaintenanceState(data || defaultMaintenanceSettings);
@@ -203,7 +217,8 @@ export default function useMaintenanceSettings() {
       setLoaded(false);
       setSaveError("Chargement des réglages de maintenance indisponible. Rafraîchissez la page avant de les modifier.");
     }
-  }, []);
+    await loggingRequest;
+  }, [loadLoggingSettings]);
 
   const applyPulse = useCallback((keys, kind) => {
     if (pulseTimerRef.current) clearTimeout(pulseTimerRef.current);
@@ -219,7 +234,7 @@ export default function useMaintenanceSettings() {
     }, 1200);
   }, []);
 
-  const saveMaintenanceSettings = useCallback(async () => {
+  const saveCoreMaintenanceSettings = useCallback(async () => {
     if (!loaded) throw markMaintenanceSettingsError(new Error("Les réglages doivent être chargés avant enregistrement."));
     const changed = collectChangedKeys(maintenanceSettings, initialMaintenanceSettings);
     if (changed.size === 0) return changed;
@@ -254,6 +269,23 @@ export default function useMaintenanceSettings() {
     }
   }, [applyPulse, initialMaintenanceSettings, maintenanceSettings, loaded]);
 
+  const saveMaintenanceSettings = useCallback(async () => {
+    const changed = await saveCoreMaintenanceSettings();
+    if (!loggingDirty) return changed;
+    const keys = new Set([...changed, "logging.minimumLevel"]);
+    setLoggingError("");
+    try {
+      const value = await apiPut("/api/settings/logging", { minimumLevel: loggingLevel });
+      setInitialLoggingLevel(value.minimumLevel);
+      applyPulse(keys, "ok");
+      return keys;
+    } catch (error) {
+      setLoggingError(error.message || "Erreur sauvegarde journalisation");
+      applyPulse(new Set(["logging.minimumLevel"]), "err");
+      throw markMaintenanceSettingsError(error);
+    }
+  }, [saveCoreMaintenanceSettings, loggingDirty, loggingLevel, applyPulse]);
+
   const restoreRecommendedDefaults = useCallback(() => {
     setMaintenanceSettings((current) => buildMaintenanceState(current, defaultMaintenanceSettings));
     setFieldErrors({});
@@ -275,6 +307,9 @@ export default function useMaintenanceSettings() {
 
   return {
     maintenanceSettings,
+    logging: { level: loggingLevel, loaded: loggingLoaded, dirty: loggingDirty, error: loggingError,
+      pulse: pulseKinds["logging.minimumLevel"],
+      onChange: value => { setLoggingLevel(value); setLoggingError(""); } },
     loaded,
     setMaintenanceSettings,
     initialMaintenanceSettings,

@@ -5,8 +5,16 @@ import { fileURLToPath } from "node:url";
 
 const result = await build({
   entryPoints: [fileURLToPath(new URL("../HistoryRetentionMaintenance.jsx", import.meta.url))],
-  bundle: true, platform: "node", format: "esm", write: false,
+  bundle: true, platform: "node", format: "esm", write: false, loader: { ".css": "empty" },
   plugins: [{ name: "history-maintenance-harness", setup(builder) {
+    builder.onResolve({ filter: /ui\/InfoTooltip\.jsx$/ }, () => ({ path: "tooltip", namespace: "tooltip" }));
+    builder.onLoad({ filter: /.*/, namespace: "tooltip" }, () => ({
+      contents: "export default ({label,children})=>({type:'tooltip',props:{label},children:[children]});",
+    }));
+    builder.onResolve({ filter: /ui\/AppIcon\.jsx$/ }, () => ({ path: "icon", namespace: "icon" }));
+    builder.onLoad({ filter: /.*/, namespace: "icon" }, () => ({
+      contents: "export default ()=>null;",
+    }));
     builder.onResolve({ filter: /^react$/ }, () => ({ path: "react", namespace: "test" }));
     builder.onResolve({ filter: /api\/client\.js$/ }, () => ({ path: "api", namespace: "test" }));
     builder.onLoad({ filter: /.*/, namespace: "test" }, args => ({ contents: args.path === "api"

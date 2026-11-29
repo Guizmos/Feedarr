@@ -1,0 +1,125 @@
+.logs-tools {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 16px 0;
+}
+.logs-tools .logs-search,
+:root[data-theme="dark"] .logs-tools .logs-search {
+  flex: 1 1 280px;
+  width: auto;
+  min-width: 0;
+  max-width: none;
+  height: 36px;
+  gap: 8px;
+  padding: 0 10px;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
+  border-radius: var(--radius);
+}
+.logs-tools .logs-search:focus-within,
+:root[data-theme="dark"] .logs-tools .logs-search:focus-within {
+  border-color: var(--accent);
+  outline: 2px solid color-mix(in srgb, var(--accent) 18%, transparent);
+  outline-offset: 1px;
+}
+.logs-tools .topbar-search__icon { flex: 0 0 auto; font-size: 18px; color: var(--muted); }
+.logs-tools .logs-search input,
+:root[data-theme="dark"] .logs-tools .logs-search input,
+:root[data-theme="dark"] .logs-tools .logs-search input:hover,
+:root[data-theme="dark"] .logs-tools .logs-search input:focus {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  color: var(--text);
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  outline: none;
+  box-shadow: none;
+  font: inherit;
+  font-size: 16px;
+  font-weight: 400;
+}
+.logs-tools .logs-search input::placeholder { color: var(--muted); }
+.logs-search input::-webkit-search-cancel-button { -webkit-appearance: none; }
+.logs-search .logs-search-clear { flex: 0 0 26px; width: 26px; min-width: 26px; height: 26px; padding: 0; color: var(--muted); }
+.logs-tools .subdropdown {
+  flex: 0 0 auto;
+  flex-direction: row;
+  justify-content: flex-start;
+  width: auto;
+  min-width: 140px;
+  height: 36px;
+  gap: 8px;
+  padding: 0 28px 0 12px;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
+  border-radius: var(--radius);
+}
+.logs-tools .subdropdown__label { max-width: none; font-size: 13px; line-height: 1.4; font-weight: 400; letter-spacing: normal; white-space: nowrap; }
+.logs-tools .subdropdown__caret { top: 50%; right: 10px; transform: translateY(-50%); }
+.logs-tools .subdropdown__select { height: 100%; }
+.logs-tools .subdropdown:hover,
+.logs-tools .subdropdown:focus-within { border-color: var(--accent); }
+.logs-tools .subdropdown:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+.logs-results { position: relative; min-height: 100px; }
+.logs-table .thead, .logs-table .trow {
+  grid-template-columns: 148px 86px 104px 128px minmax(240px, 1fr);
+  align-items: center;
+  gap: 1px;
+  min-width: 730px;
+  padding: 6px;
+  text-align: left;
+}
+.logs-table .thead { font-size: 12px; }
+.logs-table .logs-row { height: 36px; cursor: pointer; font-size: 13px; line-height: 1.4; }
+.logs-table .logs-row:hover { background: rgba(0, 0, 0, .03); }
+:root[data-theme="dark"] .logs-table .logs-row:hover { background: rgba(255, 255, 255, .04); }
+.logs-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.logs-table .th, .logs-table .td { min-width: 0; padding: 0 8px; }
+.logs-table .logs-date { font: inherit; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.logs-table .td { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.logs-source .banner-pill--indexer { max-width: 100%; }
+.logs-source-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.logs-empty { padding:28px; text-align:center; }
+.logs-level { text-transform:uppercase; font-size:11px; font-weight:700; }
+.logs-level--error { color:#991b1b; background:rgba(220,38,38,.1); border-color:rgba(220,38,38,.3); }
+:root[data-theme="dark"] .logs-level--error { color:#fecaca; }
+.logs-level--debug,.logs-level--trace { color:var(--muted); }
+.logs-detail-modal { max-width:calc(100vw - 28px); }
+.logs-detail { display:grid; gap:14px; }
+.logs-detail h2,.logs-detail h3 { margin:0; }
+.logs-detail h2 { font-size:18px; overflow-wrap:anywhere; }
+.logs-detail h3 { font-size:14px; }
+.logs-context { display:grid; grid-template-columns:auto 1fr; gap:8px 16px; margin:0; font-size:13px; }
+.logs-context dt { color:var(--muted); }
+.logs-context dd { margin:0; overflow-wrap:anywhere; }
+.logs-json { margin:0; padding:14px; background:var(--input-bg,var(--bg)); border:1px solid var(--panel-border); border-radius:var(--radius); white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px; line-height:1.6; max-height:340px; overflow:auto; }
+.logs-detail-actions { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+.logs-detail-actions :is(.btn, .btn-soft) { display:inline-flex; align-items:center; gap:7px; }
+.logs-detail-actions [role="status"] { color:var(--muted); font-size:12px; }
+@media(max-width:600px) { .logs-tools .logs-search { width:100%; flex-basis:100%; } .logs-context { grid-template-columns:1fr; gap:4px; } .logs-context dd { margin-bottom:8px; } }
+
+.logs-table .logs-level-cell { display: flex; align-items: center; justify-content: center; }
+.logs-table .thead .th:nth-child(2) { text-align: center; }
+
+/* Same scrollbar treatment as the existing library scrollports, scoped to Logs. */
+.logs-results, .logs-table, .logs-json, .logs-detail-modal .modal-body {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb, var(--muted)) transparent;
+  overscroll-behavior: contain;
+}
+.logs-results::-webkit-scrollbar, .logs-table::-webkit-scrollbar, .logs-json::-webkit-scrollbar, .logs-detail-modal .modal-body::-webkit-scrollbar { width: 8px; height: 8px; }
+.logs-results::-webkit-scrollbar-track, .logs-table::-webkit-scrollbar-track, .logs-json::-webkit-scrollbar-track, .logs-detail-modal .modal-body::-webkit-scrollbar-track { background: transparent; }
+.logs-results::-webkit-scrollbar-thumb, .logs-table::-webkit-scrollbar-thumb, .logs-json::-webkit-scrollbar-thumb, .logs-detail-modal .modal-body::-webkit-scrollbar-thumb { background: var(--scrollbar-thumb, var(--muted)); border-radius: var(--radius); }
+.logs-detail-actions a.btn-soft { text-decoration: none; }
+
+.logs-detail-actions .btn-soft { border-color: var(--panel-border); background: var(--panel); }
+.logs-detail-actions .btn-soft:hover { background: var(--bg); }

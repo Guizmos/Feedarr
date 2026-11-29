@@ -18,6 +18,39 @@ namespace Feedarr.Api.Tests;
 
 public sealed class BadgesControllerSummaryTests
 {
+    [Fact]
+    public async Task DiagnosticBadgesRespectPreferencesSeenCursorAndExistingBoundedWindow()
+    {
+        using var workspace = new TestWorkspace(); var db = CreateDb(workspace);
+        new MigrationsRunner(db, NullLogger<MigrationsRunner>.Instance).Run();
+        using (var conn = db.Open())
+        {
+            var ts = 100;
+            foreach (var level in new[] { "info", "warn", "error", "debug", "trace" })
+                conn.Execute("INSERT INTO activity_log(level,event_type,message,created_at_ts) VALUES(@level,'diagnostic','safe',@ts)", new { level, ts = ++ts });
+        }
+        var settings = new SettingsRepository(db); var activity = new ActivityRepository(db, new BadgeSignal());
+        Assert.False(settings.GetUi(UiSettings.BuildDefaults()).BadgeDebug);
+        Assert.Equal(2, activity.GetBadgeSummary(0, 200, false, true, true).UnreadCount);
+        settings.SaveUi(new UiSettings { BadgeInfo = false, BadgeWarn = false, BadgeError = false, BadgeDebug = true, BadgeTrace = true });
+        var controller = BuildController(db);
+        var result = Assert.IsType<OkObjectResult>(controller.Summary(activitySinceTs: 103));
+        var json = JsonSerializer.SerializeToElement(result.Value, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+        Assert.Equal(2, json.GetProperty("activity").GetProperty("unreadCount").GetInt32());
+        Assert.Equal("info", json.GetProperty("activity").GetProperty("tone").GetString());
+        Assert.Equal(1, activity.GetBadgeSummary(0, 200, false, false, false, true, false).UnreadCount);
+        Assert.Equal(1, activity.GetBadgeSummary(0, 200, false, false, false, false, true).UnreadCount);
+        Assert.Equal(1, activity.GetBadgeSummary(104, 200, false, false, false, true, true).UnreadCount);
+        Assert.Equal(0, activity.GetBadgeSummary(105, 200, false, false, false, true, true).UnreadCount);
+        Assert.Equal(1, activity.GetBadgeSummary(0, 1, true, true, true, true, true).UnreadCount);
+        var snapshot = settings.GetBadgesRelevantSettingsSnapshot(); Assert.True(snapshot.BadgeDebug); Assert.True(snapshot.BadgeTrace);
+        var cached = await new BadgesBaseSummaryProvider(db, settings, new BackupExecutionCoordinator()).LoadAsync(CancellationToken.None);
+        Assert.True(cached.IncludeDebug); Assert.True(cached.IncludeTrace);
+        settings.SaveUi(new UiSettings());
+        Assert.False(settings.GetBadgesRelevantSettingsSnapshot().BadgeDebug);
+        Assert.Equal(2, activity.GetBadgeSummary(0, 200, false, true, true).UnreadCount);
+    }
+
     // -------------------------------------------------------------------------
     // Helpers
     // -------------------------------------------------------------------------

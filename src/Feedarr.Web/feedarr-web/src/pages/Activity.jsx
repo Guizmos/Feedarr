@@ -1,5 +1,4 @@
-
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { useSubbarSetter } from "../layout/useSubbar.js";
 import SubAction from "../ui/SubAction.jsx";
 import { apiGet, apiPost, resolveApiUrl } from "../api/client.js";
@@ -7,296 +6,179 @@ import Loader from "../ui/Loader.jsx";
 import Modal from "../ui/Modal.jsx";
 import AppIcon from "../ui/AppIcon.jsx";
 import ErrorBoundary from "../ui/ErrorBoundary.jsx";
+import SubSelectIcon from "./topReleases/components/TopReleasesSubSelectIcon.jsx";
+import { buildIndexerPillStyle, getSourceColor } from "../utils/sourceColors.js";
+import { getIndexerClass } from "./library/utils/helpers.js";
 import { getActiveUiLanguage } from "../app/locale.js";
 import { tr } from "../app/uiText.js";
+import { copyLogDetails, formatLogDisplay, normalizeLogLevel, parseLogData } from "./activity/logDetails.js";
+import "../styles/logs.css";
+
+function fmtTs(ts) { return ts ? new Date(ts * 1000).toLocaleString(getActiveUiLanguage()) : "—"; }
+
+function rememberedPagination(key, fallback) {
+  try { const value = Number(window.sessionStorage.getItem(`feedarr.logs.${key}`)); return key === "pageSize" ? ([15, 50, 100, 200].includes(value) ? value : fallback) : (Number.isInteger(value) && value > 0 && value <= 1000000 ? value : fallback); } catch { return fallback; }
+}
 
 export default function Activity() {
-  function fmtTs(ts) {
-    if (!ts) return "";
-    return new Date(ts * 1000).toLocaleString(getActiveUiLanguage());
-  }
-
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState("");
-  const [items, setItems] = useState([]);
-  const [sourcesById, setSourcesById] = useState({});
-  const [expandedIds, setExpandedIds] = useState(() => new Set());
-  const [purgeOpen, setPurgeOpen] = useState(false);
-  const [purgeLoading, setPurgeLoading] = useState(false);
-
-  const [limit, setLimit] = useState(100);
+  const [result, setResult] = useState({ items: [], total: 0, page: 1 });
+  const [sources, setSources] = useState({});
+  const [sourcePillStyles, setSourcePillStyles] = useState({});
   const [eventType, setEventType] = useState("");
   const [level, setLevel] = useState("");
+  const [search, setSearch] = useState("");
+  const [query, setQuery] = useState("");
+  const [page, setPage] = useState(() => rememberedPagination("page", 1));
+  const [pageSize, setPageSize] = useState(() => rememberedPagination("pageSize", 15));
+  const [refreshKey, setRefreshKey] = useState(0);
+  const [selected, setSelected] = useState(null);
+  const [copyState, setCopyState] = useState("");
+  const [purgeOpen, setPurgeOpen] = useState(false);
+  const [purgeLoading, setPurgeLoading] = useState(false);
+  const trigger = useRef(null);
+  const searchInput = useRef(null);
+  const detailHeading = useRef(null);
   const setContent = useSubbarSetter();
+  const refresh = useCallback(() => { setPage(1); setRefreshKey(value => value + 1); }, []);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setErr("");
-
-    try {
-      const params = new URLSearchParams();
-      params.set("limit", String(limit));
-      params.set("scope", "logs");
-      if (eventType) params.set("eventType", eventType);
-      if (level) params.set("level", level);
-
-      const data = await apiGet(`/api/activity?${params.toString()}`);
-      setItems(Array.isArray(data) ? data : []);
-    } catch (e) {
-      setErr(e.message || "Erreur chargement activité");
-      setItems([]);
-    } finally {
-      setLoading(false);
-    }
-  }, [limit, eventType, level]);
-
+  const previousSearch = useRef(search);
   useEffect(() => {
-    load();
-  }, [load]);
-
+    try { window.sessionStorage.setItem("feedarr.logs.page", String(page)); window.sessionStorage.setItem("feedarr.logs.pageSize", String(pageSize)); } catch { /* Storage may be disabled. */ }
+  }, [page, pageSize]);
   useEffect(() => {
-    (async () => {
-      try {
-        const src = await apiGet("/api/sources");
-        if (Array.isArray(src)) {
-          const map = {};
-          src.forEach((s) => {
-            const id = s?.id ?? s?.sourceId;
-            if (!id) return;
-            map[id] = s?.name || `Fournisseur ${id}`;
-          });
-          setSourcesById(map);
-        }
-      } catch (e) {
-        console.warn("[Activity] Impossible de charger les sources.", e);
+    if (previousSearch.current === search) return;
+    previousSearch.current = search;
+    const timer = setTimeout(() => { setQuery(search.trim()); setPage(1); }, 250);
+    return () => clearTimeout(timer);
+  }, [search]);
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoading(true); setErr("");
+    const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize), scope: "logs" });
+    if (eventType) params.set("eventType", eventType);
+    if (level) params.set("level", level);
+    if (query) params.set("search", query);
+    apiGet(`/api/activity/logs?${params}`, { signal: controller.signal }).then(data => {
+      if (!controller.signal.aborted) setResult(data);
+    }).catch(error => {
+      if (!controller.signal.aborted) setErr(error.message || tr("Logs indisponibles", "Logs unavailable"));
+    }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [page, pageSize, eventType, level, query, refreshKey]);
+  useEffect(() => {
+    const controller = new AbortController();
+    apiGet("/api/sources", { signal: controller.signal }).then(rows => {
+      if (!controller.signal.aborted) {
+        const sourceRows = Array.isArray(rows) ? rows : [];
+        setSources(Object.fromEntries(sourceRows.map(row => [row.id ?? row.sourceId, row.name])));
+        setSourcePillStyles(Object.fromEntries(sourceRows.map(row => {
+          const id = row.id ?? row.sourceId;
+          return [id, buildIndexerPillStyle(getSourceColor(id, row.color))];
+        })));
       }
-    })();
+    }).catch(() => {});
+    return () => controller.abort();
   }, []);
-
-  function SubSelectIcon({ icon, label, value, onChange, children, title }) {
-    return (
-      <div className="subdropdown" title={title || label}>
-        <AppIcon name={icon} className="subdropdown__icon" />
-        <span className="subdropdown__label">{label}</span>
-        <span className="subdropdown__caret">▾</span>
-        <select
-          className="subdropdown__select"
-          value={value}
-          onChange={onChange}
-          aria-label={label}
-        >
-          {children}
-        </select>
-      </div>
-    );
-  }
-
+  useEffect(() => { if (selected) detailHeading.current?.focus(); }, [selected]);
   useEffect(() => {
-    setContent(
-      <>
-        <SubAction icon="refresh" label={tr("Rafraîchir", "Refresh")} onClick={load} />
-        <SubAction icon="delete" label={tr("Effacer", "Clear")} onClick={() => setPurgeOpen(true)} disabled={purgeLoading || items.length === 0} />
-
-        <span className="subsep" />
-        <div className="subspacer" />
-
-        <SubSelectIcon
-          icon="filter_list"
-          label={tr("Type", "Type")}
-          value={eventType}
-          onChange={(e) => setEventType(e.target.value)}
-          title={tr("Type de logs", "Log type")}
-        >
-          <option value="">{tr("Tous", "All")}</option>
-          <option value="source">{tr("Source", "Source")}</option>
-          <option value="poster_fetch">{tr("Posters", "Posters")}</option>
-        </SubSelectIcon>
-
-        <SubSelectIcon
-          icon="priority_high"
-          label={tr("Niveau", "Level")}
-          value={level}
-          onChange={(e) => setLevel(e.target.value)}
-          title={tr("Niveau de log", "Log level")}
-        >
-          <option value="">{tr("Tous", "All")}</option>
-          <option value="info">Info</option>
-          <option value="warn">{tr("Avertissement", "Warning")}</option>
-          <option value="error">{tr("Erreur", "Error")}</option>
-        </SubSelectIcon>
-      </>
-    );
+    setContent(<>
+      <SubAction icon="refresh" label={tr("Rafraîchir", "Refresh")} onClick={refresh} disabled={loading} />
+      <SubAction icon="delete" label={tr("Effacer", "Clear")} onClick={() => setPurgeOpen(true)} disabled={purgeLoading || !result.total} />
+      <span className="subsep" /><div className="subspacer" />
+      <SubSelectIcon icon="filter_list" label={tr("Type", "Type")} value={eventType} onChange={event => { setEventType(event.target.value); setPage(1); }}>
+        <option value="">{tr("Tous", "All")}</option><option value="diagnostic">Diagnostic</option><option value="source">{tr("Source", "Source")}</option><option value="poster_fetch">{tr("Posters", "Posters")}</option><option value="maintenance">{tr("Maintenance", "Maintenance")}</option><option value="arr">Arr</option><option value="provider">{tr("Fournisseurs", "Providers")}</option>
+      </SubSelectIcon>
+      <SubSelectIcon icon="priority_high" label={tr("Niveau", "Level")} value={level} onChange={event => { setLevel(event.target.value); setPage(1); }}>
+        <option value="">{tr("Tous", "All")}</option><option value="error">{tr("Erreur", "Error")}</option><option value="warn">{tr("Avertissement", "Warning")}</option><option value="info">Information</option><option value="debug">Debug</option><option value="trace">Trace</option>
+      </SubSelectIcon>
+    </>);
     return () => setContent(null);
-  }, [setContent, load, eventType, level, purgeLoading, items.length]);
+  }, [setContent, refresh, loading, purgeLoading, result.total, eventType, level]);
 
-  const filteredItems = useMemo(
-    () =>
-      items.filter((it) => {
-        if (eventType && String(it.eventType || "") !== eventType) return false;
-        if (level && String(it.level || "") !== level) return false;
-        return true;
-      }),
-    [items, eventType, level]
-  );
-
-  function toggleExpanded(id) {
-    setExpandedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  }
-
-  function parseDetails(dataJson) {
-    if (!dataJson) return null;
+  const closeDetails = useCallback(() => { setSelected(null); setCopyState(""); if (trigger.current?.isConnected) trigger.current.focus(); }, []);
+  async function copyDetails() {
     try {
-      return typeof dataJson === "string" ? JSON.parse(dataJson) : dataJson;
-    } catch {
-      return null;
-    }
+      await copyLogDetails(selected);
+      setCopyState("success");
+    } catch { setCopyState("error"); }
   }
-
-  function formatDetails(dataJson) {
-    if (!dataJson) return null;
-    const data = parseDetails(dataJson);
-    if (data) return JSON.stringify(data, null, 2);
-    return String(dataJson);
-  }
-
   async function purgeLogs() {
     setPurgeLoading(true);
     try {
       await apiPost("/api/activity/purge?scope=logs", {});
-      setExpandedIds(new Set());
-      setPurgeOpen(false);
-      await load();
-    } catch (e) {
-      setErr(e?.message || "Erreur purge logs");
-    } finally {
-      setPurgeLoading(false);
-    }
+      closeDetails(); setPurgeOpen(false); setPage(1); refresh();
+    } catch (error) { setErr(error.message || tr("Échec de la purge", "Could not clear logs")); }
+    finally { setPurgeLoading(false); }
   }
-
-  return (
-    <ErrorBoundary label="Activite">
-    <div className="page">
-      <div className="pagehead">
-        <div>
-          <h1>Logs</h1>
-          <div className="muted">{tr("Synchronisations et événements", "Synchronizations and events")}</div>
-        </div>
-
-        <div style={{ display: "flex", gap: 8 }}>
-          <select value={limit} onChange={(e) => setLimit(e.target.value)}>
-            <option value={50}>50</option>
-            <option value={100}>100</option>
-            <option value={200}>200</option>
-          </select>
-        </div>
+  const currentPage = result.page || 1;
+  const totalPages = Math.max(1, Math.ceil((result.total || 0) / pageSize));
+  const data = parseLogData(selected?.dataJson);
+  const logFile = data && typeof data === "object" && typeof data.logFile === "string" ? data.logFile : null;
+  const exception = data && typeof data === "object" ? data.exception ?? data.exceptions ?? data.error ?? data.stackTrace : null;
+  const types = [tr("Date", "Date"), tr("Niveau", "Level"), tr("Type", "Type"), tr("Source", "Source"), tr("Message", "Message")];
+  return <ErrorBoundary label="Logs"><div className="page logs-page">
+    <div className="pagehead"><div><h1>Logs</h1><div className="muted">{tr("Événements et diagnostics de l’application", "Application events and diagnostics")}</div></div></div>
+    <div className="logs-tools">
+      {(eventType || level || query) && <span className="muted" role="status">{tr("Filtres actifs", "Active filters")} · {[eventType, level, query].filter(Boolean).length}</span>}
+      <div className="topbar-search logs-search" role="search" onClick={() => searchInput.current?.focus()}>
+        <AppIcon name="search" className="topbar-search__icon" />
+        <input ref={searchInput} type="search" value={search} maxLength={200}
+          onChange={event => setSearch(event.target.value)}
+          placeholder={tr("Rechercher dans les messages, le contexte, les identifiants…", "Search messages, context and identifiers…")}
+          aria-label={tr("Rechercher dans les logs", "Search logs")} />
+        {search && <button className="iconbtn logs-search-clear" type="button"
+          aria-label={tr("Effacer la recherche", "Clear search")}
+          title={tr("Effacer la recherche", "Clear search")}
+          onClick={event => { event.stopPropagation(); setSearch(""); setQuery(""); setPage(1); searchInput.current?.focus(); }}>
+          <AppIcon name="close" />
+        </button>}
       </div>
-
-      {loading && <Loader label={tr("Chargement des logs...", "Loading logs...")} />}
-
-      {!loading && err && (
-        <div className="errorbox">
-          <div className="errorbox__title">Erreur</div>
-          <div className="muted">{err}</div>
-        </div>
-      )}
-
-      {!loading && !err && (
-        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-          {filteredItems.map((it, i) => (
-            <div
-              key={i}
-              className={
-                "activityCard" +
-                (String(it.level || "").toLowerCase() === "warn"
-                  ? " activityCard--warn"
-                  : "") +
-                (String(it.level || "").toLowerCase() === "error"
-                  ? " activityCard--error"
-                  : "")
-              }
-            >
-              <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
-                <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "baseline", flex: "1 1 auto" }}>
-                  <div style={{ fontWeight: 700 }}>
-                    [{it.level?.toUpperCase()}] {it.message}
-                  </div>
-                  <div className="muted" style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                    <span>
-                      {tr("Source", "Source")} : {it.sourceId ?? "-"}
-                      {it.sourceId && sourcesById[it.sourceId] ? ` ${sourcesById[it.sourceId]}` : ""}
-                    </span>
-                    <span>{tr("Type", "Type")} : {it.eventType ?? "-"}</span>
-                    <span>#{it.id ?? "-"}</span>
-                  </div>
-                </div>
-                <div className="muted" style={{ marginLeft: "auto", whiteSpace: "nowrap" }}>
-                  {fmtTs(it.createdAt)}
-                </div>
-
-                <button
-                  className="activityCard__toggle"
-                  onClick={() => toggleExpanded(it.id ?? i)}
-                  title={expandedIds.has(it.id ?? i) ? tr("Masquer détails", "Hide details") : tr("Afficher détails", "Show details")}
-                  aria-label={expandedIds.has(it.id ?? i) ? tr("Masquer détails", "Hide details") : tr("Afficher détails", "Show details")}
-                >
-                  {expandedIds.has(it.id ?? i) ? "–" : "+"}
-                </button>
-              </div>
-
-              {expandedIds.has(it.id ?? i) && (
-                <>
-                  <pre className="activityCard__details">
-                    {formatDetails(it.dataJson) || tr("Aucun détail", "No details")}
-                  </pre>
-                  {parseDetails(it.dataJson)?.logFile && (
-                    <div className="activityCard__detailsActions">
-                      <a
-                        className="btn btn-sm"
-                        href={resolveApiUrl(
-                          `/api/posters/retro-fetch/log/${encodeURIComponent(parseDetails(it.dataJson).logFile)}`
-                        )}
-                        download
-                      >
-                        {tr("Télécharger", "Download")}
-                      </a>
-                    </div>
-                  )}
-                </>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
-
-      <Modal
-        open={purgeOpen}
-        title={tr("Effacer les logs", "Clear logs")}
-        onClose={() => setPurgeOpen(false)}
-        width={520}
-      >
-        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-          <div className="muted">
-            {tr("Confirmer la purge des logs.", "Confirm log purge.")}
-          </div>
-          <div className="muted">
-            {tr("Cette action est définitive.", "This action is permanent.")}
-          </div>
-          <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
-            <button className="btn" type="button" onClick={() => setPurgeOpen(false)} disabled={purgeLoading}>
-              {tr("Annuler", "Cancel")}
-            </button>
-            <button className="btn btn-accent" type="button" onClick={purgeLogs} disabled={purgeLoading}>
-              {purgeLoading ? tr("Suppression...", "Deleting...") : tr("Confirmer", "Confirm")}
-            </button>
-          </div>
-        </div>
-      </Modal>
+      <SubSelectIcon label={`${tr("Par page", "Per page")} · ${pageSize}`} value={pageSize}
+        title={tr("Nombre de logs par page", "Logs per page")}
+        onChange={event => { setPageSize(Number(event.target.value)); setPage(1); }}>
+        {[15, 50, 100, 200].map(size => <option key={size} value={size}>{size}</option>)}
+      </SubSelectIcon>
     </div>
-    </ErrorBoundary>
-  );
+    {err && <div className="errorbox" role="alert">{err}</div>}
+    <div className="logs-results" aria-busy={loading}>
+      {loading && <Loader label={tr("Chargement des logs…", "Loading logs…")} />}
+      <div className="history-table logs-table table" role="table" aria-label="Logs">
+        <div className="thead" role="row">{types.map(label => <div key={label} className="th" role="columnheader">{label}</div>)}</div>
+        {!result.items?.length && !loading && !err && <div className="logs-empty muted">{tr("Aucun log pour ces filtres", "No logs match these filters")}</div>}
+        {(result.items || []).map(entry => <div className="trow logs-row" key={entry.id} role="row" tabIndex={0} aria-haspopup="dialog" aria-label={`${tr("Afficher détails", "Show details")} : ${entry.message || entry.id}`} onClick={event => { trigger.current = event.currentTarget; setCopyState(""); setSelected(entry); }} onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); trigger.current = event.currentTarget; setCopyState(""); setSelected(entry); } }}>
+          <div className="td logs-date" role="cell">{fmtTs(entry.createdAt)}</div>
+          <div className="td logs-level-cell" role="cell"><span className={`pill logs-level${normalizeLogLevel(entry.level) === "warn" ? " pill-warn" : ""} logs-level--${normalizeLogLevel(entry.level)}`}>{entry.level || "info"}</span></div>
+          <div className="td" role="cell">{entry.eventType || "—"}</div>
+          <div className="td logs-source" role="cell" title={sources[entry.sourceId] || (entry.sourceId ? `#${entry.sourceId}` : "")}>
+            {entry.sourceId ? <span
+              className={`banner-pill banner-pill--indexer ${getIndexerClass(sources[entry.sourceId])}`.trim()}
+              style={sourcePillStyles[entry.sourceId] || buildIndexerPillStyle(getSourceColor(entry.sourceId, null))}>
+              <span className="logs-source-label">{sources[entry.sourceId] || `#${entry.sourceId}`}</span>
+            </span> : <span className="muted">—</span>}
+          </div>
+          <div className="td logs-message" role="cell" title={entry.message || ""}>{entry.message || "—"}</div>
+        </div>)}
+      </div>
+    </div>
+    <div className="history-footer"><div className="history-meta muted" aria-live="polite">{tr("Total entrées", "Total records")} : {result.total || 0}</div><div className="history-pager">
+      {[["first_page", tr("Première page", "First page"), 1, currentPage <= 1], ["chevron_left", tr("Page précédente", "Previous page"), currentPage - 1, currentPage <= 1]].map(([icon, label, target, disabled]) => <button key={icon} className="iconbtn" type="button" aria-label={label} title={label} disabled={loading || disabled} onClick={() => setPage(target)}><AppIcon name={icon} /></button>)}
+      <div className="history-pagecount">{currentPage} / {totalPages}</div>
+      {[["chevron_right", tr("Page suivante", "Next page"), currentPage + 1, currentPage >= totalPages], ["last_page", tr("Dernière page", "Last page"), totalPages, currentPage >= totalPages]].map(([icon, label, target, disabled]) => <button key={icon} className="iconbtn" type="button" aria-label={label} title={label} disabled={loading || disabled} onClick={() => setPage(target)}><AppIcon name={icon} /></button>)}
+    </div></div>
+    <Modal open={!!selected} title={tr("Détail du log", "Log details")} onClose={closeDetails} width={860} modalClassName="logs-detail-modal">
+      {selected && <div className="logs-detail">
+        <h2 ref={detailHeading} tabIndex={-1}>{selected.eventType || tr("Événement", "Event")} <span className="muted">#{selected.id}</span></h2>
+        <dl className="logs-context"><dt>{tr("Date", "Date")}</dt><dd>{fmtTs(selected.createdAt)}</dd><dt>{tr("Niveau", "Level")}</dt><dd>{selected.level}</dd><dt>{tr("Source", "Source")}</dt><dd>{sources[selected.sourceId] || "—"} {selected.sourceId != null ? `(#${selected.sourceId})` : ""}</dd></dl>
+        <h3>{tr("Message intégral", "Full message")}</h3><pre className="logs-json">{selected.message || "—"}</pre>
+        {exception != null && <><h3>{tr("Exception / erreur", "Exception / error")}</h3><pre className="logs-json">{typeof exception === "string" ? exception : JSON.stringify(exception, null, 2)}</pre></>}
+        <h3>{tr("Contexte et données structurées", "Context and structured data")}</h3><pre className="logs-json" tabIndex={0}>{formatLogDisplay(selected)}</pre>
+        <div className="logs-detail-actions"><button type="button" className="btn-soft" onClick={copyDetails}><AppIcon name="content_copy" />{tr("Copier le log", "Copy log")}</button>{logFile && <a className="btn-soft" href={resolveApiUrl(`/api/posters/retro-fetch/log/${encodeURIComponent(logFile)}`)} download><AppIcon name="download" />{tr("Télécharger", "Download")}</a>}<span role="status">{copyState === "success" ? tr("Copié", "Copied") : copyState === "error" ? tr("Copie indisponible : sélectionnez le texte ci-dessus.", "Copy unavailable: select the text above.") : ""}</span></div>
+      </div>}
+    </Modal>
+    <Modal open={purgeOpen} title={tr("Effacer les logs", "Clear logs")} onClose={() => setPurgeOpen(false)} closeDisabled={purgeLoading} width={520}>
+      <p>{tr("Confirmer la purge des logs. Cette action est définitive ; l’historique sera conservé.", "Confirm log purge. This is permanent; history will be preserved.")}</p><div className="logs-detail-actions"><button className="btn" type="button" onClick={() => setPurgeOpen(false)} disabled={purgeLoading}>{tr("Annuler", "Cancel")}</button><button className="btn btn-accent" type="button" onClick={purgeLogs} disabled={purgeLoading}>{purgeLoading ? tr("Suppression…", "Deleting…") : tr("Confirmer", "Confirm")}</button></div>
+    </Modal>
+  </div></ErrorBoundary>;
 }
