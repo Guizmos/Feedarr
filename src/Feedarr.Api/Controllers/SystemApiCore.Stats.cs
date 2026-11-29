@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Dapper;
+using Feedarr.Api.Data.Repositories;
 using System.Diagnostics;
 using System.Data;
 using Feedarr.Api.Helpers;
@@ -88,11 +89,12 @@ public sealed partial class SystemApiCore
         // Single round-trip for all scalar counts + the releases-per-day series.
         // QueryMultiple avoids 4 separate SQLite connections / statement round-trips.
         using var multi = conn.QueryMultiple(
-            @"SELECT COUNT(1) FROM releases;
-              SELECT COUNT(1) FROM releases
-                LEFT JOIN media_entities me ON me.id = releases.entity_id
-                WHERE COALESCE(releases.poster_file, me.poster_file) IS NULL
-                   OR COALESCE(releases.poster_file, me.poster_file) = '';
+            @"SELECT COALESCE(NULLIF(TRIM(r.unified_category), ''), '') as CategoryKey,
+                     COUNT(*) as Count,
+                     SUM(CASE WHEN COALESCE(r.poster_file, me.poster_file) IS NOT NULL
+                               AND COALESCE(r.poster_file, me.poster_file) <> '' THEN 1 ELSE 0 END) as WithPoster
+                FROM releases r LEFT JOIN media_entities me ON me.id=r.entity_id
+                GROUP BY COALESCE(NULLIF(TRIM(r.unified_category), ''), '');
               SELECT COUNT(DISTINCT COALESCE(releases.poster_file, me.poster_file))
                 FROM releases
                 LEFT JOIN media_entities me ON me.id = releases.entity_id
@@ -107,14 +109,20 @@ public sealed partial class SystemApiCore
                 ORDER BY date;",
             new { sinceTs });
 
-        var releasesCount     = multi.ReadSingle<int>();
-        var missingPosters    = multi.ReadSingle<int>();
+        var coverageByCategory = multi.Read<PosterCategoryCoverage>().ToList();
+        var releasesCount = coverageByCategory.Sum(row => row.Count);
+        var missingPosters = coverageByCategory.Sum(row => row.Count - row.WithPoster);
         var distinctPosterFiles = multi.ReadSingle<int>();
         var sonarrMatchCount  = multi.ReadSingle<int>();
         var radarrMatchCount  = multi.ReadSingle<int>();
         var releasesPerDay    = multi.Read<(string date, int count)>()
                                     .Select(r => new { date = r.date, count = r.count })
                                     .ToList();
+
+        var matchingEvidence = StatsRepository.ReadMatchingEvidence(conn);
+        var capturedAt = DateTimeOffset.UtcNow;
+        var dailyActivity = StatsDashboardProjection.DailyActivity(
+            releasesPerDay.Select(row => (row.date, row.count)), days, capturedAt);
 
         sw.Stop();
         _log.LogInformation(
@@ -190,6 +198,12 @@ public sealed partial class SystemApiCore
             matchingPercent,
             distinctPosterFiles,
             posterReuseRatio,
+            coverageByCategory,
+            matchingEvidence,
+            dailyActivity,
+            capturedAt,
+            activityScope = "retained-releases-by-created-date-utc",
+            providerCounterScope = "persisted-cumulative-engine-unspecified",
             releasesPerDay,
             sonarrMatchedCount = sonarrMatchCount,
             radarrMatchedCount = radarrMatchCount,
@@ -244,7 +258,7 @@ public sealed partial class SystemApiCore
 
         var indexerStatsBySource = sourceRows
             .Where(r => r.Enabled == 1)
-            .Select(r => new { id = r.Id, name = r.Name, releaseCount = r.ReleaseCount, lastStatus = r.LastStatus })
+            .Select(r => new { id = r.Id, name = r.Name, color = r.Color, releaseCount = r.ReleaseCount, lastStatus = r.LastStatus })
             .OrderByDescending(r => r.releaseCount)
             .ToList();
 
@@ -278,7 +292,8 @@ public sealed partial class SystemApiCore
         var indexerDetails = sourceRows
             .Select(r => new
             {
-                id = r.Id, name = r.Name, enabled = r.Enabled == 1,
+                id = r.Id, name = r.Name, color = r.Color, enabled = r.Enabled == 1,
+                syncElapsedMs = avgResponseMsBySourceId.TryGetValue(r.Id, out var elapsed) ? (double?)Math.Round(elapsed) : null,
                 releaseCount = r.ReleaseCount, lastSyncAtTs = r.LastSyncAtTs,
                 lastStatus = r.LastStatus, lastError = r.LastError, lastItemCount = r.LastItemCount
             })
@@ -615,11 +630,12 @@ public sealed partial class SystemApiCore
               ORDER BY MIN(COALESCE(seeders, -1))"
         ).Select(r => new { range = r.range, count = r.count }).ToList();
 
-        var topGrabbed = conn.Query<(string title, int grabs, int? seeders, long? sizeBytes, string? unifiedCategory)>(
-            @"SELECT title, grabs, seeders, size_bytes as sizeBytes, unified_category as unifiedCategory
-              FROM releases
-              WHERE grabs IS NOT NULL AND grabs > 0
-              ORDER BY grabs DESC
+        var topGrabbed = conn.Query<(string title, int grabs, int? seeders, long? sizeBytes, string? unifiedCategory, long sourceId, string sourceName, string? sourceColor)>(
+            @"SELECT r.title, r.grabs, r.seeders, r.size_bytes as sizeBytes, r.unified_category as unifiedCategory,
+                     r.source_id as sourceId, s.name as sourceName, s.color as sourceColor
+              FROM releases r LEFT JOIN sources s ON s.id=r.source_id
+              WHERE r.grabs IS NOT NULL AND r.grabs > 0
+              ORDER BY r.grabs DESC
               LIMIT 20"
         ).Select(r =>
         {
@@ -627,9 +643,12 @@ public sealed partial class SystemApiCore
             return new
             {
                 title = r.title,
+                sourceId = r.sourceId, sourceName = r.sourceName, sourceColor = r.sourceColor,
                 grabs = r.grabs,
                 seeders = r.seeders ?? 0,
+                seedersKnown = r.seeders.HasValue,
                 sizeBytes = r.sizeBytes ?? 0,
+                sizeKnown = r.sizeBytes.HasValue,
                 categoryKey = key,
                 categoryLabel = ToUnifiedCategoryLabel(key)
             };
@@ -780,6 +799,7 @@ public sealed partial class SystemApiCore
             """
             SELECT s.id as Id,
                    s.name as Name,
+                   s.color as Color,
                    s.enabled as Enabled,
                    s.last_sync_at_ts as LastSyncAtTs,
                    COALESCE(s.last_status, '') as LastStatus,

@@ -1,3 +1,5 @@
+import { tr } from "../../app/uiText.js";
+import InfoTooltip from "../../ui/InfoTooltip.jsx";
 import { useEffect, useState } from "react";
 import { apiGet, apiPost, apiPut } from "../../api/client.js";
 import { directRssHttpError } from "./directRssErrors.js";
@@ -66,7 +68,7 @@ export default function DirectRssForm({ source, onSaved, onCancel }) {
           onChange={(e) => change(index, { url: e.target.value })} /></div>
       <div className="field"><label className="muted" htmlFor={`rss-name-${index}`}>Nom du flux (facultatif)</label>
         <input id={`rss-name-${index}`} value={feed.name || ""} maxLength={200} onChange={(e) => change(index, { name: e.target.value })} /></div>
-      <div className="field"><label className="muted" htmlFor={`rss-category-${index}`}>Catégorie Feedarr</label>
+      <div className="field"><div className="settings-label-info"><label className="muted" htmlFor={`rss-category-${index}`}>Catégorie Feedarr</label><InfoTooltip label={tr("Catégorie Feedarr", "Feedarr category")}>{tr("Les éléments de ce flux sont classés dans cette catégorie Feedarr.", "Items from this feed are classified under this Feedarr category.")}</InfoTooltip></div>
         <select id={`rss-category-${index}`} required value={feed.categoryKey} onChange={(e) => change(index, { categoryKey: e.target.value })}>
           <option value="">Choisir une catégorie...</option>
           {Object.entries(CATEGORY_GROUP_LABELS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}

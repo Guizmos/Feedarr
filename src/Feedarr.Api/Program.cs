@@ -47,6 +47,15 @@ using Feedarr.Api.Services.Resilience;
 
 var initializationStartedTimestamp = TimeProvider.System.GetTimestamp();
 var builder = WebApplication.CreateBuilder(args);
+var runtimeLogLevel = new RuntimeLogLevel();
+builder.Services.AddSingleton(runtimeLogLevel);
+builder.Services.AddSingleton<DiagnosticLogBuffer>();
+builder.Services.AddSingleton<ILoggerProvider, ActivityDiagnosticLoggerProvider>();
+builder.Services.AddHostedService<DiagnosticLogWorker>();
+foreach (var category in DiagnosticEventCatalog.Categories)
+    builder.Logging.AddFilter(category, level => runtimeLogLevel.IsEnabled(level, category));
+// Preserve framework/provider-specific filters; only Feedarr application categories change live.
+builder.Logging.AddFilter("Feedarr", level => runtimeLogLevel.IsEnabled(level));
 // The persisted transport policy controls private access, independently of TLS termination.
 var emitSecurityHeaders = builder.Configuration.GetValue("App:Security:EmitSecurityHeaders", true);
 // Allows self-signed / invalid TLS certs for internal services (Sonarr, Radarr, Jackett, etc.).
@@ -831,6 +840,7 @@ app.UseStaticFiles();
 var db = app.Services.GetRequiredService<Db>();
 db.EnsureWalMode();
 app.Services.GetRequiredService<MigrationsRunner>().Run();
+runtimeLogLevel.Configure(app.Services.GetRequiredService<SettingsRepository>().GetLogging());
 
 
 // Migrate existing API keys to encrypted format

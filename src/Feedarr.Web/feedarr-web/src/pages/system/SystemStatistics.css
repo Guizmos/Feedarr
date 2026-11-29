@@ -1,0 +1,26 @@
+.statistics-overview { padding: 16px; margin-bottom: 20px; }
+.statistics-overview h2 { margin: 0 0 12px; font-size: 14px; }
+.statistics-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr)); gap: 12px; margin: 0; }
+.statistics-panel { min-width: 0; }
+.statistics-metrics > div[data-tone="volume"] > dd { color: color-mix(in srgb, var(--accent) 60%, var(--text)); }
+.statistics-metrics > div[data-tone="success"] > dd { color: color-mix(in srgb, var(--badge-green-bg) 60%, var(--text)); }
+.statistics-metrics > div[data-tone="missing"] > dd { color: color-mix(in srgb, var(--badge-orange-bg) 60%, var(--text)); }
+.statistics-metrics > div[data-tone="error"] > dd { color: color-mix(in srgb, var(--badge-red-bg) 60%, var(--text)); }
+.statistics-metrics > div[data-tone="reuse"] > dd { color: color-mix(in srgb, var(--cat-games) 60%, var(--text)); }
+.statistics-card-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 12px; }
+.statistics-card-heading h2 { margin-bottom: 0; }
+.statistics-activity-chart, .statistics-table-wrap { overflow-x: auto; scrollbar-width: thin; }
+.statistics-table-wrap .stats-table th, .statistics-table-wrap .stats-table td { font-variant-numeric: tabular-nums; }
+.statistics-table-wrap .stats-table td { text-align: right; }
+.statistics-table-wrap .stats-table th:first-child, .statistics-table-wrap .stats-table td:first-child { text-align: left; }
+.statistics-panel .card { border-color: var(--panel-border); }
+@media (prefers-reduced-motion: reduce) { .statistics-panel * { transition: none !important; } }
+:root[data-motion="off"] .statistics-panel * { transition: none !important; }
+.statistics-category-links { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.statistics-category-links a { text-decoration: none; }
+.statistics-panel .statistics-table-wrap td:nth-child(2) { white-space: nowrap; }
+@media (max-width: 600px) { .statistics-panel .card-row { flex-wrap: wrap; } }
+.statistics-donut { flex-wrap: wrap; }
+.statistics-donut > svg { flex: 0 0 auto; }
+.statistics-donut > div { max-width: 100%; min-width: 0; }
+.statistics-panel .banner-pill--indexer { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

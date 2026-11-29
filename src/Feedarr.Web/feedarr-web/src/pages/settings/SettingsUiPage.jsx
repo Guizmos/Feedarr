@@ -3,7 +3,9 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useSubbarSetter } from "../../layout/useSubbar.js";
 import SubAction from "../../ui/SubAction.jsx";
 import Loader from "../../ui/Loader.jsx";
+import { tr } from "../../app/uiText.js";
 import SettingsUI from "./SettingsUI.jsx";
+import { SectionNavigationHeader, SectionNavigationProvider } from "../../ui/SectionNavigation.jsx";
 import useUiSettings from "./hooks/useUiSettings.js";
 import { sleep } from "./settingsUtils.js";
 import { getSaveActionVisualState } from "./settingsUiPageModel.js";
@@ -90,14 +92,14 @@ export default function SettingsUiPage() {
   }, [isDirty, loading, saveState, setContent]);
 
   return (
-    <div className="page page--settings">
-      <div className="pagehead">
+    <SectionNavigationProvider>
+    <div className="page page--settings section-navigation-page">
+      <SectionNavigationHeader>
         <div>
-          <h1>UI</h1>
-          <div className="muted">Configuration de l&apos;application</div>
+          <h1>{tr("Apparence", "Appearance")}</h1>
+          <div className="muted">{tr("Personnalisation de l’interface", "Interface customization")}</div>
         </div>
-      </div>
-      <div className="pagehead__divider" />
+      </SectionNavigationHeader>
 
       {loading && <Loader label="Chargement des paramètres UI…" />}
 
@@ -124,5 +126,6 @@ export default function SettingsUiPage() {
         </div>
       )}
     </div>
+    </SectionNavigationProvider>
   );
 }

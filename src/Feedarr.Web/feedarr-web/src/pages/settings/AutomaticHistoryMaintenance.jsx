@@ -1,6 +1,12 @@
+import { tr } from "../../app/uiText.js";
+import InfoTooltip from "../../ui/InfoTooltip.jsx";
 import React, { useCallback, useEffect, useState } from "react";
 import { apiGet } from "../../api/client.js";
 import Modal from "../../ui/Modal.jsx";
+import AppIcon from "../../ui/AppIcon.jsx";
+import { getActiveUiLanguage } from "../../app/locale.js";
+import "./AutomaticHistoryMaintenance.css";
+import "../../ui/MetricTiles.css";
 import ToggleSwitch from "../../ui/ToggleSwitch.jsx";
 import { fmtBytes } from "./settingsUtils.js";
 
@@ -46,15 +52,22 @@ function CycleDetails({ report }) {
   if (!report) return <p>Aucun passage enregistré.</p>;
 
   const cleanup = report.cleanup || {};
-  const groups = [
-    ["Entités", [["Examinées", report.entitiesExamined], ["Éligibles", cleanup.entityCandidates], ["Supprimées", cleanup.entitiesDeleted]]],
-    ["Posters", [["Examinés", cleanup.postersScanned], ["Candidats", cleanup.posterCandidates], ["Supprimés", cleanup.postersDeleted]]],
-    ["Stores", [["Examinés", cleanup.storesScanned], ["Éligibles", report.storesEligible], ["Supprimés", report.storesDeleted],
-      ["Copies reconstructibles", cleanup.derivedStoresReconstructible], ["Références évincées", cleanup.derivedStoresDetached]]],
-    ["Logs techniques", [["Examinés", report.logsExamined], ["Éligibles", report.logsEligible], ["Supprimés", report.logsDeleted]]],
-    ["Statuts Arr", [["Examinés", report.arrStatusesExamined], ["Négatifs éligibles", report.arrNegativesEligible], ["Négatifs supprimés", report.arrNegativesDeleted]]],
-    ["Bilan", [["Erreurs", cleanup.errors], ["Volume logique libéré", cleanup.reclaimedBytes == null ? null : bytesLabel(cleanup.reclaimedBytes)]]],
+  const rows = [
+    { label: tr("Entités", "Entities"), icon: "category", examined: report.entitiesExamined, eligible: cleanup.entityCandidates, deleted: cleanup.entitiesDeleted },
+    { label: "Posters", icon: "image", examined: cleanup.postersScanned, eligible: cleanup.posterCandidates, deleted: cleanup.postersDeleted,
+      help: tr("Fichiers examinés dans la fenêtre bornée du cycle. Les éligibles sont les fichiers candidats au nettoyage, pas l’ensemble des posters en bibliothèque.", "Files examined within this cycle’s bounded window. Eligible means cleanup candidates, not all library posters.") },
+    { label: "Stores", icon: "storage", examined: cleanup.storesScanned, eligible: report.storesEligible, deleted: report.storesDeleted },
+    { label: tr("Logs techniques", "Technical logs"), icon: "history", examined: report.logsExamined, eligible: report.logsEligible, deleted: report.logsDeleted },
+    { label: tr("Statuts Arr", "Arr statuses"), icon: "dns", examined: report.arrStatusesExamined, eligible: report.arrNegativesEligible, deleted: report.arrNegativesDeleted,
+      help: tr("Examinés : statuts Arr parcourus. Éligibles et supprimés : uniquement les statuts négatifs obsolètes ; les présences positives restent protégées.", "Examined: Arr statuses scanned. Eligible and deleted: obsolete negative statuses only; positive presence records remain protected.") },
   ];
+  // Presentation totals only. Never infer a missing counter as zero or combine
+  // global eligibility with bounded-window eligibility.
+  const sum = key => rows.every(row => Number.isFinite(row[key])) ? rows.reduce((total, row) => total + row[key], 0) : null;
+  const examined = sum("examined"), deleted = sum("deleted");
+  const totalHelp = tr("Somme des opérations comptabilisées dans les cinq catégories affichées, pas un nombre d’objets uniques ni un volume disque. Les éligibles ne sont pas additionnés : leur portée diffère selon la catégorie.", "Sum of operations counted in the five displayed categories, not unique objects or disk space. Eligible counts are not added because their scope differs by category.");
+  const count = value => value == null ? "—" : value.toLocaleString(getActiveUiLanguage());
+  const tone = (value, removal = false) => value === 0 || value == null ? "maintenance-cycle__muted" : removal ? "maintenance-cycle__removed" : "";
   const protections = [
     ...Object.entries(cleanup.protectionReasons || {}).map(([reason, count]) =>
       [reason, reasons[reason] || "Donnée ou ressource à préserver", count]),
@@ -63,16 +76,34 @@ function CycleDetails({ report }) {
   ];
 
   return <>
-    {groups.map(([title, metrics]) => {
-      const available = metrics.filter(([, value]) => value != null);
-      if (!available.length) return null;
-      return <section className="maintenance-cycle__group" key={title}>
-        <h3>{title}</h3>
-        <dl className="maintenance-status__metrics maintenance-status__tiles maintenance-status__timing">
-          {available.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
-        </dl>
-      </section>;
-    })}
+    <div className="maintenance-cycle__mode">
+      {typeof report.dryRun === "boolean" && <span className="pill">{report.dryRun ? tr("Simulation", "Dry run") : tr("Purge réelle", "Live purge")}</span>}
+      {typeof report.derivedStoreEvictionDryRun === "boolean" && <span className="muted">{report.derivedStoreEvictionDryRun ? tr("Copies dérivées : simulation", "Derived copies: dry run") : tr("Copies dérivées : éviction active", "Derived copies: eviction enabled")}</span>}
+    </div>
+    <dl className="maintenance-cycle__overview">
+      {[[tr("Total examiné", "Total examined"), examined, false], [tr("Total supprimé", "Total deleted"), deleted, true], [tr("Erreurs", "Errors"), cleanup.errors, false]].map(([label, value, removal], index) => <div key={label}>
+        <dt className="settings-label-info">{label}{index < 2 && <InfoTooltip label={label}>{totalHelp}</InfoTooltip>}</dt>
+        <dd className={index === 2 && value > 0 ? "maintenance-cycle__errors" : tone(value, removal)}>{count(value)}</dd>
+      </div>)}
+    </dl>
+    <div className="maintenance-cycle__table-wrap">
+      <table className="maintenance-cycle__table">
+        <caption className="sr-only">{tr("Résultats du dernier cycle de maintenance", "Last maintenance cycle results")}</caption>
+        <thead><tr>{[tr("Catégorie", "Category"), tr("Examinés", "Examined"), tr("Éligibles", "Eligible"), tr("Supprimés", "Deleted")].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
+        <tbody>{rows.map(row => <tr key={row.label}>
+          <th scope="row"><span className="settings-label-info"><AppIcon name={row.icon} size={15} /><span>{row.label}</span>{row.help && <InfoTooltip label={row.label}>{row.help}</InfoTooltip>}</span></th>
+          {[row.examined, row.eligible, row.deleted].map((value, index) => <td key={index} className={tone(value, index === 2)}>{count(value)}</td>)}
+        </tr>)}</tbody>
+        <tfoot><tr><th scope="row"><span className="settings-label-info">Total<InfoTooltip label={tr("Totaux", "Totals")}>{totalHelp}</InfoTooltip></span></th><td className={tone(examined)}>{count(examined)}</td><td className="maintenance-cycle__muted" aria-label={tr("Non additionné : portées différentes", "Not added: different scopes")}>—</td><td className={tone(deleted, true)}>{count(deleted)}</td></tr></tfoot>
+      </table>
+    </div>
+    <dl className="maintenance-cycle__facts maintenance-cycle__additional">
+      {[
+        [tr("Copies reconstructibles", "Reconstructible copies"), count(cleanup.derivedStoresReconstructible), tr("Copies dérivées validées comme recréables depuis une source originale conservée. En simulation, elles ne sont pas évincées.", "Derived copies verified as recreatable from a retained original source. Dry runs do not evict them.")],
+        [tr("Références évincées", "Evicted references"), count(cleanup.derivedStoresDetached), tr("Références aux copies dérivées retirées après validation de leur reconstruction. Ce compteur ne signifie pas que les images originales sont supprimées.", "References to derived copies detached after validating reconstruction. This does not mean original images were deleted.")],
+        [tr("Volume logique libéré", "Logical space reclaimed"), cleanup.reclaimedBytes == null ? "—" : cleanup.reclaimedBytes === 0 ? "0 B" : bytesLabel(cleanup.reclaimedBytes), tr("Somme des tailles logiques des fichiers supprimés. L’espace disque réellement récupéré peut différer avec la compression, les liens physiques ou les snapshots. Aucun VACUUM automatique.", "Sum of logical sizes of deleted files. Actual recovered disk space may differ with compression, hard links or snapshots. No automatic VACUUM.")],
+      ].map(([label, value, help]) => <React.Fragment key={label}><dt className="settings-label-info">{label}<InfoTooltip label={label}>{help}</InfoTooltip></dt><dd className={["—", "0", "0 B"].includes(value) ? "maintenance-cycle__muted" : ""}>{value}</dd></React.Fragment>)}
+    </dl>
     <details className="maintenance-cycle__technical">
       <summary>Détails techniques et protections</summary>
       <dl className="maintenance-cycle__facts">
@@ -121,23 +152,22 @@ export default function AutomaticHistoryMaintenance({ settings, initialSettings,
     <>
       {panel === "general" && <>
         <section className="settings-card maintenance-status" aria-labelledby="maintenance-state-title">
-          <div className="settings-card__title" id="maintenance-state-title">État de la maintenance</div>
+          <div className="settings-card__title settings-label-info" id="maintenance-state-title">État de la maintenance<InfoTooltip label={tr("Cycle de maintenance", "Maintenance cycle")}>{tr("Premier passage après 5 minutes, puis toutes les heures. Simulation par défaut, budget de 30 secondes par cycle.", "First cycle after 5 minutes, then hourly. Dry run by default, with a 30-second budget per cycle.")}</InfoTooltip></div>
           <div className="indexer-list">
             <div className="indexer-card">
-              <p className="settings-help">Premier passage après 5 minutes, puis toutes les heures. Simulation par défaut, budget de 30 secondes par cycle.</p>
               {loading && <p role="status">Chargement de la maintenance…</p>}
               {error && <p role="alert" className="onboarding__error">{error}</p>}
               {status && <>
                 <p role="status" className="maintenance-status__mode">Mode enregistré : {status.automaticHistoryPurgeEnabled ? "purge automatique active" : "simulation, aucune suppression"}.
                   {status.automaticHistoryPurgeEnabled && status.automaticDerivedStoreEvictionEnabled ? " Éviction des copies dérivées active." : " Copies dérivées en simulation."}</p>
-                <dl className="maintenance-status__metrics maintenance-status__tiles maintenance-status__timing">
+                <dl className="maintenance-status__metrics metric-tiles maintenance-status__timing">
                   <div><dt>Dernier passage</dt><dd>{dateLabel(report?.startedAt)}</dd></div>
                   <div><dt>Prochain passage</dt><dd>{dateLabel(status.nextRunAt || report?.nextRunAt)}</dd></div>
                   <div><dt>Durée du dernier passage</dt><dd>{report ? `${(Number(report.durationMs || 0) / 1000).toFixed(1)} s` : "Aucune"}</dd></div>
                 </dl>
                 {!report && <p>Aucun passage enregistré. La maintenance attend son premier cycle.</p>}
                 {report && <>
-                  <p className="muted">Dernier cycle : {report.dryRun ? "simulation" : "purge autorisée"}. Compteurs limités à la fenêtre examinée.</p>
+                  <p className="muted">Dernier cycle : {report.dryRun ? "simulation" : "purge autorisée"}. <InfoTooltip label={tr("Portée des compteurs", "Counter scope")}>{tr("Compteurs limités à la fenêtre examinée.", "Counts cover only the examined window.")}</InfoTooltip></p>
                   {(report.deferredReason || report.deferredItems > 0) && <p role="status">{deferredLabels[report.deferredReason] || "Certains éléments ont été reportés."} Éléments reportés : {report.deferredItems || 0}.</p>}
                 </>}
               </>}
@@ -148,7 +178,7 @@ export default function AutomaticHistoryMaintenance({ settings, initialSettings,
               </div>
             </div>
           </div>
-          {detailsOpen && <Modal open title="Détails du dernier cycle" onClose={closeDetails} width={680}>
+          {detailsOpen && <Modal open title="Détails du dernier cycle" onClose={closeDetails} width={760} modalClassName="maintenance-cycle-modal">
             <CycleDetails report={report} />
             <div className="formactions">
               <button type="button" className="btn" onClick={closeDetails}>Fermer</button>
@@ -156,44 +186,41 @@ export default function AutomaticHistoryMaintenance({ settings, initialSettings,
           </Modal>}
         </section>
         <section className="settings-card maintenance-status" aria-labelledby="maintenance-automation-title">
-          <div className="settings-card__title" id="maintenance-automation-title">Automatisation</div>
+          <div className="settings-card__title settings-label-info" id="maintenance-automation-title">Automatisation<InfoTooltip label={tr("Autorisations automatiques", "Automatic permissions")}>{tr("Une restauration désactive ces autorisations. La purge et l’éviction nécessitent des autorisations distinctes et une confirmation.", "Restoring a backup disables these permissions. Purge and eviction require separate permissions and confirmation.")}</InfoTooltip></div>
           <div className="indexer-list maintenance-status__options">
             <div className="indexer-card">
               <div className="indexer-row indexer-row--settings">
-                <label className="indexer-title" id="maintenance-purge-label">Autoriser la purge automatique bornée</label>
+                <div className="settings-label-info"><label className="indexer-title" id="maintenance-purge-label">Autoriser la purge automatique bornée</label><InfoTooltip label={tr("Purge automatique", "Automatic purge")}>{tr("Supprime les données éligibles. Corrections manuelles et provenances inconnues protégées.", "Deletes eligible data. Manual corrections and unknown provenance remain protected.")}</InfoTooltip></div>
                 <div className="indexer-actions">
-                  <ToggleSwitch aria-labelledby="maintenance-purge-label" aria-describedby="maintenance-purge-help"
+                  <ToggleSwitch aria-labelledby="maintenance-purge-label"
                     checked={settings?.automaticHistoryPurgeEnabled === true} disabled={controlsDisabled}
                     onChange={event => changeOptIn("automaticHistoryPurgeEnabled", event.target.checked)} />
                 </div>
               </div>
-              <div className="settings-help" id="maintenance-purge-help">Supprime les données éligibles. Corrections manuelles et provenances inconnues protégées.</div>
             </div>
             <div className="indexer-card">
               <div className="indexer-row indexer-row--settings">
-                <label className="indexer-title" id="maintenance-eviction-label">Autoriser l’éviction des copies dérivées reconstructibles</label>
+                <div className="settings-label-info"><label className="indexer-title" id="maintenance-eviction-label">Autoriser l’éviction des copies dérivées reconstructibles</label><InfoTooltip label={tr("Éviction des copies", "Copy eviction")}>{tr("Supprime les copies dérivées. Images originales conservées.", "Deletes derived copies. Original images are retained.")}</InfoTooltip></div>
                 <div className="indexer-actions">
-                  <ToggleSwitch aria-labelledby="maintenance-eviction-label" aria-describedby="maintenance-eviction-help"
+                  <ToggleSwitch aria-labelledby="maintenance-eviction-label"
                     checked={settings?.automaticDerivedStoreEvictionEnabled === true} disabled={controlsDisabled}
                     onChange={event => changeOptIn("automaticDerivedStoreEvictionEnabled", event.target.checked)} />
                 </div>
               </div>
-              <div className="settings-help" id="maintenance-eviction-help">Supprime les copies dérivées. Images originales conservées.</div>
             </div>
             <div className="indexer-card">
               <div className="indexer-row indexer-row--settings">
-                <label className="indexer-title" htmlFor="maintenance-log-days">Conserver les logs techniques pendant (jours)</label>
+                <div className="settings-label-info"><label className="indexer-title" htmlFor="maintenance-log-days">Conserver les logs techniques pendant (jours)</label><InfoTooltip label={tr("Logs techniques", "Technical logs")}>{tr("Durée de conservation des logs techniques reconnus. Les diagnostics ILogger ont leurs propres limites dans Journalisation.", "Retention of recognized technical logs. ILogger diagnostics have separate limits under Logging.")}</InfoTooltip></div>
                 <div className="indexer-actions">
                   <div className="fieldWrap">
-                    <input id="maintenance-log-days" aria-describedby="maintenance-log-help" aria-invalid={!!fieldErrors?.technicalLogRetentionDays}
+                    <input id="maintenance-log-days" aria-invalid={!!fieldErrors?.technicalLogRetentionDays}
                       type="number" min="1" max="3650" step="1" value={settings?.technicalLogRetentionDays ?? 90} disabled={controlsDisabled}
                       onChange={event => setSettings?.(current => ({ ...current, technicalLogRetentionDays: event.target.value }))} />
                   </div>
                 </div>
               </div>
-              <div className="settings-help" id="maintenance-log-help">Durée de conservation des logs techniques reconnus.</div>
             </div>
-            <p className="settings-help">Une restauration désactive ces autorisations.</p>
+            <p className="settings-help">{tr("La purge réelle supprime définitivement les données éligibles.", "Live purging permanently deletes eligible data.")}</p>
           </div>
           {pending && <p role="status">Modifications à enregistrer avec le bouton « Enregistrer ».</p>}
           {fieldErrors?.technicalLogRetentionDays && <p role="alert" className="onboarding__error">{fieldErrors.technicalLogRetentionDays}</p>}
@@ -201,18 +228,17 @@ export default function AutomaticHistoryMaintenance({ settings, initialSettings,
         </section>
       </>}
       {panel === "database" && <section className="settings-card maintenance-status" aria-labelledby="maintenance-sqlite-title">
-        <div className="settings-card__title" id="maintenance-sqlite-title">Stockage SQLite</div>
+        <div className="settings-card__title settings-label-info" id="maintenance-sqlite-title">Stockage SQLite<InfoTooltip label={tr("Stockage SQLite", "Stockage SQLite")}>{tr("L’espace interne libre peut être réutilisé par SQLite. Aucun VACUUM automatique.", "SQLite can reuse internal free space. No automatic VACUUM is performed.")}</InfoTooltip></div>
         <div className="indexer-list">
           <div className="indexer-card">
             {sqlite ? <>
-              <dl className="maintenance-status__metrics maintenance-status__tiles">
+              <dl className="maintenance-status__metrics metric-tiles">
                 <div><dt>Fichier de base</dt><dd>{bytesLabel(sqlite.databaseBytes)}</dd></div>
                 <div><dt>Journal WAL</dt><dd>{bytesLabel(sqlite.walBytes)}</dd></div>
                 <div><dt>Espace interne réutilisable estimé</dt><dd>{bytesLabel(sqlite.reusableBytes)}</dd></div>
                 <div><dt>Pages / taille d’une page</dt><dd>{sqlite.pageCount} / {bytesLabel(sqlite.pageSize)}</dd></div>
                 <div><dt>Pages libres</dt><dd>{sqlite.freelistCount}</dd></div>
               </dl>
-              <p className="muted">L’espace interne libre peut être réutilisé par SQLite. Aucun VACUUM automatique.</p>
             </> : <p className="settings-help">{databaseSize == null
               ? "Informations SQLite indisponibles."
               : `Taille de la base : ${databaseSize} MB. Détails SQLite indisponibles.`}</p>}

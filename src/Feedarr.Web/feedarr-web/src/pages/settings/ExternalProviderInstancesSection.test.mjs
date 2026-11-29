@@ -11,7 +11,7 @@ import { createDomEnvironment } from "../../test/domEnvironment.mjs";
 const require = createRequire(import.meta.url);
 const compiled = await build({
   stdin: { contents: `export {default} from './src/pages/settings/ExternalProviderInstancesSection.jsx';`, resolveDir: fileURLToPath(new URL("../../../", import.meta.url)), loader: "jsx" },
-  jsx: "automatic", bundle: true, platform: "node", format: "esm", write: false,
+  loader: { ".css": "empty" }, jsx: "automatic", bundle: true, platform: "node", format: "esm", write: false,
   define: { "import.meta.env": JSON.stringify({ BASE_URL: "/" }) },
   plugins: [{ name: "react", setup(b) { b.onResolve({ filter: /^(?:react(?:$|[-/])|lucide-react$)/ }, args => ({ path: pathToFileURL(require.resolve(args.path)).href, external: true })); } }],
 });

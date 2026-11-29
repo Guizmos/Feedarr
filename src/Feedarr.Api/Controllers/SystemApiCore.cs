@@ -24,6 +24,7 @@ public sealed partial class SystemApiCore : ControllerBase
     {
         public long Id { get; set; }
         public string Name { get; set; } = "";
+        public string? Color { get; set; }
         public int Enabled { get; set; }
         public long? LastSyncAtTs { get; set; }
         public string LastStatus { get; set; } = "";

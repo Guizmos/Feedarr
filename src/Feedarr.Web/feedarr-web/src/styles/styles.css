@@ -5870,6 +5870,8 @@ body.modal-open .content{
   margin-top: 8px;
 }
 
+.formactions.formactions--spaced { margin-top: 12px; flex-wrap: wrap; }
+
 /* Direct RSS: contain intrinsic fieldset/grid widths and keep long previews compact. */
 .modal--direct-rss{
   min-width: 0;
@@ -7818,14 +7820,10 @@ body.library-select-mode .list-edit{ display: none; }
 .maintenance-status__option{ display:flex; justify-content:space-between; align-items:center; gap:24px; padding:18px 0; }
 .maintenance-status__option > div{ min-width:0; }
 .maintenance-status__option .settings-toggle-native{ flex-shrink:0; }
-.maintenance-status__tiles > div{ padding:16px; border:var(--border); border-radius:10px; min-width:0; }
-.maintenance-status__tiles dd{ font-size:20px; font-weight:600; }
 .maintenance-status__timing{
   grid-template-columns:repeat(auto-fit,minmax(min(100%, 150px),1fr));
   gap:12px;
 }
-.maintenance-status__timing > div{ padding:12px; }
-.maintenance-status__timing dd{ font-size:16px; line-height:1.5; }
 
 .maintenance-cycle__group h3{ margin:0; font-size:14px; }
 .maintenance-cycle__group dl{ margin:8px 0 16px; }

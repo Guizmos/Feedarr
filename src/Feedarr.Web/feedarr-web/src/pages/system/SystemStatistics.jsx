@@ -1,4 +1,11 @@
-import StatTab from "../../ui/StatTab.jsx";
+import { buildIndexerPillStyle, getSourceColor } from "../../utils/sourceColors.js";
+import { getIndexerClass } from "../library/utils/helpers.js";
+import { CategoryBubble } from "../../ui/ItemRow.jsx";
+import { percentage, successPercentage, displayCount, providerRows } from "./statisticsModel.js";
+import SectionNavigation from "../../ui/SectionNavigation.jsx";
+import InfoTooltip from "../../ui/InfoTooltip.jsx";
+import "../../ui/MetricTiles.css";
+import "./SystemStatistics.css";
 import React, { useEffect, useMemo, useState, useCallback } from 'react';
 import { apiGet } from '../../api/client.js';
 import { fmtUptime, fmtBytes } from './systemUtils.js';
@@ -9,6 +16,7 @@ import { CATEGORY_GROUP_LABELS, normalizeCategoryGroupKey } from '../../domain/c
 /* ─────────────────────── Helpers ─────────────────────── */
 
 function formatNumber(num) {
+  if (!Number.isFinite(num)) return "—";
   if (num >= 1000000) return (num / 1000000).toFixed(1) + 'M';
   if (num >= 1000) return (num / 1000).toFixed(num >= 10000 ? 0 : 1) + 'K';
   return num.toString();
@@ -181,7 +189,7 @@ function HorizontalBarChart({
                 {secondaryKey && secondary > 0 && (
                   <div style={{ width: "100%", maxWidth: barMaxWidth ?? undefined, height: `${Math.max(secondaryPercentage, 3)}%`, backgroundColor: secondaryColor, borderRadius: "4px 4px 0 0", margin: "0 auto", transition: "height 0.3s ease" }} />
                 )}
-                <div style={{ width: "100%", maxWidth: barMaxWidth ?? undefined, height: `${Math.max(percentage, 3)}%`, backgroundColor: item.color || color, borderRadius: secondaryKey && secondary > 0 ? "0 0 4px 4px" : 4, margin: "0 auto", transition: "height 0.3s ease" }} />
+                <div style={{ width: "100%", maxWidth: barMaxWidth ?? undefined, height: `${value > 0 ? Math.max(percentage, 3) : 0}%`, backgroundColor: item.color || color, borderRadius: secondaryKey && secondary > 0 ? "0 0 4px 4px" : 4, margin: "0 auto", transition: "height 0.3s ease" }} />
               </div>
               <div style={{ fontSize: 11, marginTop: 8, color: "var(--text)", textAlign: "center", width: "100%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                 {item[labelKey]}
@@ -251,7 +259,7 @@ function StackedHorizontalBarChart({ data, height = 260, barGap = 12 }) {
           const totalWidth = (item.total / maxTotal) * 100;
           return (
             <div key={i} style={{ display: "flex", alignItems: "center", gap: 6, minHeight: 24 }}>
-              <div style={{ width: 50, fontSize: 11, color: "var(--text)", textAlign: "right", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flexShrink: 0 }}>{item.name}</div>
+              <div style={{ width: 50, fontSize: 11, color: "var(--text)", textAlign: "right", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flexShrink: 0 }}>{item.source ? <SourcePill source={item.source} /> : item.name}</div>
               <div style={{ flex: 1, height: 20, display: "flex", borderRadius: 4, overflow: "hidden", backgroundColor: "var(--page-bg)" }}>
                 {(item.categories || []).map((cat, j) => {
                   const segmentWidth = item.total > 0 ? (cat.count / item.total) * totalWidth : 0;
@@ -284,7 +292,7 @@ function DonutChart({ data, size = 200, thickness = 40 }) {
   let offset = 0;
 
   return (
-    <div style={{ display: "flex", alignItems: "center", gap: 24, justifyContent: "center" }}>
+    <div className="statistics-donut" style={{ display: "flex", alignItems: "center", gap: 24, justifyContent: "center" }}>
       <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
         {data.map((item, i) => {
           const pct = item.value / total;
@@ -323,83 +331,6 @@ function DonutChart({ data, size = 200, thickness = 40 }) {
 
 /* ─────────────────────── NEW: Line Chart ─────────────────────── */
 
-function LineChart({ data, height = 200, color = "#5cb3ff" }) {
-  const containerRef = React.useRef(null);
-  const [containerW, setContainerW] = useState(0);
-
-  useEffect(() => {
-    if (!containerRef.current) return;
-    const obs = new ResizeObserver(entries => {
-      for (const e of entries) setContainerW(Math.floor(e.contentRect.width));
-    });
-    obs.observe(containerRef.current);
-    return () => obs.disconnect();
-  }, []);
-
-  if (!data || data.length === 0) {
-    return <div ref={containerRef} style={{ height, display: "flex", alignItems: "center", justifyContent: "center", color: "var(--muted)" }}>Aucune donnée</div>;
-  }
-
-  const maxVal = Math.max(...data.map(d => d.value), 1);
-  const padding = { top: 20, right: 16, bottom: 36, left: 48 };
-  const chartW = Math.max(containerW, 300);
-  const chartH = height;
-  const innerW = chartW - padding.left - padding.right;
-  const innerH = chartH - padding.top - padding.bottom;
-
-  const points = data.map((d, i) => {
-    const x = padding.left + (data.length > 1 ? (i / (data.length - 1)) * innerW : innerW / 2);
-    const y = padding.top + innerH - (d.value / maxVal) * innerH;
-    return { x, y, ...d };
-  });
-
-  const linePath = points.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x},${p.y}`).join(' ');
-  const areaPath = `${linePath} L${points[points.length - 1].x},${padding.top + innerH} L${points[0].x},${padding.top + innerH} Z`;
-
-  const gridLines = 4;
-  const gridVals = Array.from({ length: gridLines + 1 }, (_, i) => Math.round((maxVal / gridLines) * i));
-
-  const labelStep = Math.max(1, Math.floor(data.length / 8));
-
-  return (
-    <div ref={containerRef} style={{ width: "100%" }}>
-      {containerW > 0 && (
-        <svg width={chartW} height={chartH} style={{ display: "block" }}>
-          {gridVals.map((val, i) => {
-            const y = padding.top + innerH - (val / maxVal) * innerH;
-            return (
-              <g key={i}>
-                <line x1={padding.left} y1={y} x2={chartW - padding.right} y2={y} stroke="var(--panel-border)" strokeWidth="1" />
-                <text x={padding.left - 8} y={y + 4} textAnchor="end" fill="var(--muted)" fontSize="10">{formatNumber(val)}</text>
-              </g>
-            );
-          })}
-          <defs>
-            <linearGradient id="lineChartGrad" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor={color} stopOpacity="0.25" />
-              <stop offset="100%" stopColor={color} stopOpacity="0.02" />
-            </linearGradient>
-          </defs>
-          <path d={areaPath} fill="url(#lineChartGrad)" />
-          <path d={linePath} fill="none" stroke={color} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
-          {points.map((p, i) => (
-            <g key={i}>
-              <circle cx={p.x} cy={p.y} r="3" fill={color} stroke="var(--panel)" strokeWidth="1.5">
-                <title>{`${p.label}: ${formatNumber(p.value)}`}</title>
-              </circle>
-              {i % labelStep === 0 && (
-                <text x={p.x} y={padding.top + innerH + 20} textAnchor="middle" fill="var(--muted)" fontSize="10">
-                  {p.label}
-                </text>
-              )}
-            </g>
-          ))}
-        </svg>
-      )}
-    </div>
-  );
-}
-
 /* ─────────────────────── NEW: Period Selector ─────────────────────── */
 
 function PeriodSelector({ value, onChange }) {
@@ -421,18 +352,25 @@ function PanelLoading() {
   return <div className="card" style={{ padding: 32, textAlign: "center", color: "var(--muted)" }}>Chargement...</div>;
 }
 
-function MetricCard({ title, value, color }) {
-  return (
-    <div style={{ textAlign: "center", padding: 16, background: "var(--page-bg)", borderRadius: 8 }}>
-      <div style={{ fontSize: 24, fontWeight: 800, color: color || "var(--accent)" }}>{value}</div>
-      <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 4 }}>{title}</div>
-    </div>
-  );
+function MetricCard({ title, value, color, help, tone }) {
+  return <div data-tone={tone}>
+    <dt className="settings-label-info">{title}{help && <InfoTooltip label={title}>{help}</InfoTooltip>}</dt>
+    <dd style={color ? { color } : undefined}>{value}</dd>
+  </div>;
+}
+
+function SourcePill({ source }) {
+  return <span title={source.name} className={`banner-pill banner-pill--indexer ${getIndexerClass(source.name)}`} style={buildIndexerPillStyle(getSourceColor(source.id, source.color))}>{source.name}</span>;
+}
+function CoverageTable({ rows }) {
+  return <section className="card statistics-overview"><h2 className="card-title">{tr("Couverture par catégorie", "Coverage by category")}</h2>
+    {!rows ? <div className="muted">{tr("Données indisponibles", "Data unavailable")}</div> : rows.length === 0 ? <div className="muted">{tr("Aucune release", "No releases")}</div> : <div className="statistics-table-wrap"><table className="stats-table"><thead><tr>{[tr("Catégorie", "Category"), "Releases", tr("Avec poster", "With poster"), tr("Manquants", "Missing"), tr("Couverture", "Coverage")].map(label => <th key={label}>{label}</th>)}</tr></thead><tbody>{rows.map(row => <tr key={row.categoryKey}><th scope="row">{row.categoryKey ? <a href={`${import.meta.env.BASE_URL}library?categoryId=${encodeURIComponent(row.categoryKey)}`}><CategoryBubble unifiedKey={row.categoryKey} label={CATEGORY_GROUP_LABELS[row.categoryKey] || row.categoryKey} /></a> : tr("Non classé", "Unclassified")}</th><td>{displayCount(row.count)}</td><td>{displayCount(row.withPoster)}</td><td>{displayCount(row.count - row.withPoster)}</td><td>{percentage(row.withPoster, row.count) == null ? "—" : `${percentage(row.withPoster, row.count)}%`}</td></tr>)}</tbody></table></div>}
+  </section>;
 }
 
 /* ─────────────────────── PANEL: Feedarr ─────────────────────── */
 
-function FeedarrPanel({ refreshKey }) {
+function FeedarrPanel({ refreshKey, summary, onOverview }) {
   const [data, setData] = useState(null);
   const [days, setDays] = useState(30);
   const [error, setError] = useState("");
@@ -442,8 +380,9 @@ function FeedarrPanel({ refreshKey }) {
     try {
       const res = await apiGet(`/api/system/stats/feedarr?days=${d}`);
       setData(res);
+      onOverview?.(res);
     } catch (e) { setError(e?.message || "Erreur"); }
-  }, []);
+  }, [onOverview]);
 
   useEffect(() => { load(days); }, [refreshKey, days, load]);
 
@@ -452,15 +391,15 @@ function FeedarrPanel({ refreshKey }) {
   if (error) return <div className="card" style={{ color: "red", fontWeight: 700 }}>Erreur: {error}</div>;
   if (!data) return <PanelLoading />;
 
-  const matchCount = data.releasesCount - (data.missingPosters || 0);
-  const matchPct = data.releasesCount > 0 ? Math.round((matchCount / data.releasesCount) * 100) : 0;
+  const matchCount = Number.isFinite(data.releasesWithPoster) ? data.releasesWithPoster : Number.isFinite(data.releasesCount) && Number.isFinite(data.missingPosters) ? data.releasesCount - data.missingPosters : null;
+  const matchPct = percentage(matchCount, data.releasesCount);
 
   const storageData = [];
   if (data.storage?.databaseBytes > 0) storageData.push({ label: "Base de données", value: data.storage.databaseBytes, color: "#5cb3ff" });
   if (data.storage?.postersBytes > 0) storageData.push({ label: "Posters", value: data.storage.postersBytes, color: "#22c55e" });
   if (data.storage?.backupsBytes > 0) storageData.push({ label: "Backups", value: data.storage.backupsBytes, color: "#f59e0b" });
 
-  const lineData = (data.releasesPerDay || []).map(d => ({
+  const lineData = (data.dailyActivity || data.releasesPerDay || []).map(d => ({
     label: d.date?.slice(5) || "",
     value: d.count
   }));
@@ -476,16 +415,9 @@ function FeedarrPanel({ refreshKey }) {
   const appStats = (Array.isArray(data.arrApps) ? data.arrApps : []).map((app) => {
     const type = String(app?.type || "").toLowerCase();
     const isRequestType = type === "overseerr" || type === "jellyseerr" || type === "seer";
-    const sonarrMatchedCount = Math.max(0, Math.trunc(Number(data?.sonarrMatchedCount || 0)));
-    const radarrMatchedCount = Math.max(0, Math.trunc(Number(data?.radarrMatchedCount || 0)));
-    const displayCount = type === "sonarr"
-      ? sonarrMatchedCount
-      : type === "radarr"
-        ? radarrMatchedCount
-        : Number.isFinite(Number(app?.displayCount))
-          ? Number(app.displayCount)
-          : Number(app?.lastSyncCount || 0);
-    const countMode = app?.countMode || (isRequestType ? "requests" : "matches");
+    const displayCount = isRequestType
+      ? (app.lastSyncAt != null && Number.isFinite(app.lastSyncCount) ? app.lastSyncCount : null)
+      : (Number.isFinite(app.libraryCount) ? app.libraryCount : null);
     const meta = appTypeMeta[type] || { color: "var(--accent)", label: type || "Application" };
     const isEnabled = !!app?.enabled;
     return {
@@ -494,80 +426,40 @@ function FeedarrPanel({ refreshKey }) {
       typeLabel: meta.label,
       color: meta.color,
       enabled: isEnabled,
-      displayCount: Math.max(0, Math.trunc(displayCount)),
-      metricLabel: countMode === "requests" ? "demandes" : "éléments matchés"
+      displayCount: Number.isFinite(displayCount) ? Math.max(0, Math.trunc(displayCount)) : null,
+      metricLabel: isRequestType ? tr("demandes (dernière sync)", "requests (last sync)") : tr("éléments en bibliothèque", "library items")
     };
   });
 
   return (
     <>
-      {/* Metric cards */}
-      <div className="card" style={{ padding: 20, marginBottom: 20 }}>
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 16 }}>
-          <MetricCard title="Uptime" value={fmtUptime(data.uptimeSeconds)} />
-          <MetricCard title="Taille base" value={`${data.dbSizeMB || 0} Mo`} />
-          <MetricCard title="Posters locaux" value={formatNumber(data.localPosters || 0)} />
-        </div>
-      </div>
+      <section className="card statistics-overview">
+        <h2 className="card-title settings-label-info">{tr("Informations générales", "General information")}<InfoTooltip label={tr("Fraîcheur des données", "Data freshness")}>{tr("Réponses statistiques mises en cache pendant 20 secondes. Stockage issu du cache dédié, 30 secondes par défaut, rafraîchi en arrière-plan. Les compteurs d’appels sont des cumuls persistés, non limités à la période du graphique.", "Statistics responses are cached for 20 seconds. Storage uses its own cache, 30 seconds by default, refreshed in the background. Call counters are persisted cumulative totals, not limited to the chart period.")}</InfoTooltip></h2>
+        <dl className="metric-tiles statistics-metrics">
+          <MetricCard title={tr("Version Feedarr", "Feedarr version")} value={data.version ?? summary?.version ?? "—"} />
+          <MetricCard title={tr("Temps de fonctionnement", "Uptime")} value={fmtUptime(data.uptimeSeconds)} help={tr("Durée depuis le démarrage du processus Feedarr.", "Time since the Feedarr process started.")} />
+          <MetricCard title={tr("Taille de la base", "Database size")} value={Number.isFinite(data.dbSizeMB) ? `${data.dbSizeMB} ${tr("Mo", "MB")}` : "—"} />
+          <MetricCard title={tr("Posters locaux", "Local posters")} value={formatNumber(data.localPosters)} help={tr("Fichiers de posters stockés localement ; un fichier peut être partagé par plusieurs releases.", "Locally stored poster files; several releases can share a file.")} />
+        </dl>
+      </section>
 
-      {/* Releases per day */}
-      <div className="card" style={{ padding: "12px 16px", marginBottom: 20 }}>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
-          <div className="card-title">Releases par jour</div>
+      <section className="card statistics-overview">
+        <h2 className="card-title settings-label-info">{tr("Bibliothèque et posters", "Library and posters")}<InfoTooltip label={tr("Couverture", "Coverage")}>{tr("Couverture = releases avec une référence de poster / releases conservées. Ce n’est ni une vérification des fichiers sur disque, ni une mesure de précision du matching.", "Coverage = retained releases with a poster reference / retained releases. It is neither a disk-file integrity check nor matching accuracy.")}</InfoTooltip></h2>
+        <dl className="metric-tiles statistics-metrics">
+          <MetricCard title={tr("Total releases", "Total releases")} value={displayCount(data.releasesCount)} tone="volume" />
+          <MetricCard title={tr("Couverture posters", "Poster coverage")} value={matchPct == null ? "—" : `${matchPct}%`} tone="success" />
+          <MetricCard title={tr("Posters manquants", "Missing posters")} value={displayCount(data.missingPosters)} tone="missing" />
+          <MetricCard title={tr("Indexeurs actifs", "Active indexers")} value={displayCount(summary?.activeIndexers)} tone="volume" />
+          <MetricCard title={tr("Réutilisation posters", "Poster reuse")} value={data.distinctPosterFiles > 0 && Number.isFinite(data.posterReuseRatio) ? `${data.posterReuseRatio}×` : "—"} tone="reuse" help={tr("Releases avec poster / fichiers de posters distincts référencés. Une référence peut être partagée entre plusieurs releases.", "Releases with posters / distinct referenced poster files. Several releases can share a reference.")} />
+          <MetricCard title={tr("Fichiers référencés uniques", "Unique referenced files")} value={displayCount(data.distinctPosterFiles)} tone="reuse" />
+        </dl>
+      </section>
+      <div className="card statistics-overview">
+        <div className="statistics-card-heading">
+          <h2 className="card-title settings-label-info">{tr("Activité quotidienne", "Daily activity")}<InfoTooltip label={tr("Période UTC", "UTC period")}>{tr("Releases encore conservées, regroupées par jour de création UTC. Zéro signifie aucune release actuellement conservée pour ce jour ; l’historique des éléments supprimés n’est pas reconstitué. Les fenêtres couvrent 7/30/90 jours calendaires UTC.", "Retained releases grouped by UTC creation day. Zero means no currently retained releases for that day; deleted history is not reconstructed. Windows cover 7/30/90 UTC calendar days.")}</InfoTooltip></h2>
           <PeriodSelector value={days} onChange={handlePeriod} />
         </div>
-        <LineChart data={lineData} height={220} color="#5cb3ff" />
-      </div>
-
-      {/* Posters row */}
-      <div className="card-row card-row-third" style={{ marginBottom: 20 }}>
-        {/* Couverture Posters */}
-        <div className="card card-third" style={{ padding: "12px 16px" }}>
-          <div className="card-title" style={{ marginBottom: 12 }}>Couverture Posters</div>
-          <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 10, padding: "8px 0" }}>
-            <div style={{ fontSize: 40, fontWeight: 800, color: matchPct >= 70 ? "#22c55e" : matchPct >= 50 ? "#f59e0b" : "#ef4444" }}>
-              {matchPct}%
-            </div>
-            <div style={{ width: "85%", height: 10, background: "var(--page-bg)", borderRadius: 5, overflow: "hidden" }}>
-              <div style={{ width: `${matchPct}%`, height: "100%", background: matchPct >= 70 ? "#22c55e" : matchPct >= 50 ? "#f59e0b" : "#ef4444", borderRadius: 5, transition: "width 0.4s ease" }} />
-            </div>
-            <div style={{ fontSize: 11, color: "var(--muted)", textAlign: "center" }}>
-              {formatNumber(matchCount)} / {formatNumber(data.releasesCount)} releases
-            </div>
-          </div>
-        </div>
-
-        {/* Posters Affichés */}
-        <div className="card card-third" style={{ padding: "12px 16px" }}>
-          <div className="card-title" style={{ marginBottom: 12 }}>Posters Affichés</div>
-          <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 10, padding: "8px 0" }}>
-            <div style={{ fontSize: 40, fontWeight: 800, color: matchPct >= 80 ? "#22c55e" : matchPct >= 50 ? "#f59e0b" : "#ef4444" }}>
-              {matchPct}%
-            </div>
-            <div style={{ display: "flex", gap: 16, fontSize: 12, color: "var(--muted)" }}>
-              <span>{formatNumber(data.distinctPosterFiles || data.localPosters || 0)} fichiers uniques</span>
-            </div>
-            <div style={{ fontSize: 11, color: "var(--muted)", textAlign: "center" }}>
-              {formatNumber(data.missingPosters || 0)} manquants
-            </div>
-          </div>
-        </div>
-
-        {/* Réutilisation Posters */}
-        <div className="card card-third" style={{ padding: "12px 16px" }}>
-          <div className="card-title" style={{ marginBottom: 12 }}>Réutilisation Posters</div>
-          <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 10, padding: "8px 0" }}>
-            <div style={{ fontSize: 40, fontWeight: 800, color: (data.posterReuseRatio || 0) >= 2 ? "#8b5cf6" : "var(--accent)" }}>
-              {data.posterReuseRatio || '—'}x
-            </div>
-            <div style={{ fontSize: 12, color: "var(--muted)", textAlign: "center" }}>
-              releases par poster
-            </div>
-            <div style={{ fontSize: 11, color: "var(--muted)", textAlign: "center" }}>
-              {formatNumber(data.distinctPosterFiles || 0)} posters pour {formatNumber(data.releasesWithPoster || 0)} releases
-            </div>
-          </div>
-        </div>
+        <div className="statistics-activity-chart"><div style={{ minWidth: Math.max(320, lineData.length * 24) }}><HorizontalBarChart data={lineData} labelKey="label" valueKey="value" color="var(--accent)" height={220} barGap={6} stretchBars /></div></div>
       </div>
 
       {/* Storage + Arr Apps row */}
@@ -582,17 +474,17 @@ function FeedarrPanel({ refreshKey }) {
               thickness={32}
             />
           ) : (
-            <div style={{ color: "var(--muted)", textAlign: "center", padding: 24 }}>Aucune donnée</div>
+            <div style={{ color: "var(--muted)", textAlign: "center", padding: 24 }}>{data.storage ? tr("Aucun espace comptabilisé", "No recorded usage") : tr("Mesure indisponible", "Measurement unavailable")}</div>
           )}
         </div>
 
         {/* Arr Apps */}
         <div className="card card-half system-feedarr-wide-card" style={{ padding: "12px 16px" }}>
-          <div className="card-title" style={{ marginBottom: 16 }}>Applications</div>
+          <div className="card-title settings-label-info" style={{ marginBottom: 16 }}>{tr("Applications", "Applications")}<InfoTooltip label={tr("Périmètre par application", "Per-application scope")}>{tr("Sonarr/Radarr : nombre d’éléments dans la bibliothèque synchronisée de chaque application. Applications de demandes : nombre retourné par la dernière synchronisation. Ce ne sont pas des comptes de matching Feedarr par instance.", "Sonarr/Radarr: items in each application’s synchronized library. Request applications: count returned by the last sync. These are not per-instance Feedarr matching counts.")}</InfoTooltip></div>
           {appStats.length > 0 ? (
             <>
               <HorizontalBarChart
-                data={appStats.map((app) => ({
+                data={appStats.filter(app => Number.isFinite(app.displayCount)).map((app) => ({
                   name: app.name,
                   count: app.displayCount,
                   color: app.enabled ? app.color : "var(--panel-border)"
@@ -616,6 +508,7 @@ function FeedarrPanel({ refreshKey }) {
                   </div>
                 ))}
               </div>
+              <div className="statistics-table-wrap"><table className="stats-table"><thead><tr><th>{tr("Application", "Application")}</th><th>{tr("État", "Status")}</th><th>{tr("Dernière sync", "Last sync")}</th></tr></thead><tbody>{(data.arrApps || []).map(app => <tr key={app.id}><th scope="row">{app.name}</th><td>{!app.enabled ? tr("Désactivée", "Disabled") : app.lastError ? tr("Erreur", "Error") : app.lastSyncAt ? "OK" : tr("Sans données", "No data")}{app.lastError && <InfoTooltip label={tr("Dernière erreur", "Last error")}>{app.lastError}</InfoTooltip>}</td><td>{app.lastSyncAt ? new Date(typeof app.lastSyncAt === "number" ? app.lastSyncAt * 1000 : app.lastSyncAt).toLocaleString(getActiveUiLanguage()) : "—"}</td></tr>)}</tbody></table></div>
             </>
           ) : (
             <div style={{ color: "var(--muted)", textAlign: "center", padding: 24 }}>Aucune application connectée</div>
@@ -628,7 +521,7 @@ function FeedarrPanel({ refreshKey }) {
 
 /* ─────────────────────── PANEL: Indexeurs ─────────────────────── */
 
-function IndexersPanel({ refreshKey }) {
+function IndexersPanel({ refreshKey, summary }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
   // cursorState is a new object on every navigation/refresh → triggers fetch effect
@@ -662,29 +555,31 @@ function IndexersPanel({ refreshKey }) {
   const stackedByIndexer = useMemo(() => {
     if (!data?.releasesByCategoryByIndexer) return [];
     const byIndexer = {};
+    const sourceMap = new Map((data.indexerDetails || []).map(row => [row.id, row]));
     data.releasesByCategoryByIndexer.forEach(item => {
-      if (!byIndexer[item.sourceName]) byIndexer[item.sourceName] = { name: item.sourceName, categoriesMap: {}, total: 0 };
+      const sourceKey = String(item.sourceId ?? item.sourceName);
+      if (!byIndexer[sourceKey]) byIndexer[sourceKey] = { name: item.sourceName, source: sourceMap.get(item.sourceId), categoriesMap: {}, total: 0 };
       const info = getCategoryInfoForStats(item.categoryId, item.unifiedCategory);
       const key = info.name;
-      if (!byIndexer[item.sourceName].categoriesMap[key]) byIndexer[item.sourceName].categoriesMap[key] = {
+      if (!byIndexer[sourceKey].categoriesMap[key]) byIndexer[sourceKey].categoriesMap[key] = {
         categoryId: item.categoryId,
         unifiedCategory: item.unifiedCategory,
         name: info.name,
         count: 0
       };
-      byIndexer[item.sourceName].categoriesMap[key].count += item.count;
-      byIndexer[item.sourceName].total += item.count;
+      byIndexer[sourceKey].categoriesMap[key].count += item.count;
+      byIndexer[sourceKey].total += item.count;
     });
     return Object.values(byIndexer)
-      .map(ix => ({ name: ix.name, total: ix.total, categories: Object.values(ix.categoriesMap).sort((a, b) => (CATEGORY_ORDER.indexOf(a.name) === -1 ? 999 : CATEGORY_ORDER.indexOf(a.name)) - (CATEGORY_ORDER.indexOf(b.name) === -1 ? 999 : CATEGORY_ORDER.indexOf(b.name))) }))
+      .map(ix => ({ name: ix.name, source: ix.source, total: ix.total, categories: Object.values(ix.categoriesMap).sort((a, b) => (CATEGORY_ORDER.indexOf(a.name) === -1 ? 999 : CATEGORY_ORDER.indexOf(a.name)) - (CATEGORY_ORDER.indexOf(b.name) === -1 ? 999 : CATEGORY_ORDER.indexOf(b.name))) }))
       .sort((a, b) => b.total - a.total).slice(0, 8);
-  }, [data?.releasesByCategoryByIndexer]);
+  }, [data?.releasesByCategoryByIndexer, data?.indexerDetails]);
 
   if (error) return <div className="card" style={{ color: "red", fontWeight: 700 }}>Erreur: {error}</div>;
   if (!data) return <PanelLoading />;
 
-  const indexerChartData = (data.indexerStatsBySource || []).map(src => ({ name: src.name, releases: src.releaseCount, failed: src.lastStatus === "error" ? 1 : 0 }));
-  const responseChartData = (data.indexerResponseMsBySource || []).map(src => ({ name: src.name, avgMs: Number(src.avgMs || 0) }));
+  const indexerChartData = (data.indexerStatsBySource || []).map(src => ({ name: src.name, color: getSourceColor(src.id, src.color), releases: src.releaseCount, failed: src.lastStatus === "error" ? 1 : 0 }));
+  const responseChartData = (data.indexerResponseMsBySource || []).filter(src => src.avgMs > 0).map(src => ({ name: src.name, avgMs: src.avgMs }));
 
   // Pagination controls
   const isCursorMode = paginationInfo?.mode === "cursor";
@@ -717,12 +612,14 @@ function IndexersPanel({ refreshKey }) {
     <>
       {/* Metric cards */}
       <div className="card" style={{ padding: 20, marginBottom: 20 }}>
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 16 }}>
-          <MetricCard title="Requêtes totales" value={formatNumber(data.queries || 0)} />
-          <MetricCard title="Échecs requêtes" value={data.failures || 0} color={data.failures > 0 ? "#ef4444" : undefined} />
-          <MetricCard title="Sync Jobs" value={formatNumber(data.syncJobs || 0)} />
-          <MetricCard title="Échecs sync" value={data.syncFailures || 0} color={data.syncFailures > 0 ? "#ef4444" : undefined} />
-        </div>
+        <dl className="metric-tiles statistics-metrics">
+          <MetricCard title={tr("Indexeurs actifs", "Active indexers")} value={data.activeIndexers ?? summary?.activeIndexers ?? "—"} help={tr("Nombre de sources activées dans Feedarr, y compris les sources RSS directes ; ce n’est pas le nombre de serveurs Jackett/Prowlarr.", "Number of enabled Feedarr sources, including direct RSS sources; not the number of Jackett/Prowlarr servers.")} />
+          <MetricCard title={tr("Requêtes totales", "Total queries")} value={formatNumber(data.queries)} />
+          <MetricCard title={tr("Échecs requêtes", "Query failures")} value={data.failures ?? "—"} tone="error" />
+          <MetricCard title={tr("Sync Jobs", "Sync jobs")} value={formatNumber(data.syncJobs)} />
+          <MetricCard title={tr("Échecs sync", "Sync failures")} value={data.syncFailures ?? "—"} tone="error" />
+          <MetricCard title={tr("Réussite des requêtes", "Query success rate")} value={successPercentage(data.queries, data.failures) == null ? "—" : `${successPercentage(data.queries, data.failures)}%`} tone="success" help={tr("(Requêtes − échecs) / requêtes, sur les compteurs cumulés persistés. Ce n’est pas un taux de réussite du matching.", "(Queries − failures) / queries using persisted cumulative counters. This is not matching success.")} />
+        </dl>
       </div>
 
       {/* Charts */}
@@ -736,7 +633,7 @@ function IndexersPanel({ refreshKey }) {
           )}
           {responseChartData.length > 0 && (
             <div className="card card-half system-mobile-full-card" style={{ padding: "12px 16px" }}>
-              <div className="card-title" style={{ marginBottom: 12 }}>Temps de réponse</div>
+              <div className="card-title settings-label-info" style={{ marginBottom: 12 }}>{tr("Durée moyenne des synchronisations", "Mean synchronization duration")}<InfoTooltip label={tr("Périmètre", "Scope")}>{tr("Événements sync conservés : durée totale, pas seulement le réseau. Absence de mesure non représentée.", "Retained sync events: full duration, not network time alone. Unmeasured sources are not plotted.")}</InfoTooltip></div>
               <HorizontalBarChart
                 data={responseChartData}
                 valueKey="avgMs"
@@ -777,7 +674,7 @@ function IndexersPanel({ refreshKey }) {
                   <th>{tr("Nom", "Name")}</th>
                   <th>{tr("Actif", "Active")}</th>
                   <th>Releases</th>
-                  <th>Dernier Sync</th>
+                  <th className="settings-label-info">{tr("Durée de sync", "Sync duration")}<InfoTooltip label={tr("Durée moyenne", "Mean duration")}>{tr("Moyenne des durées complètes de synchronisation enregistrées dans les événements sync conservés. Ce n’est pas la latence réseau d’une requête.", "Mean full synchronization duration in retained sync events. This is not request network latency.")}</InfoTooltip></th><th>Dernier Sync</th>
                   <th>Statut</th>
                   <th>{tr("Derniers items", "Last items")}</th>
                 </tr>
@@ -785,17 +682,17 @@ function IndexersPanel({ refreshKey }) {
               <tbody>
                 {data.indexerDetails.map(ix => (
                   <tr key={ix.id}>
-                    <td style={{ fontWeight: 600 }}>{ix.name}</td>
+                    <td><SourcePill source={ix} /></td>
                     <td>
                       <span style={{ display: "inline-block", width: 8, height: 8, borderRadius: "50%", backgroundColor: ix.enabled ? "#22c55e" : "#94a3b8" }} />
                     </td>
-                    <td>{formatNumber(ix.releaseCount)}</td>
+                    <td>{formatNumber(ix.releaseCount)}</td><td>{ix.syncElapsedMs == null ? "—" : `${ix.syncElapsedMs} ms`}</td>
                     <td style={{ fontSize: 12, color: "var(--muted)" }}>
                       {ix.lastSyncAtTs ? new Date(ix.lastSyncAtTs * 1000).toLocaleString(getActiveUiLanguage()) : "-"}
                     </td>
                     <td>
-                      <span className={`status-badge status-badge--${ix.lastStatus === "ok" ? "ok" : ix.lastStatus === "error" ? "error" : "unknown"}`}>
-                        {ix.lastStatus || "-"}
+                      <span className={`status-badge status-badge--${!ix.enabled ? "unknown" : ix.lastStatus === "ok" ? "ok" : ix.lastStatus === "error" ? "error" : "unknown"}`}>
+                        {!ix.enabled ? tr("Désactivé", "Disabled") : ix.lastStatus === "error" ? tr("Erreur", "Error") : ix.lastStatus === "ok" ? "OK" : tr("Sans données", "No data")}
                       </span>
                     </td>
                     <td>{ix.lastItemCount || 0}</td>
@@ -812,7 +709,7 @@ function IndexersPanel({ refreshKey }) {
 
 /* ─────────────────────── PANEL: Providers ─────────────────────── */
 
-function ProvidersPanel({ refreshKey }) {
+function ProvidersPanel({ refreshKey, summary, overview }) {
   const [data, setData] = useState(null);
   const [externalProviders, setExternalProviders] = useState({ definitions: [], instances: [] });
   const [error, setError] = useState("");
@@ -858,8 +755,8 @@ function ProvidersPanel({ refreshKey }) {
 
   const providerData = providerKeys.map(p => ({
     provider: labels[p] || p.toUpperCase(),
-    calls: Number(data?.[p]?.calls || 0),
-    failures: Number(data?.[p]?.failures || 0),
+    calls: Number.isFinite(data?.[p]?.calls) ? data[p].calls : null,
+    failures: Number.isFinite(data?.[p]?.failures) ? data[p].failures : null,
     avgMs: Number(data?.[p]?.avgMs || 0),
   }));
   // In cursor mode _matchingByProvider is a list [{providerKey, matchedCount}]; in offset mode it's a dict {key: count}
@@ -870,28 +767,41 @@ function ProvidersPanel({ refreshKey }) {
     provider: labels[key] || key.toUpperCase(),
     matched: Number(matchingByProvider[key] || 0),
   }));
-  const failureData = providerData.map(p => ({ provider: p.provider, rate: p.calls > 0 ? (p.failures / p.calls) : 0 }));
+  const failureData = providerData.filter(p => p.calls > 0 && Number.isFinite(p.failures)).map(p => ({ provider: p.provider, rate: p.calls > 0 ? (p.failures / p.calls) : 0 }));
 
-  const totalCalls = providerData.reduce((s, p) => s + p.calls, 0);
-  const totalFails = providerData.reduce((s, p) => s + p.failures, 0);
-  const globalRate = totalCalls > 0 ? ((totalFails / totalCalls) * 100).toFixed(1) + '%' : '0%';
+  const totalCalls = providerData.every(p => Number.isFinite(p.calls)) ? providerData.reduce((s, p) => s + p.calls, 0) : null;
+  const totalFails = providerData.every(p => Number.isFinite(p.failures)) ? providerData.reduce((s, p) => s + p.failures, 0) : null;
+  const rate = percentage(totalFails, totalCalls);
+  const globalRate = rate == null ? "—" : `${rate}%`;
 
   return (
     <>
+      <section className="card statistics-overview">
+        <h2 className="card-title settings-label-info">{tr("Qualité des métadonnées", "Metadata quality")}<InfoTooltip label={tr("Périmètre et preuves", "Scope and evidence")}>{tr("État actuel de la bibliothèque, avec provenance historique non déduite. Les identités manuelles explicites et la réutilisation locale sont mesurables, mais pas le nombre de matchs automatiques V2 ni leur précision. Les causes des posters manquants ne sont pas enregistrées de manière exhaustive.", "Current library state; historical provenance is not inferred. Explicit manual identities and local reuse are measurable, but V2 automatic match counts and accuracy are not. Missing-poster causes are not recorded exhaustively.")}</InfoTooltip></h2>
+        <dl className="metric-tiles statistics-metrics">
+          <MetricCard title={tr("Couverture posters", "Poster coverage")} value={percentage(overview?.releasesWithPoster, overview?.releasesCount) == null ? "—" : `${percentage(overview.releasesWithPoster, overview.releasesCount)}%`} tone="success" />
+          <MetricCard title={tr("Posters manquants", "Missing posters")} value={displayCount(overview?.missingPosters)} tone="missing" />
+          <MetricCard title={tr("Identités manuelles (entités)", "Manual identities (entities)")} value={displayCount(overview?.matchingEvidence?.manualEntities)} help={tr("Entités encore liées à des releases avec un fournisseur et un identifiant manuel explicites. État actuel, pas un historique des actions ni un compteur garanti V2.", "Entities still linked to releases with explicit manual provider and ID. Current state, not an action history or guaranteed V2-only counter.")} />
+          <MetricCard title={tr("Réutilisation locale (releases)", "Local reuse (releases)")} value={displayCount(overview?.matchingEvidence?.localReuseReleases)} tone="reuse" help={tr("Releases possédant une preuve local_identity_reuse conservée. Ce compteur ne couvre pas toutes les formes de cache et de réutilisation.", "Releases with a retained local_identity_reuse record. This does not cover all caching and reuse mechanisms.")} />
+        </dl>
+      </section>
+      <CoverageTable rows={overview?.coverageByCategory} />
       {/* Metric cards */}
       <div className="card" style={{ padding: 20, marginBottom: 20 }}>
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 16 }}>
-          <MetricCard title="Total Appels" value={formatNumber(totalCalls)} />
-          <MetricCard title="Total échecs" value={formatNumber(totalFails)} color={totalFails > 0 ? "#ef4444" : undefined} />
-          <MetricCard title="Taux d'échec global" value={globalRate} color={totalFails > 0 ? "#f59e0b" : undefined} />
-        </div>
+        <dl className="metric-tiles statistics-metrics">
+          <MetricCard title={tr("Appels, tous fournisseurs", "Calls, all providers")} value={summary?.totalCalls == null ? "—" : formatNumber(summary.totalCalls)} help={tr("Compteurs cumulés persistés, sans période ni séparation V1/V2. Les graphiques ci-dessous portent sur les fournisseurs actifs.", "Persisted cumulative counters, without a time window or V1/V2 split. Charts below cover active providers.")} />
+          <MetricCard title={tr("Échecs, tous fournisseurs", "Failures, all providers")} value={summary?.totalFailures ?? "—"} />
+          <MetricCard title={tr("Appels, fournisseurs actifs", "Calls, active providers")} value={formatNumber(totalCalls)} />
+          <MetricCard title={tr("Échecs, fournisseurs actifs", "Failures, active providers")} value={formatNumber(totalFails)} tone="error" />
+          <MetricCard title={tr("Taux d’échec, fournisseurs actifs", "Failure rate, active providers")} value={globalRate} tone="error" />
+        </dl>
       </div>
 
       {/* Charts row */}
       <div className="card-row card-row-third system-mobile-full-row" style={{ marginBottom: 20 }}>
         <div className="card card-third system-mobile-full-card" style={{ padding: "12px 16px" }}>
           <div className="card-title" style={{ marginBottom: 12 }}>Appels API</div>
-          <HorizontalBarChart data={providerData} valueKey="calls" labelKey="provider" color="#5cb3ff" height={200} barGap={8} stretchBars />
+          <HorizontalBarChart data={providerData.filter(row => Number.isFinite(row.calls))} valueKey="calls" labelKey="provider" color="#5cb3ff" height={200} barGap={8} stretchBars />
         </div>
         <div className="card card-third system-mobile-full-card" style={{ padding: "12px 16px" }}>
           <div className="card-title" style={{ marginBottom: 12 }}>Taux d'échec</div>
@@ -899,42 +809,22 @@ function ProvidersPanel({ refreshKey }) {
         </div>
         <div className="card card-third system-mobile-full-card" style={{ padding: "12px 16px" }}>
           <div className="card-title" style={{ marginBottom: 12 }}>Temps de réponse moyen</div>
-          <HorizontalBarChart data={providerData} valueKey="avgMs" labelKey="provider" color="#22c55e" height={200} barGap={8} stretchBars />
+          <HorizontalBarChart data={providerData.filter(row => row.avgMs > 0)} valueKey="avgMs" labelKey="provider" color="#22c55e" height={200} barGap={8} stretchBars />
         </div>
       </div>
 
+      <section className="card statistics-overview">
+        <h2 className="card-title settings-label-info">{tr("Fournisseurs de métadonnées", "Metadata providers")}<InfoTooltip label={tr("Statistiques historiques", "Historical statistics")}>{tr("Cumuls persistés, moteurs V1/V2 non distingués. La latence fournie est une estimation historique (durée cumulée / tous les appels), pouvant inclure des appels non chronométrés. — indique une absence de mesure exploitable. Les limitations proviennent de l’état déjà en cache, sans test réseau.", "Persisted totals without V1/V2 separation. Latency is a historical estimate (accumulated duration / all calls), potentially including untimed calls. — means no usable measurement. Limits use cached availability without network probes.")}</InfoTooltip></h2>
+        <div className="statistics-table-wrap"><table className="stats-table"><thead><tr>{[tr("Fournisseur", "Provider"), tr("Appels", "Calls"), tr("Échecs", "Failures"), tr("Taux d’échec", "Failure rate"), tr("Latence estimée", "Estimated latency"), tr("État / limites", "Status / limits")].map(label => <th key={label}>{label}</th>)}</tr></thead><tbody>
+          {providerRows(data, externalProviders).map(row => <tr key={row.key}><th scope="row">{row.name}</th><td>{displayCount(row.calls)}</td><td>{displayCount(row.failures)}</td><td>{row.rate == null ? "—" : `${row.rate}%`}</td><td>{row.latency == null ? "—" : `${row.latency} ms`}</td><td>{row.enabled === false ? tr("Désactivé", "Disabled") : (row.availability ? tr(row.availability.fr, row.availability.en) : null) || (row.enabled ? tr("Actif", "Enabled") : tr("Non configuré", "Not configured"))}</td></tr>)}
+        </tbody></table></div>
+      </section>
       {/* Matching */}
       <div className="card" style={{ padding: "12px 16px", marginBottom: 20 }}>
-        <div className="card-title" style={{ marginBottom: 12 }}>Matching</div>
+        <div className="card-title settings-label-info" style={{ marginBottom: 12 }}>{tr("Attributions historiques", "Historical attributions")}<InfoTooltip label={tr("Moteurs non distingués", "Engines not separated")}>{tr("Associations enregistrées, sans séparation fiable V1/V2. Ni une mesure de précision, ni un compteur des décisions automatiques V2.", "Stored associations without reliable V1/V2 separation. Neither accuracy nor a count of V2 automatic decisions.")}</InfoTooltip></div>
         <HorizontalBarChart data={matchingData} valueKey="matched" labelKey="provider" color="#f59e0b" height={220} barGap={12} stretchBars />
       </div>
 
-      {/* Detail table */}
-      <div className="card" style={{ padding: 20 }}>
-        <div className="card-title" style={{ marginBottom: 16 }}>Détail Métadonnées</div>
-        <table className="stats-table">
-          <thead>
-            <tr>
-              <th>Provider</th>
-              <th>Appels</th>
-              <th>Échecs</th>
-              <th>Taux échec</th>
-              <th>{tr("Temps moyen", "Average time")}</th>
-            </tr>
-          </thead>
-          <tbody>
-            {providerData.map(p => (
-              <tr key={p.provider}>
-                <td style={{ fontWeight: 600 }}>{p.provider}</td>
-                <td>{formatNumber(p.calls)}</td>
-                <td style={{ color: p.failures > 0 ? "#ef4444" : undefined }}>{p.failures}</td>
-                <td>{p.calls > 0 ? ((p.failures / p.calls) * 100).toFixed(2) + '%' : '0%'}</td>
-                <td>{p.avgMs > 0 ? `${p.avgMs} ms` : '-'}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
     </>
   );
 }
@@ -959,7 +849,6 @@ function ReleasesPanel({ refreshKey }) {
   const donutData = (data.releasesByCategory || [])
     .slice()
     .sort((a, b) => (b.count || 0) - (a.count || 0))
-    .slice(0, 10)
     .map((category) => {
       const rawKey = category.key || category.categoryKey || "";
       const canonicalKey = normalizeCategoryGroupKey(rawKey);
@@ -975,20 +864,24 @@ function ReleasesPanel({ refreshKey }) {
         color: getCategoryColor(tokenKey),
       };
     });
-  const releaseColorByKey = new Map(donutData.map(item => [String(item.key || "").toLowerCase(), item.color]));
 
-  const sizeData = (data.sizeDistribution || []).filter(d => d.range !== "Inconnu");
-  const seedData = (data.seedersDistribution || []).filter(d => d.range !== "Inconnu");
+  const categorizedTotal = donutData.reduce((total, row) => total + row.value, 0);
+  if (Number.isFinite(data.releasesCount) && data.releasesCount > categorizedTotal)
+    donutData.push({ key: "__unlisted", label: tr("Autres / non classées", "Other / unclassified"), value: data.releasesCount - categorizedTotal, color: getCategoryColor("stats-unknown") });
+
+  const sizeData = (data.sizeDistribution || []);
+  const seedData = (data.seedersDistribution || []);
 
   return (
     <>
       {/* Metric cards */}
       <div className="card" style={{ padding: 20, marginBottom: 20 }}>
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 16 }}>
-          <MetricCard title="Total Releases" value={formatNumber(data.releasesCount || 0)} />
-          <MetricCard title="Avec Poster" value={formatNumber(data.withPoster || 0)} color="#22c55e" />
-          <MetricCard title="Sans Poster" value={formatNumber(data.missingPoster || 0)} color={data.missingPoster > 0 ? "#f59e0b" : "#22c55e"} />
-        </div>
+        <dl className="metric-tiles statistics-metrics">
+          <MetricCard title={tr("Couverture posters", "Poster coverage")} tone="success" value={percentage(data.withPoster, data.releasesCount) == null ? "—" : `${percentage(data.withPoster, data.releasesCount)}%`} help={tr("Part des releases disposant d’un poster, directement ou via leur entité média. Ce taux ne mesure pas la fiabilité de l’identification.", "Share of releases with a poster, directly or through their media entity. This does not measure identification accuracy.")} />
+          <MetricCard title={tr("Total Releases", "Total releases")} value={formatNumber(data.releasesCount)} />
+          <MetricCard title={tr("Avec Poster", "With poster")} value={formatNumber(data.withPoster)} tone="success" />
+          <MetricCard title={tr("Sans Poster", "Without poster")} value={formatNumber(data.missingPoster)} tone="missing" />
+        </dl>
       </div>
 
       {/* Donut + distributions */}
@@ -996,6 +889,7 @@ function ReleasesPanel({ refreshKey }) {
         <div className="card card-half system-mobile-full-card" style={{ padding: "12px 16px" }}>
           <div className="card-title" style={{ marginBottom: 16 }}>Top Catégories</div>
           <DonutChart data={donutData} size={190} thickness={36} />
+          <div className="statistics-category-links">{donutData.map(category => category.key === "__unlisted" ? <CategoryBubble key={category.key} unifiedKey="unknown" label={category.label} /> : <a key={category.key} href={`${import.meta.env.BASE_URL}library?categoryId=${encodeURIComponent(category.key)}`}><CategoryBubble unifiedKey={category.key} label={category.label} /></a>)}</div>
         </div>
         <div className="card card-half system-mobile-full-card" style={{ padding: "12px 16px" }}>
           <div className="card-title" style={{ marginBottom: 12 }}>Distribution par taille</div>
@@ -1018,7 +912,7 @@ function ReleasesPanel({ refreshKey }) {
               <thead>
                 <tr>
                   <th style={{ width: "45%" }}>Titre</th>
-                  <th>Catégorie</th>
+                  <th>{tr("Source", "Source")}</th><th>Catégorie</th>
                   <th>Grabs</th>
                   <th>Seeders</th>
                   <th>Taille</th>
@@ -1030,20 +924,13 @@ function ReleasesPanel({ refreshKey }) {
                   const categoryLabel = categoryKey
                     ? CATEGORY_GROUP_LABELS[categoryKey] || r.categoryLabel || r.categoryKey || "Autre"
                     : r.categoryLabel || r.categoryKey || "Autre";
-                  const categoryColor =
-                    releaseColorByKey.get(categoryKey) ||
-                    getCategoryColor(
-                      categoryKey
-                        ? STATS_TOKEN_BY_CANONICAL_CATEGORY[categoryKey] || "stats-unknown"
-                        : "stats-unknown"
-                    );
                   return (
                     <tr key={i}>
                       <td style={{ maxWidth: 300, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={r.title}>{r.title}</td>
-                      <td><span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}><span style={{ width: 8, height: 8, borderRadius: 2, backgroundColor: categoryColor, display: "inline-block" }} />{categoryLabel}</span></td>
+                      <td>{r.sourceId ? <SourcePill source={{ id: r.sourceId, name: r.sourceName, color: r.sourceColor }} /> : "—"}</td><td><CategoryBubble unifiedKey={categoryKey} label={categoryLabel} /></td>
                       <td style={{ fontWeight: 700, color: "var(--accent)" }}>{r.grabs}</td>
-                      <td>{r.seeders}</td>
-                      <td>{fmtBytes(r.sizeBytes)}</td>
+                      <td>{r.seedersKnown === false ? "—" : r.seeders}</td>
+                      <td>{r.sizeKnown === false ? "—" : r.sizeBytes === 0 ? "0 B" : fmtBytes(r.sizeBytes)}</td>
                     </tr>
                   );
                 })}
@@ -1060,7 +947,12 @@ function ReleasesPanel({ refreshKey }) {
 
 export default function SystemStatistics({ refreshKey = 0 }) {
   const [activeTab, setActiveTab] = useState('feedarr');
+  const [panels, setPanels] = useState({ feedarr: refreshKey });
+  useEffect(() => {
+    setPanels(current => current[activeTab] === refreshKey && current.feedarr === refreshKey ? current : { ...current, feedarr: refreshKey, [activeTab]: refreshKey });
+  }, [activeTab, refreshKey]);
   const [summary, setSummary] = useState(null);
+  const [overview, setOverview] = useState(null);
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -1071,39 +963,17 @@ export default function SystemStatistics({ refreshKey = 0 }) {
     })();
   }, [refreshKey]);
 
-  if (error) return <div className="card" style={{ color: "red", fontWeight: 700 }}>Erreur: {error}</div>;
 
   return (
     <section className="system-section">
-      {/* Tab buttons */}
-      <div className="card-row card-row-fourth" style={{ marginBottom: 0 }}>
-        <StatTab
-          id="feedarr" label="Feedarr" active={activeTab} onClick={setActiveTab}
-          value={summary?.version ?? '...'}
-          sub={summary ? fmtUptime(summary.uptimeSeconds) : null}
-        />
-        <StatTab
-          id="indexers" label="Fournisseurs" active={activeTab} onClick={setActiveTab}
-          value={summary ? `${summary.activeIndexers} actifs` : '...'}
-          sub={summary ? `${formatNumber(summary.totalQueries)} requêtes` : null}
-        />
-        <StatTab
-          id="providers" label="Métadonnées" active={activeTab} onClick={setActiveTab}
-          value={summary ? formatNumber(summary.totalCalls) : '...'}
-          sub={summary ? `${summary.totalFailures} échecs` : null}
-        />
-        <StatTab
-          id="releases" label="Releases" active={activeTab} onClick={setActiveTab}
-          value={summary ? formatNumber(summary.releasesCount) : '...'}
-          sub={summary ? `${summary.matchingPercent}% matchés` : null}
-        />
-      </div>
-
-      {/* Tab content */}
-      {activeTab === 'feedarr' && <FeedarrPanel refreshKey={refreshKey} />}
-      {activeTab === 'indexers' && <IndexersPanel refreshKey={refreshKey} />}
-      {activeTab === 'providers' && <ProvidersPanel refreshKey={refreshKey} />}
-      {activeTab === 'releases' && <ReleasesPanel refreshKey={refreshKey} />}
+      <SectionNavigation id="system-statistics" label={tr("Sections statistiques", "Statistics sections")} value={activeTab} onChange={setActiveTab}
+        sections={[{ id: "feedarr", label: tr("Général", "General") }, { id: "indexers", label: tr("Indexeurs", "Indexers") }, { id: "providers", label: tr("Métadonnées", "Metadata") }, { id: "releases", label: "Releases" }]} />
+      {error && <div className="errorbox" role="alert">{error}</div>}
+      {[
+        ["feedarr", FeedarrPanel], ["indexers", IndexersPanel], ["providers", ProvidersPanel], ["releases", ReleasesPanel],
+      ].map(([id, Panel]) => <div key={id} className="section-navigation-panel statistics-panel" role="tabpanel" id={`system-statistics-panel-${id}`} aria-labelledby={`system-statistics-tab-${id}`} hidden={activeTab !== id} tabIndex={0}>
+        {Object.hasOwn(panels, id) && React.createElement(Panel, { refreshKey: panels[id], summary, overview, onOverview: setOverview })}
+      </div>)}
     </section>
   );
 }

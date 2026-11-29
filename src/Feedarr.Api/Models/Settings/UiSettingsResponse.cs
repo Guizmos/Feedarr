@@ -26,6 +26,8 @@ public sealed class UiSettingsResponse : UiSettings
         BadgeInfo = settings.BadgeInfo;
         BadgeWarn = settings.BadgeWarn;
         BadgeError = settings.BadgeError;
+        BadgeDebug = settings.BadgeDebug;
+        BadgeTrace = settings.BadgeTrace;
         Theme = settings.Theme;
         AnimationsEnabled = settings.AnimationsEnabled;
         OnboardingDone = settings.OnboardingDone;

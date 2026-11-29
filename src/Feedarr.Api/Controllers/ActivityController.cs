@@ -33,6 +33,11 @@ public sealed class ActivityController : ControllerBase
         return Ok(_repo.List(safeLimit, sourceId, eventType, level, normalized));
     }
 
+    [HttpGet("logs")]
+    public IActionResult Logs([FromQuery] int page = 1, [FromQuery] int pageSize = 15,
+        [FromQuery] string? eventType = null, [FromQuery] string? level = null, [FromQuery] string? search = null)
+        => Ok(_repo.ListLogsPage(page, pageSize, eventType, level, search));
+
     // POST /api/activity/purge
     [HttpPost("purge")]
     public IActionResult Purge([FromQuery] string? scope)

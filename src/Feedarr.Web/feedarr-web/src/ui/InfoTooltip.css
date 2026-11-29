@@ -1,0 +1,12 @@
+.info-tooltip-trigger { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 24px; height: 24px; padding: 0; border: 0; border-radius: var(--radius); background: transparent; color: var(--muted); cursor: help; }
+.info-tooltip-trigger > span { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; width: 15px; height: 15px; border: 1px solid currentColor; border-radius: 50%; font: 600 11px/1 sans-serif; }
+.info-tooltip-trigger:hover { color: var(--text); }
+.info-tooltip-trigger:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.info-tooltip { position: fixed; z-index: 10000; box-sizing: border-box; width: max-content; max-width: min(320px, calc(100vw - 16px)); max-height: calc(100dvh - 16px); overflow: auto; padding: 10px 12px; border: 1px solid var(--panel-border); border-radius: var(--radius); background: var(--panel); color: var(--text); box-shadow: var(--panel-shadow); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; animation: info-tooltip-enter .15s ease; }
+@keyframes info-tooltip-enter { from { opacity: 0; } to { opacity: 1; } }
+:root[data-motion="off"] .info-tooltip { animation: none; }
+@media (prefers-reduced-motion: reduce) { .info-tooltip { animation: none; } }
+
+.settings-label-info { display: inline-flex; align-items: center; gap: 3px; min-width: 0; }
+.settings-label-info > label { margin-bottom: 0; }
+.field > .settings-label-info { margin-bottom: 6px; }

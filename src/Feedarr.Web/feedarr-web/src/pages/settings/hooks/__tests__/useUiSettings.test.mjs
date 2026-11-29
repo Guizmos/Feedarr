@@ -108,3 +108,19 @@ test("normalizeUiResponse keeps top-level ui fields and options", () => {
   assert.deepEqual(normalized.sourceOptions, [{ value: "1", label: "Main" }]);
   assert.deepEqual(normalized.categoryOptions, [{ value: "series", label: "Series", count: 3 }]);
 });
+
+test("diagnostic badge preferences default off, persist and participate in dirty tracking", async () => {
+  const defaults = buildUiPayload({});
+  assert.equal(defaults.badgeDebug, false); assert.equal(defaults.badgeTrace, false);
+  const value = buildUiPayload({ badgeInfo: true, badgeWarn: false, badgeError: true, badgeDebug: true, badgeTrace: true });
+  assert.deepEqual([...collectChangedUiKeys(value, buildUiPayload({ badgeInfo: true, badgeWarn: false, badgeError: true }))].sort(), ["ui.badgeDebug", "ui.badgeTrace"]);
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, request) => {
+    const body = JSON.parse(request.body);
+    assert.equal(body.badgeDebug, true); assert.equal(body.badgeTrace, true);
+    assert.equal(body.badgeInfo, true); assert.equal(body.badgeWarn, false); assert.equal(body.badgeError, true);
+    return Response.json(body);
+  };
+  try { const saved = await saveUiSettingsData(value); assert.equal(saved.ui.badgeDebug, true); assert.equal(saved.ui.badgeTrace, true); }
+  finally { globalThis.fetch = previousFetch; }
+});

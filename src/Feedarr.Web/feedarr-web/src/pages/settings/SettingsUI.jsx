@@ -1,4 +1,7 @@
-import React from "react";
+import { tr } from "../../app/uiText.js";
+import InfoTooltip from "../../ui/InfoTooltip.jsx";
+import React, { useState } from "react";
+import SectionNavigation from "../../ui/SectionNavigation.jsx";
 import ToggleSwitch from "../../ui/ToggleSwitch.jsx";
 import { LANGUAGE_OPTIONS } from "../../app/locale.js";
 
@@ -24,13 +27,12 @@ function SettingsRowCard({
   return (
     <div className={`indexer-card${pulseClass}`}>
       <div className="indexer-row indexer-row--settings">
-        <span className="indexer-title">{title}</span>
+        <span className="settings-label-info"><span className="indexer-title">{title}</span>{help && <InfoTooltip label={title}>{help}</InfoTooltip>}</span>
         <div className="indexer-actions">
           {status && <span className="indexer-status">{status}</span>}
           {control}
         </div>
       </div>
-      {help && <div className="settings-help">{help}</div>}
       {warning && <div className="settings-help" style={{ color: "#f59e0b" }}>{warning}</div>}
       {error && <div className="settings-help" style={{ color: "var(--danger, #ef4444)" }}>{error}</div>}
     </div>
@@ -48,6 +50,7 @@ export default function SettingsUI({
   appOptions,
   categoryOptions,
 }) {
+  const [section, setSection] = useState("ui");
   const pulseClass = (key) => {
     const kind = pulseKinds?.[key];
     return kind === "err" ? " pulse-err" : kind === "ok" ? " pulse-ok" : "";
@@ -64,13 +67,17 @@ export default function SettingsUI({
         </div>
       )}
 
+      <SectionNavigation id="settings-ui" label={tr("Sections Apparence", "Appearance sections")} value={section} onChange={setSection}
+        sections={[{ id: "ui", label: tr("Général", "General") }, { id: "logs", label: tr("Badges", "Badges") }, { id: "library", label: "Bibliothèque" }, { id: "filters", label: "Filtres" }]} />
+      <div className="section-navigation-panel" id="settings-ui-panel-ui" role="tabpanel" aria-labelledby="settings-ui-tab-ui" hidden={section !== "ui"} tabIndex={0}>
+        <div className="settings-grid">
       <div className="settings-card" id="language">
         <div className="settings-card__title">Language</div>
         <div className="indexer-list">
           <SettingsRowCard
             pulseClass={pulseClass("ui.mediaInfoLanguage")}
             title="Media Info Language"
-            help="Langue utilisee pour les infos media (TMDB: synopsis, titres, cast)."
+            help={tr("Langue des informations média : synopsis, titres et distribution.", "Language of media information: synopsis, titles and cast.")}
             warning="Rechargement du navigateur requis"
             error={fieldErrors?.mediaInfoLanguage}
             control={(
@@ -90,7 +97,7 @@ export default function SettingsUI({
           <SettingsRowCard
             pulseClass={pulseClass("ui.uiLanguage")}
             title="UI Language"
-            help="Langue de l'interface (formatage dates/heures et preference UI)."
+            help={tr("Langue de l’interface et du formatage des dates et heures.", "Language of the interface and date/time formatting.")}
             warning="Rechargement du navigateur requis"
             error={fieldErrors?.uiLanguage}
             control={(
@@ -198,8 +205,12 @@ export default function SettingsUI({
         </div>
       </div>
 
+        </div>
+      </div>
+      <div className="section-navigation-panel" id="settings-ui-panel-logs" role="tabpanel" aria-labelledby="settings-ui-tab-logs" hidden={section !== "logs"} tabIndex={0}>
+        <div className="settings-grid">
       <div className="settings-card" id="logs">
-        <div className="settings-card__title">Logs</div>
+        <div className="settings-card__title settings-label-info">{tr("Badges", "Badges")}<InfoTooltip label={tr("Badges des logs", "Log badges")}>{tr("Choisit les niveaux pris en compte dans le compteur de logs non lus. Ces préférences ne changent pas le niveau de journalisation.", "Chooses which levels contribute to the unread log counter. These preferences do not change the logging level.")}</InfoTooltip></div>
         <div className="indexer-list">
           <SettingsRowCard
             pulseClass={pulseClass("ui.badgeInfo")}
@@ -239,9 +250,39 @@ export default function SettingsUI({
               />
             )}
           />
+
+          <SettingsRowCard
+            pulseClass={pulseClass("ui.badgeDebug")}
+            title="Badge pour Debug"
+            status={toggleStatus(ui.badgeDebug)}
+            control={(
+              <ToggleSwitch
+                checked={ui.badgeDebug}
+                onIonChange={(e) => setUiField("badgeDebug", e.detail.checked)}
+                className="settings-toggle"
+              />
+            )}
+          />
+
+          <SettingsRowCard
+            pulseClass={pulseClass("ui.badgeTrace")}
+            title="Badge pour Trace"
+            status={toggleStatus(ui.badgeTrace)}
+            control={(
+              <ToggleSwitch
+                checked={ui.badgeTrace}
+                onIonChange={(e) => setUiField("badgeTrace", e.detail.checked)}
+                className="settings-toggle"
+              />
+            )}
+          />
         </div>
       </div>
 
+        </div>
+      </div>
+      <div className="section-navigation-panel" id="settings-ui-panel-library" role="tabpanel" aria-labelledby="settings-ui-tab-library" hidden={section !== "library"} tabIndex={0}>
+        <div className="settings-grid">
       <div className="settings-card" id="defaults">
         <div className="settings-card__title">Bibliothèque</div>
         <div className="indexer-list">
@@ -301,8 +342,12 @@ export default function SettingsUI({
         </div>
       </div>
 
+        </div>
+      </div>
+      <div className="section-navigation-panel" id="settings-ui-panel-filters" role="tabpanel" aria-labelledby="settings-ui-tab-filters" hidden={section !== "filters"} tabIndex={0}>
+        <div className="settings-grid">
       <div className="settings-card" id="filter-defaults">
-        <div className="settings-card__title">Filtre</div>
+        <div className="settings-card__title settings-label-info">Filtre<InfoTooltip label={tr("Filtres par défaut", "Default filters")}>{tr("Valeurs initiales des filtres de la bibliothèque. Vous pouvez ensuite modifier les filtres dans la bibliothèque.", "Initial library filter values. You can still change filters in the library.")}</InfoTooltip></div>
         <div className="indexer-list">
           <SettingsRowCard
             pulseClass={pulseClass("ui.defaultMaxAgeDays")}
@@ -416,6 +461,8 @@ export default function SettingsUI({
               </select>
             )}
           />
+        </div>
+      </div>
         </div>
       </div>
     </>

@@ -89,6 +89,8 @@ export default function useBadges({
           info: !!ui.badgeInfo,
           warn: !!ui.badgeWarn,
           error: !!ui.badgeError,
+          debug: !!ui.badgeDebug,
+          trace: !!ui.badgeTrace,
         }
       : null;
 
@@ -123,6 +125,8 @@ export default function useBadges({
           if (lvl === "info") return badgeLevels.info;
           if (lvl === "warn" || lvl === "warning") return badgeLevels.warn;
           if (lvl === "error") return badgeLevels.error;
+          if (lvl === "debug") return badgeLevels.debug;
+          if (lvl === "trace") return badgeLevels.trace;
           return false;
         }
         if (activityMode === "errorOnly") return lvl === "error";

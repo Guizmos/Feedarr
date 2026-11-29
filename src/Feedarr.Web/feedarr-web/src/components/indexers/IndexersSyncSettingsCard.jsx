@@ -1,3 +1,5 @@
+import { tr } from "../../app/uiText.js";
+import InfoTooltip from "../../ui/InfoTooltip.jsx";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiGet, apiPut } from "../../api/client.js";
 import Loader from "../../ui/Loader.jsx";
@@ -211,12 +213,7 @@ export default function IndexersSyncSettingsCard({ onStateChange, showSaveButton
 
           <div className={`indexer-card${pulseClass("general.rssPerCat")}`}>
             <div className="indexer-row indexer-row--settings">
-              <span
-                className="indexer-title"
-                title="Remplissage progressif par catégorie, purge des plus anciens."
-              >
-                Limite RSS par catégorie
-              </span>
+              <span className="settings-label-info"><span className="indexer-title">Limite RSS par catégorie</span><InfoTooltip label={tr("Limite RSS par catégorie", "RSS limit per category")}>{tr("Remplissage progressif par catégorie, purge des plus anciens.", "Fills each category progressively and purges the oldest entries.")}</InfoTooltip></span>
               <div className="indexer-actions">
                 <input
                   type="number"
@@ -230,17 +227,12 @@ export default function IndexersSyncSettingsCard({ onStateChange, showSaveButton
                 />
               </div>
             </div>
-            <div className="settings-help">Entre {RSS_PER_CAT.min} et {RSS_PER_CAT.max}. Remplissage progressif par catégorie, purge des plus anciens.</div>
+            <div className="settings-help">{tr("Entre", "Between")} {RSS_PER_CAT.min} {tr("et", "and")} {RSS_PER_CAT.max}.</div>
           </div>
 
           <div className={`indexer-card${pulseClass("general.rssGlobal")}`}>
             <div className="indexer-row indexer-row--settings">
-              <span
-                className="indexer-title"
-                title="Plafond global par source, purge des plus anciens."
-              >
-                Limite RSS globale (par source)
-              </span>
+              <span className="settings-label-info"><span className="indexer-title">Limite RSS globale (par source)</span><InfoTooltip label={tr("Limite RSS globale (par source)", "Overall RSS limit per source")}>{tr("Plafond global par source, purge des plus anciens.", "Overall limit per source; the oldest entries are purged.")}</InfoTooltip></span>
               <div className="indexer-actions">
                 <input
                   type="number"
@@ -254,7 +246,7 @@ export default function IndexersSyncSettingsCard({ onStateChange, showSaveButton
                 />
               </div>
             </div>
-            <div className="settings-help">Entre {RSS_GLOBAL.min} et {RSS_GLOBAL.max}. Plafond global par source (≥ limite par catégorie), purge des plus anciens.</div>
+            <div className="settings-help">{tr("Entre", "Between")} {RSS_GLOBAL.min} {tr("et", "and")} {RSS_GLOBAL.max}. {tr("Doit être ≥ à la limite par catégorie.", "Must be ≥ the per-category limit.")}</div>
           </div>
 
           {!isValid && (

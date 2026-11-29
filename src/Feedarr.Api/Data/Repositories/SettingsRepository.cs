@@ -17,7 +17,9 @@ public sealed class SettingsRepository
         bool HasTmdbApiKey,
         bool HasIgdbClientId,
         bool HasIgdbClientSecret,
-        bool HasAdvancedMaintenanceEnabled);
+        bool HasAdvancedMaintenanceEnabled,
+        bool BadgeDebug = false,
+        bool BadgeTrace = false);
 
     private readonly Db _db;
     private readonly IApiKeyProtectionService _keyProtection;
@@ -52,6 +54,19 @@ public sealed class SettingsRepository
         _keyProtection = keyProtection;
         _logger = logger;
     }
+
+    public LoggingSettings GetLogging()
+    {
+        try
+        {
+            var raw = GetRaw("logging");
+            var settings = raw is null ? new LoggingSettings() : JsonSerializer.Deserialize<LoggingSettings>(raw, JsonOpts) ?? new();
+            return Feedarr.Api.Services.RuntimeLogLevel.IsConfigurable(settings.MinimumLevel) ? settings : new();
+        }
+        catch (JsonException) { return new(); }
+    }
+
+    public void SaveLogging(LoggingSettings settings) => Upsert("logging", JsonSerializer.Serialize(settings, JsonOpts));
 
     // --------------------
     // GENERAL
@@ -133,6 +148,8 @@ public sealed class SettingsRepository
                 defaults.BadgeWarn = loaded.BadgeWarn;
             if (json.Contains("badgeError", StringComparison.OrdinalIgnoreCase))
                 defaults.BadgeError = loaded.BadgeError;
+            defaults.BadgeDebug = loaded.BadgeDebug;
+            defaults.BadgeTrace = loaded.BadgeTrace;
             if (json.Contains("theme", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(loaded.Theme))
                 defaults.Theme = loaded.Theme;
             if (json.Contains("animationsEnabled", StringComparison.OrdinalIgnoreCase))
@@ -551,6 +568,8 @@ public sealed class SettingsRepository
         var badgeInfo = UiSettings.BuildDefaults().BadgeInfo;
         var badgeWarn = UiSettings.BuildDefaults().BadgeWarn;
         var badgeError = UiSettings.BuildDefaults().BadgeError;
+        var badgeDebug = false;
+        var badgeTrace = false;
 
         if (byKey.TryGetValue("ui", out var uiJson) && !string.IsNullOrWhiteSpace(uiJson))
         {
@@ -565,6 +584,8 @@ public sealed class SettingsRepository
                         badgeWarn = loaded.BadgeWarn;
                     if (uiJson.Contains("badgeError", StringComparison.OrdinalIgnoreCase))
                         badgeError = loaded.BadgeError;
+                    badgeDebug = loaded.BadgeDebug;
+                    badgeTrace = loaded.BadgeTrace;
                 }
             }
             catch
@@ -623,6 +644,8 @@ public sealed class SettingsRepository
             BadgeInfo: badgeInfo,
             BadgeWarn: badgeWarn,
             BadgeError: badgeError,
+            BadgeDebug: badgeDebug,
+            BadgeTrace: badgeTrace,
             HasTmdbApiKey: hasTmdbApiKey,
             HasIgdbClientId: hasIgdbClientId,
             HasIgdbClientSecret: hasIgdbClientSecret,

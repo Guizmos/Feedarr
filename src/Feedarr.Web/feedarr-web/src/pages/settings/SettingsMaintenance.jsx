@@ -1,9 +1,12 @@
+import { tr } from "../../app/uiText.js";
+import InfoTooltip from "../../ui/InfoTooltip.jsx";
 import React, { useState } from "react";
+import SettingsLogging from "./SettingsLogging.jsx";
 import MatchingReplayPanel from "./MatchingReplayPanel.jsx";
 import HistoryRetentionMaintenance from "./HistoryRetentionMaintenance.jsx";
 import AutomaticHistoryMaintenance from "./AutomaticHistoryMaintenance.jsx";
 import Modal from "../../ui/Modal.jsx";
-import StatTab from "../../ui/StatTab.jsx";
+import SectionNavigation from "../../ui/SectionNavigation.jsx";
 import AppIcon from "../../ui/AppIcon.jsx";
 import { fmtBytes } from "./settingsUtils.js";
 import { getMaintenancePerformanceNotice, getVisibleMaintenanceProviderRows } from "./hooks/useMaintenanceSettings.js";
@@ -22,12 +25,12 @@ function BtnSpinner() {
   return <AppIcon name="progress_activity" className="iconbtn--spin" size={14} style={{ marginRight: 6, verticalAlign: "middle" }} />;
 }
 
-function ActionRow({ label, description, buttonLabel, loadingLabel, loading, disabled, onClick, result }) {
+function ActionRow({ label, description, keepDescriptionVisible = false, buttonLabel, loadingLabel, loading, disabled, onClick, result }) {
   return (
     <div className="indexer-card">
       <div className="indexer-row indexer-row--settings">
         <div>
-          <span className="indexer-title">{label}</span>
+          <span className="settings-label-info"><span className="indexer-title">{label}</span>{description && !keepDescriptionVisible && <InfoTooltip label={label}>{description}</InfoTooltip>}</span>
           {result && <div className="muted" style={{ fontSize: 12, marginTop: 4, color: "var(--success, #4caf50)" }}>{result}</div>}
         </div>
         <div className="indexer-actions">
@@ -37,7 +40,7 @@ function ActionRow({ label, description, buttonLabel, loadingLabel, loading, dis
           </button>
         </div>
       </div>
-      {description && <p className="settings-help">{description}</p>}
+      {description && keepDescriptionVisible && <p className="settings-help">{description}</p>}
     </div>
   );
 }
@@ -45,6 +48,7 @@ function ActionRow({ label, description, buttonLabel, loadingLabel, loading, dis
 function AdvancedSelectRow({
   title,
   hint,
+  keepHintVisible = false,
   value,
   onChange,
   options,
@@ -58,9 +62,10 @@ function AdvancedSelectRow({
     <div className={`indexer-card${pulseClass}${disabled ? " is-disabled" : ""}`}>
       <div className="indexer-row indexer-row--settings">
         <div>
-          <span className="indexer-title">
+          <span className="indexer-title settings-label-info">
             {title}
             {suffix && <span className="maintenance-advanced__suffix">{suffix}</span>}
+            {hint && !keepHintVisible && <InfoTooltip label={title}>{hint}</InfoTooltip>}
           </span>
         </div>
         <div className="indexer-actions">
@@ -74,7 +79,7 @@ function AdvancedSelectRow({
           </select>
         </div>
       </div>
-      {hint && <p className="settings-help">{hint}</p>}
+      {hint && keepHintVisible && <p className="settings-help">{hint}</p>}
       {error && <div className="settings-help" style={{ color: "var(--danger, #ef4444)" }}>{error}</div>}
     </div>
   );
@@ -98,11 +103,12 @@ const MANUAL_PROVIDER_ROWS = [
 ];
 
 const maintenanceTabs = [
-  ["general", "Général", "2 sections", "État et automatisation"],
-  ["database", "Base de données", "SQLite", "Stockage et optimisation"],
-  ["posters", "Posters", "Affiches locales", "Cache et nettoyage"],
-  ["history", "Historique", "Rétention", "Entités et cache"],
-  ["advanced", "Avancés", "Diagnostics", "Outils techniques"],
+  { id: "general", label: "Général", panelId: "settings-maintenance-panel-system" },
+  { id: "database", label: "Base de données", panelId: "settings-maintenance-panel-system" },
+  { id: "posters", label: "Posters" },
+  { id: "history", label: "Historique" },
+  { id: "logging", label: "Journalisation" },
+  { id: "advanced", label: "Avancés" },
 ];
 
 function MaintenanceCard({ title, children }) {
@@ -146,6 +152,7 @@ export default function SettingsMaintenance({
   duplicatesLoading, duplicatesResult, handleDetectDuplicates,
   duplicatesPurgeOpen, setDuplicatesPurgeOpen, duplicatesPurgeLoading, handlePurgeDuplicates,
   // Advanced maintenance settings
+  loggingSettings,
   maintenanceSettings,
   maintenanceSettingsLoaded,
   setMaintenanceSettings,
@@ -156,6 +163,7 @@ export default function SettingsMaintenance({
   restoreRecommendedDefaults,
 }) {
   const [activeTab, setActiveTab] = useState("general");
+  const [loggingOpened, setLoggingOpened] = useState(false);
   const [historyBusy, setHistoryBusy] = useState(false);
   const otherLoading = clearCacheLoading || purgeSelectiveLoading || vacuumLoading
     || cleanupPostersLoading || testProvidersLoading || reparseLoading
@@ -214,31 +222,33 @@ export default function SettingsMaintenance({
 
   return (
     <section className="system-section settings-grid">
-      <div className="card-row card-row-fourth" style={{ marginBottom: 0 }}>
-        {maintenanceTabs.map(([id, label, value, sub]) => (
-          <StatTab key={id} id={id} label={label} value={value} sub={sub} active={activeTab} onClick={setActiveTab} />
-        ))}
-      </div>
+      <SectionNavigation id="settings-maintenance" label="Sections Maintenance" sections={maintenanceTabs} value={activeTab}
+        onChange={value => { setActiveTab(value); if (value === "logging") setLoggingOpened(true); }} />
 
       <div className="settings-grid">
+        <div className="section-navigation-panel" id="settings-maintenance-panel-logging" role="tabpanel" aria-labelledby="settings-maintenance-tab-logging" hidden={activeTab !== "logging"} tabIndex={0}>
+          {loggingOpened && <SettingsLogging settings={loggingSettings} />}
+        </div>
+        <div className="section-navigation-panel settings-grid" role="tabpanel" id="settings-maintenance-panel-system" aria-labelledby={`settings-maintenance-tab-${activeTab === "database" ? "database" : "general"}`} hidden={activeTab !== "general" && activeTab !== "database"} tabIndex={0}>
         <AutomaticHistoryMaintenance
           panel={activeTab} databaseSize={stats?.dbSizeMB}
           settings={maintenanceSettings} initialSettings={initialMaintenanceSettings}
           settingsLoaded={maintenanceSettingsLoaded} setSettings={setMaintenanceSettings}
           disabled={anyLoading} saveError={maintenanceSaveError} fieldErrors={maintenanceFieldErrors}
         />
-        {activeTab === "database" && <MaintenanceCard title="Optimisation">
+        <div hidden={activeTab !== "database"}><MaintenanceCard title="Optimisation">
           <ActionRow
             label="Optimiser la base de données"
-            description="Lance un VACUUM pour récupérer de l’espace."
+            description={tr("Lance un VACUUM pour récupérer de l’espace.", "Runs VACUUM to reclaim disk space.")}
             loading={vacuumLoading}
             loadingLabel="Optimisation..."
             onClick={() => setVacuumOpen(true)}
             disabled={anyLoading}
             result={vacuumResult ? `${vacuumResult.dbSizeBefore} MB → ${vacuumResult.dbSizeAfter} MB (${vacuumResult.savedMB} MB récupérés)` : null}
           />
-        </MaintenanceCard>}
-        {activeTab === "posters" && <MaintenanceCard title="Stockage et nettoyage des posters">
+        </MaintenanceCard></div>
+        </div>
+        <div className="section-navigation-panel" id="settings-maintenance-panel-posters" role="tabpanel" aria-labelledby="settings-maintenance-tab-posters" hidden={activeTab !== "posters"} tabIndex={0}><MaintenanceCard title="Stockage et nettoyage des posters">
           <StatisticsRows loading={statsLoading} items={stats && [
             ["Posters en cache", `${stats.posterCount ?? 0} (${stats.posterSizeMB ?? 0} MB)`],
             ["Posters manquants", stats.missingPosterCount?.toLocaleString() ?? "0"],
@@ -246,6 +256,7 @@ export default function SettingsMaintenance({
           ]} />
           <ActionRow
             label="Supprimer tous les posters en cache"
+            keepDescriptionVisible
             description="Supprime les posters téléchargés localement."
             loading={clearCacheLoading}
             loadingLabel="Suppression..."
@@ -255,7 +266,8 @@ export default function SettingsMaintenance({
           {advancedEnabled && (
             <ActionRow
               label="Nettoyer posters orphelins"
-              description="Supprime les fichiers de posters non référencés en base"
+              keepDescriptionVisible
+            description="Supprime les fichiers de posters non référencés en base"
               loading={cleanupPostersLoading}
               loadingLabel="Nettoyage..."
               onClick={() => setCleanupPostersOpen(true)}
@@ -263,8 +275,8 @@ export default function SettingsMaintenance({
               result={cleanupPostersResult ? `${cleanupPostersResult.deleted} supprimés / ${cleanupPostersResult.scanned} scannés (${fmtBytes(cleanupPostersResult.freedBytes) || "0 B"} libérés)` : null}
             />
           )}
-        </MaintenanceCard>}
-        <div hidden={activeTab !== "history"}>
+        </MaintenanceCard></div>
+        <div className="section-navigation-panel" id="settings-maintenance-panel-history" role="tabpanel" aria-labelledby="settings-maintenance-tab-history" hidden={activeTab !== "history"} tabIndex={0}>
           <div className="settings-grid">
             <MaintenanceCard title="Historique et rétention">
               <StatisticsRows loading={statsLoading} items={stats && [
@@ -280,7 +292,8 @@ export default function SettingsMaintenance({
               {advancedEnabled && (
                 <ActionRow
                   label="Purger logs"
-                  description="Supprime les logs d'activité (tous, historique ou logs uniquement)"
+                  keepDescriptionVisible
+            description="Supprime les logs d'activité (tous, historique ou logs uniquement)"
                   loading={purgeSelectiveLoading}
                   loadingLabel="Suppression..."
                   onClick={() => setPurgeSelectiveOpen(true)}
@@ -291,7 +304,7 @@ export default function SettingsMaintenance({
             </MaintenanceCard>
           </div>
         </div>
-        <div hidden={activeTab !== "advanced"}>
+        <div className="section-navigation-panel" id="settings-maintenance-panel-advanced" role="tabpanel" aria-labelledby="settings-maintenance-tab-advanced" hidden={activeTab !== "advanced"} tabIndex={0}>
           <div className="settings-grid">
             <MaintenanceCard title="Diagnostics et opérations techniques">
               <StatisticsRows loading={statsLoading} items={stats && [
@@ -302,8 +315,7 @@ export default function SettingsMaintenance({
                 <div className="indexer-card">
                   <div className="indexer-row indexer-row--settings">
                     <div>
-                      <span className="indexer-title">Tester connectivité providers</span>
-                      <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>Vérifie la connexion TMDB, TvMaze, Fanart, IGDB</div>
+                      <span className="settings-label-info"><span className="indexer-title">Tester connectivité providers</span><InfoTooltip label={tr("Connectivité", "Connectivity")}>{tr("Vérifie la connexion TMDB, TvMaze, Fanart, IGDB", "Checks connectivity to TMDB, TvMaze, Fanart and IGDB.")}</InfoTooltip></span>
                       {testProvidersResults && (
                         <div style={{ marginTop: 6, display: "flex", gap: 12, flexWrap: "wrap" }}>
                           {testProvidersResults.map((r) => (
@@ -332,7 +344,7 @@ export default function SettingsMaintenance({
                 {/* 6. Re-parser les titres */}
                 <ActionRow
                   label="Re-parser les titres"
-                  description="Recalcule les métadonnées de toutes les releases (titre, saison, résolution...)"
+                  description={tr("Recalcule les métadonnées de toutes les releases (titre, saison, résolution...)", "Recalculates metadata for all releases: title, season, resolution and more.")}
                   loading={reparseLoading}
                   loadingLabel="Re-parsing..."
                   onClick={() => setReparseOpen(true)}
@@ -344,8 +356,7 @@ export default function SettingsMaintenance({
                 <div className="indexer-card">
                   <div className="indexer-row indexer-row--settings">
                     <div>
-                      <span className="indexer-title">Détecter les doublons</span>
-                      <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>Identifie et supprime les releases en double par source</div>
+                      <span className="settings-label-info"><span className="indexer-title">Détecter les doublons</span><InfoTooltip label={tr("Détection des doublons", "Duplicate detection")}>{tr("Identifie les releases en double par source. La suppression nécessite le bouton Purger et une confirmation.", "Finds duplicate releases per source. Deletion requires the Purge button and confirmation.")}</InfoTooltip></span>
                       {duplicatesResult && !duplicatesResult.purged && (
                         <div className="muted" style={{ fontSize: 12, marginTop: 4, color: "var(--warning, #ff9800)" }}>
                           {duplicatesResult.groupsFound} groupes, {duplicatesResult.duplicatesCount} doublons détectés
@@ -378,16 +389,15 @@ export default function SettingsMaintenance({
                 {maintenanceSaveError && <p className="settings-help" role="alert">{maintenanceSaveError}</p>}
                 <div className="indexer-card">
                   <div className="indexer-row indexer-row--settings">
-                    <span className="indexer-title">Valeurs recommandées</span>
+                    <span className="settings-label-info"><span className="indexer-title">Valeurs recommandées</span><InfoTooltip label={tr("Valeurs recommandées", "Recommended values")}>{tr("Rétablit les valeurs recommandées de maintenance. Des valeurs élevées peuvent augmenter la charge SQLite, réseau et disque. Enregistrez pour appliquer les modifications.", "Restores recommended maintenance values. Higher values may increase SQLite, network and disk load. Save to apply changes.")}</InfoTooltip></span>
                     <div className="indexer-actions">
                       <button className="btn" type="button" onClick={restoreRecommendedDefaults}>Restaurer</button>
                     </div>
                   </div>
-                  <p className="settings-help">Des valeurs élevées peuvent augmenter la charge SQLite, réseau et disque.</p>
                 </div>
                 <AdvancedSelectRow
                   title="Sync sources max concurrency"
-                  hint="Pilote directement la sync parallèle des sources déjà active côté backend."
+                  hint={tr("Pilote directement la sync parallèle des sources déjà active côté backend.", "Controls how many sources can synchronize in parallel.")}
                   value={maintenanceSettings.syncSourcesMaxConcurrency}
                   onChange={(e) => setMaintenanceSettings((current) => ({ ...current, syncSourcesMaxConcurrency: Number(e.target.value) }))}
                   options={[1, 2, 3, 4].map((value) => ({ value, label: String(value) }))}
@@ -398,7 +408,7 @@ export default function SettingsMaintenance({
 
                 <AdvancedSelectRow
                   title="Poster workers"
-                  hint="Valeur persistée pour les prochaines étapes, sans effet runtime pour l'instant."
+                  hint={tr("Valeur persistée pour les prochaines étapes, sans effet runtime pour l'instant.", "Saved for future steps; currently has no runtime effect.")}
                   value={maintenanceSettings.posterWorkers}
                   onChange={(e) => setMaintenanceSettings((current) => ({ ...current, posterWorkers: Number(e.target.value) }))}
                   options={[1, 2].map((value) => ({ value, label: String(value) }))}
@@ -409,7 +419,7 @@ export default function SettingsMaintenance({
 
                 <AdvancedSelectRow
                   title="Rate-limit providers"
-                  hint="Mode simple global pour préparer les limiteurs par provider."
+                  hint={tr("Mode simple global pour préparer les limiteurs par provider.", "Global mode preparing provider-specific rate limits.")}
                   value={maintenanceSettings.providerRateLimitMode}
                   onChange={(e) => setMaintenanceSettings((current) => ({ ...current, providerRateLimitMode: e.target.value }))}
                   options={[
@@ -453,7 +463,7 @@ export default function SettingsMaintenance({
 
                 <AdvancedSelectRow
                   title="Sync run timeout minutes"
-                  hint="Préparation du budget global de sync. Persisté maintenant, appliqué plus tard."
+                  hint={tr("Préparation du budget global de sync. Persisté maintenant, appliqué plus tard.", "Prepares the overall synchronization budget. Saved now, applied later.")}
                   value={maintenanceSettings.syncRunTimeoutMinutes}
                   onChange={(e) => setMaintenanceSettings((current) => ({ ...current, syncRunTimeoutMinutes: Number(e.target.value) }))}
                   options={[3, 5, 10, 15, 20, 25, 30].map((value) => ({ value, label: String(value) }))}

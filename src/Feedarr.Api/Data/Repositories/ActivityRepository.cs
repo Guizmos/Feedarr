@@ -9,16 +9,40 @@ namespace Feedarr.Api.Data.Repositories;
 public sealed class ActivityRepository
 {
     private readonly Db _db;
+    private readonly Feedarr.Api.Services.RuntimeLogLevel? _levels;
     private readonly Feedarr.Api.Services.BadgeSignal _signal;
 
-    public ActivityRepository(Db db, Feedarr.Api.Services.BadgeSignal signal)
+    public ActivityRepository(Db db, Feedarr.Api.Services.BadgeSignal signal, Feedarr.Api.Services.RuntimeLogLevel? levels = null)
     {
         _db = db;
+        _levels = levels;
         _signal = signal;
+    }
+
+    // Separate retention contract: neither general retention nor sync history is involved.
+    public void WriteDiagnostics(IReadOnlyList<Feedarr.Api.Services.Diagnostics.DiagnosticRecord> batch, long now)
+    {
+        if (batch.Count > 50) throw new ArgumentOutOfRangeException(nameof(batch));
+        using var conn = _db.Open();
+        conn.DefaultTimeout = 1;
+        conn.Execute("PRAGMA busy_timeout=100;");
+        using var tx = conn.BeginTransaction();
+        conn.Execute("DELETE FROM activity_log WHERE id IN (SELECT id FROM activity_log WHERE event_type='diagnostic' AND created_at_ts < @cutoff ORDER BY created_at_ts,id LIMIT 250)", new { cutoff = now - 7 * 86400 }, tx);
+        var count = conn.ExecuteScalar<int>("SELECT count(*) FROM activity_log WHERE event_type='diagnostic'", transaction: tx);
+        var remove = Math.Min(250, Math.Max(0, count + batch.Count - 10000));
+        if (remove > 0) conn.Execute("DELETE FROM activity_log WHERE id IN (SELECT id FROM activity_log WHERE event_type='diagnostic' ORDER BY created_at_ts,id LIMIT @remove)", new { remove }, tx);
+        if (count - remove + batch.Count <= 10000)
+            foreach (var item in batch)
+                if (item.Timestamp >= now - 7 * 86400)
+                    conn.Execute("INSERT INTO activity_log(level,event_type,message,data_json,created_at_ts) VALUES(@Level,'diagnostic',@Message,@Data,@Timestamp)", item, tx);
+        tx.Commit();
     }
 
     public void Add(long? sourceId, string level, string eventType, string message, string? dataJson = null)
     {
+        // Sync is the durable history contract, not a technical log-level filter.
+        if (_levels is not null && !string.Equals(eventType, "sync", StringComparison.OrdinalIgnoreCase) &&
+            !_levels.IsEnabled(Feedarr.Api.Services.RuntimeLogLevel.Parse(level))) return;
         using var conn = _db.Open();
         var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
@@ -98,6 +122,50 @@ public sealed class ActivityRepository
         return rows.Select(MapToDynamic).ToList();
     }
 
+    public object ListLogsPage(int page = 1, int pageSize = 15, string? eventType = null, string? level = null, string? search = null)
+    {
+        pageSize = Math.Clamp(pageSize, 1, 200);
+        var where = new List<string> { "(event_type IS NULL OR lower(event_type) <> 'sync')" };
+        var args = new DynamicParameters();
+        if (!string.IsNullOrWhiteSpace(eventType))
+        {
+            where.Add("lower(event_type) = lower(@eventType)"); args.Add("eventType", eventType.Trim());
+        }
+        if (!string.IsNullOrWhiteSpace(level))
+        {
+            var aliases = Feedarr.Api.Services.RuntimeLogLevel.Parse(level) switch
+            {
+                Microsoft.Extensions.Logging.LogLevel.Information => new[] { "info", "information" },
+                Microsoft.Extensions.Logging.LogLevel.Warning => new[] { "warn", "warning" },
+                Microsoft.Extensions.Logging.LogLevel.Error => new[] { "error", "critical", "fatal" },
+                _ => new[] { level.Trim().ToLowerInvariant() }
+            };
+            where.Add("lower(level) IN @levels"); args.Add("levels", aliases);
+        }
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var term = search.Trim();
+            if (term.Length > 200) term = term[..200];
+            args.Add("search", "%" + term.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_") + "%");
+            where.Add("(message LIKE @search ESCAPE '\\' OR data_json LIKE @search ESCAPE '\\' OR event_type LIKE @search ESCAPE '\\' OR CAST(id AS TEXT) LIKE @search ESCAPE '\\' OR CAST(source_id AS TEXT) LIKE @search ESCAPE '\\')");
+        }
+        using var conn = _db.Open();
+        using var transaction = conn.BeginTransaction(deferred: true);
+        var condition = string.Join(" AND ", where);
+        var total = conn.ExecuteScalar<long>($"SELECT count(*) FROM activity_log WHERE {condition}", args, transaction);
+        var totalPages = Math.Max(1L, (total + pageSize - 1) / pageSize);
+        var currentPage = (int)Math.Min(Math.Max(1, page), Math.Min(int.MaxValue, totalPages));
+        args.Add("limit", pageSize); args.Add("offset", (long)(currentPage - 1) * pageSize);
+        var rows = conn.Query<ActivityLogRow>($"""
+            SELECT id, source_id AS sourceId, level, event_type AS eventType, message,
+                   data_json AS dataJson, created_at_ts AS createdAt
+            FROM activity_log WHERE {condition}
+            ORDER BY created_at_ts DESC, id DESC LIMIT @limit OFFSET @offset
+            """, args, transaction).ToList();
+        transaction.Commit();
+        return new { items = rows.Select(MapToDynamic).ToList(), total, page = currentPage, pageSize };
+    }
+
     public void PurgeAll()
     {
         using var conn = _db.Open();
@@ -161,7 +229,9 @@ public sealed class ActivityRepository
         int limit,
         bool includeInfo,
         bool includeWarn,
-        bool includeError)
+        bool includeError,
+        bool includeDebug = false,
+        bool includeTrace = false)
     {
         using var conn = _db.Open();
         var safeSinceTs = Math.Max(0L, sinceTs);
@@ -186,6 +256,8 @@ public sealed class ActivityRepository
                      (@includeInfo = 1 AND lvl = 'info')
                      OR (@includeWarn = 1 AND (lvl = 'warn' OR lvl = 'warning'))
                      OR (@includeError = 1 AND lvl = 'error')
+                     OR (@includeDebug = 1 AND lvl = 'debug')
+                     OR (@includeTrace = 1 AND lvl = 'trace')
                    )
                   THEN 1
                   ELSE 0
@@ -217,7 +289,9 @@ public sealed class ActivityRepository
                 sinceTs = safeSinceTs,
                 includeInfo = includeInfo ? 1 : 0,
                 includeWarn = includeWarn ? 1 : 0,
-                includeError = includeError ? 1 : 0
+                includeError = includeError ? 1 : 0,
+                includeDebug = includeDebug ? 1 : 0,
+                includeTrace = includeTrace ? 1 : 0
             });
 
         if (row is null)

@@ -763,6 +763,9 @@ public sealed partial class PosterFetchService
         {
             LogActivity(null, "info", "poster_fetch", "Poster set manually (TMDB)", new
             {
+                provider = ExternalProviderKeys.Tmdb,
+                operation = "manual_match",
+                outcome = "success",
                 releaseId = id,
                 tmdbId,
                 posterPath,
@@ -798,6 +801,9 @@ public sealed partial class PosterFetchService
         {
             LogActivity(null, "info", "poster_fetch", "Poster set manually (IGDB)", new
             {
+                provider = ExternalProviderKeys.Igdb,
+                operation = "manual_match",
+                outcome = "success",
                 releaseId = id,
                 igdbId,
                 coverUrl,
@@ -831,7 +837,7 @@ public sealed partial class PosterFetchService
         PosterAudit.UpdateAttemptSuccess(_releases, id, "rawg", rawgId.ToString(CultureInfo.InvariantCulture), null, null, hash);
 
         if (logSingle)
-            LogActivity(null, "info", "poster_fetch", "Poster set manually (RAWG)", new { releaseId = id, rawgId, coverUrl, posterFile = file });
+            LogActivity(null, "info", "poster_fetch", "Poster set manually (RAWG)", new { provider = ExternalProviderKeys.Rawg, operation = "manual_match", outcome = "success", releaseId = id, rawgId, coverUrl, posterFile = file });
 
         return $"/api/posters/release/{id}?v={DateTimeOffset.UtcNow.ToUnixTimeSeconds()}";
     }
@@ -887,6 +893,9 @@ public sealed partial class PosterFetchService
         {
             LogActivity(null, "info", "poster_fetch", "Poster set manually (TheAudioDB)", new
             {
+                provider = ExternalProviderKeys.TheAudioDb,
+                operation = "manual_match",
+                outcome = "success",
                 releaseId = id,
                 providerId = providerId?.Trim(),
                 posterUrl,
@@ -932,6 +941,9 @@ public sealed partial class PosterFetchService
         {
             LogActivity(null, "info", "poster_fetch", "Poster set manually (Google Books)", new
             {
+                provider = ExternalProviderKeys.GoogleBooks,
+                operation = "manual_match",
+                outcome = "success",
                 releaseId = id,
                 providerId = providerId?.Trim(),
                 posterUrl,
@@ -976,6 +988,9 @@ public sealed partial class PosterFetchService
         {
             LogActivity(null, "info", "poster_fetch", "Poster set manually (Open Library)", new
             {
+                provider = ExternalProviderKeys.OpenLibrary,
+                operation = "manual_match",
+                outcome = "success",
                 releaseId = id,
                 providerId = providerId?.Trim(),
                 posterUrl,
@@ -1021,6 +1036,9 @@ public sealed partial class PosterFetchService
         {
             LogActivity(null, "info", "poster_fetch", "Poster set manually (ComicVine)", new
             {
+                provider = ExternalProviderKeys.ComicVine,
+                operation = "manual_match",
+                outcome = "success",
                 releaseId = id,
                 providerId = providerId?.Trim(),
                 posterUrl,
@@ -1067,6 +1085,9 @@ public sealed partial class PosterFetchService
         {
             LogActivity(null, "info", "poster_fetch", "Poster set manually (MusicBrainz)", new
             {
+                provider = ExternalProviderKeys.MusicBrainz,
+                operation = "manual_match",
+                outcome = "success",
                 releaseId = id,
                 providerId = providerId?.Trim(),
                 posterUrl,

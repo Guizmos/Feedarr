@@ -1,3 +1,4 @@
+import InfoTooltip from "../../ui/InfoTooltip.jsx";
 import React, { useMemo, useState } from "react";
 import Modal from "../../ui/Modal.jsx";
 import ItemRow, { CategoryBubble } from "../../ui/ItemRow.jsx";
@@ -261,7 +262,7 @@ export default function ExternalProviderInstancesSection({
               </div>
 
               <div className="field" style={{ marginBottom: 12 }}>
-                <label className="muted">{tr("Base URL (optionnel)", "Base URL (optional)")}</label>
+                <div className="settings-label-info"><label className="muted">{tr("Base URL (optionnel)", "Base URL (optional)")}</label><InfoTooltip label={tr("Adresse du service", "Service address")}>{tr("Adresse personnalisée du service de métadonnées, par exemple derrière un proxy. Ce champ est facultatif.", "Custom metadata service address, for example behind a proxy. This field is optional.")}</InfoTooltip></div>
                 <input
                   type="text"
                   value={externalModalBaseUrl}

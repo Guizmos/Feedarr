@@ -47,3 +47,21 @@ test("failed loads and invalid retention never overwrite saved settings", async 
     assert.equal(h.writes.length, 0); assert.ok(h.render().fieldErrors.technicalLogRetentionDays);
   } finally { h.cleanup(); }
 });
+
+test("central Save persists maintenance and logging independently with the same confirmation pulses", async () => {
+  const h = harness(async path => path.endsWith("/logging") ? { minimumLevel: "Information" } : {});
+  try {
+    await h.render().loadMaintenanceSettings();
+    h.render().logging.onChange("Error");
+    h.render().setMaintenanceSettings(current => ({ ...current, technicalLogRetentionDays: 120 }));
+    assert.equal(h.render().isDirty, true);
+    const keys = await h.render().saveMaintenanceSettings();
+    assert.equal(h.writes.length, 2);
+    assert.equal(h.writes[0][0], "/api/settings/maintenance");
+    assert.equal(h.writes[1][0], "/api/settings/logging");
+    assert.deepEqual(h.writes[1][1], { minimumLevel: "Error" });
+    assert.ok(keys.has("logging.minimumLevel"));
+    assert.equal(h.render().logging.pulse, "ok"); assert.equal(h.render().isDirty, false);
+    assert.equal(Object.values(h.render().pulseKinds).every(kind => kind === "ok"), true);
+  } finally { h.cleanup(); }
+});

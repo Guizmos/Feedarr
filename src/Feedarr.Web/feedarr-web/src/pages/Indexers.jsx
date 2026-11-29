@@ -1,3 +1,4 @@
+import InfoTooltip from "../ui/InfoTooltip.jsx";
 import { findPersistedIntegration } from "../utils/persistedIntegration.js";
 import { isSsrfBlocked, integrationSaveErrorMessage } from "../utils/ssrfErrors.js";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -938,15 +939,12 @@ export default function Indexers() {
 
               {isAdding && isManualIndexer && (
                 <div className="field">
-                  <label className="muted">Torznab URL</label>
+                  <div className="settings-label-info"><label className="muted">Torznab URL</label><InfoTooltip label={tr("Torznab URL", "Torznab URL")}>{tr("Dans Jackett/Prowlarr, utilisez « Copy Torznab Feed » et collez l’URL complète.", "In Jackett/Prowlarr, use \u201cCopy Torznab Feed\u201d and paste the complete URL.")}</InfoTooltip></div>
                   <input
                     value={torznabUrl}
                     onChange={(e) => setTorznabUrl(e.target.value)}
                     placeholder="Colle l'URL Copy Torznab Feed"
                   />
-                  <span className="field-hint">
-                    Depuis Jackett/Prowlarr, utilise "Copy Torznab Feed", puis colle l'URL complète.
-                  </span>
                 </div>
               )}
 
@@ -1036,7 +1034,7 @@ export default function Indexers() {
             <div className="field" style={{ gridColumn: "1 / -1" }}>
               <div className="advanced-fields">
                 <div className="field">
-                  <label className="muted">Torznab URL</label>
+                  <div className="settings-label-info"><label className="muted">Torznab URL</label><InfoTooltip label={tr("Torznab URL", "Torznab URL")}>{tr("Dans Jackett/Prowlarr, utilisez « Copy Torznab Feed » et collez l’URL complète.", "In Jackett/Prowlarr, use \u201cCopy Torznab Feed\u201d and paste the complete URL.")}</InfoTooltip></div>
                   <input
                     value={torznabUrl}
                     onChange={(e) => setTorznabUrl(e.target.value)}
