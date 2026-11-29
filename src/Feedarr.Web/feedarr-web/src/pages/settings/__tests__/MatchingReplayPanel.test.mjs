@@ -5,13 +5,21 @@ import { fileURLToPath } from "node:url";
 
 const built = await build({
   entryPoints: [fileURLToPath(new URL("../MatchingReplayPanel.jsx", import.meta.url))],
-  bundle: true, platform: "node", format: "esm", write: false,
+  bundle: true, platform: "node", format: "esm", write: false, loader: { ".css": "empty" },
   plugins: [{ name: "matching-panel", setup(b) {
+    b.onResolve({ filter: /ui\/InfoTooltip\.jsx$/ }, () => ({ path: "tooltip", namespace: "tooltip" }));
+    b.onLoad({ filter: /.*/, namespace: "tooltip" }, () => ({
+      contents: "export default ({label,children})=>({type:'tooltip',props:{label},children:[children]});",
+    }));
+    b.onResolve({ filter: /ui\/AppIcon\.jsx$/ }, () => ({ path: "icon", namespace: "icon" }));
+    b.onLoad({ filter: /.*/, namespace: "icon" }, () => ({
+      contents: "export default ()=>null;",
+    }));
     b.onResolve({ filter: /^react$/ }, () => ({ path: "react", namespace: "test" }));
     b.onResolve({ filter: /api\/client\.js$/ }, () => ({ path: "api", namespace: "test" }));
     b.onLoad({ filter: /.*/, namespace: "test" }, a => ({ contents: a.path === "api"
       ? "export const apiGet=(...a)=>globalThis.__matchingUi.get(...a);export const apiPost=(...a)=>globalThis.__matchingUi.post(...a);"
-      : `const React={createElement:(type,props,...children)=>({type,props:props||{},children})};export default React;
+      : `const React={Fragment:'fragment',createElement:(type,props,...children)=>({type,props:props||{},children})};export default React;
          export function useState(v){const s=globalThis.__matchingUi,i=s.index++;if(!(i in s.values))s.values[i]=v;return[s.values[i],v=>{s.values[i]=v;}];}
          export function useRef(v){const s=globalThis.__matchingUi,i=s.index++;if(!(i in s.values))s.values[i]={current:v};return s.values[i];}
          export const useCallback=f=>f;export const useEffect=f=>globalThis.__matchingUi.effects.push(f);` }));

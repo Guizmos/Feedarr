@@ -7,7 +7,7 @@ import { JSDOM } from "jsdom";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { defaultMaintenanceSettings } from "../hooks/useMaintenanceSettings.js";
-const result = await build({ entryPoints: [fileURLToPath(new URL("../SettingsMaintenance.jsx", import.meta.url))], bundle: true, platform: "node", format: "esm", write: false,
+const result = await build({ entryPoints: [fileURLToPath(new URL("../SettingsMaintenance.jsx", import.meta.url))], bundle: true, platform: "node", format: "esm", write: false, loader: { ".css": "empty" },
   plugins: [{ name: "real-react", setup(b) {
     b.onResolve({ filter: /^(?:react(?:-dom)?(?:\/.*)?|lucide-react)$/ }, args => ({ path: import.meta.resolve(args.path), external: true }));
   } }], });
@@ -15,8 +15,8 @@ const { default: Page } = await import(`data:text/javascript;base64,${Buffer.fro
 test("Maintenance starts on Général with the Statistics navigation", () => {
   const html = renderToStaticMarkup(React.createElement(Page, { maintenanceSettings: defaultMaintenanceSettings, initialMaintenanceSettings: defaultMaintenanceSettings, maintenanceSettingsLoaded: true }));
   assert.match(html, /État de la maintenance/);
-  assert.match(html, /stat-tab--active"[^>]*aria-pressed="true" aria-label="Général"/);
-  assert.equal((html.match(/aria-pressed=/g) || []).length, 5);
+  assert.match(html, /id="settings-maintenance-tab-general"[^>]*aria-selected="true"/);
+  assert.equal((html.match(/role="tab"/g) || []).length, 6);
   assert.match(html, /maintenance-status__options/);
   assert.doesNotMatch(html, /type="checkbox"[^>]*checked=""/);
 });
@@ -51,7 +51,7 @@ test("each tab exposes its own operations and preserves an analysis while naviga
       initialMaintenanceSettings: defaultMaintenanceSettings,
       maintenanceSettingsLoaded: true,
     })));
-    assert.equal(visible("Général").getAttribute("aria-pressed"), "true");
+    assert.equal(visible("Général").getAttribute("aria-selected"), "true");
     assert.equal(visible("Analyser sans supprimer"), undefined);
     await click("Base de données");
     assert.match(container.querySelector('[aria-labelledby="maintenance-sqlite-title"]').textContent, /Journal WAL/);

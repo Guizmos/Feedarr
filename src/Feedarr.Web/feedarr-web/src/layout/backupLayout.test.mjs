@@ -130,14 +130,14 @@ test("Maintenance navigation preserves analysis state and advanced toggles do no
     await act(async () => resolveSettings(json({ maintenanceAdvancedOptionsEnabled: false })));
     await f.click("Options avancées");
     assert.ok(hidden()); assert.equal(calls.length, 0);
-    const openHistory = () => act(async () => document.querySelector(".stat-tab:nth-child(4)").click());
+    const openHistory = () => act(async () => document.querySelector("#settings-maintenance-tab-history").click());
     await openHistory();
     assert.equal(findCard(), card); assert.ok(!hidden());
     const action = [...card.querySelectorAll("button")].find(button => button.textContent === "Analyser sans supprimer");
     assert.ok(action.closest(".indexer-actions")); assert.ok(action.closest(".indexer-row--settings"));
     await f.click("Analyser sans supprimer"); await f.waitFor(() => !!resolveAnalysis);
     assert.equal(calls.length, 1); assert.equal(calls[0].init.method || "GET", "GET");
-    await act(async () => document.querySelector('.stat-tab[aria-label="Général"]').click());
+    await act(async () => document.querySelector('#settings-maintenance-tab-general').click());
     await f.click("Options avancées");
     assert.ok(hidden()); assert.equal(calls.length, 1);
     await act(async () => resolveAnalysis(json({ entityCandidates: 7, entityBatchCandidates: 2, dryRun: true, errors: 0, protectionReasons: {} })));
