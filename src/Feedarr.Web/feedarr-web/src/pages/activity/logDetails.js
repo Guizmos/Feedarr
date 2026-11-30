@@ -3,7 +3,7 @@ export function parseLogData(value) {
   try { return JSON.parse(value); } catch { return value; }
 }
 export function normalizeLogLevel(value) {
-  const level = String(value || "").toLowerCase();
+  const level = String(value || "").trim().toLowerCase();
   return ({ information: "info", warning: "warn", critical: "error", fatal: "error" })[level] || level || "info";
 }
 export function formatLogDetails(entry) {

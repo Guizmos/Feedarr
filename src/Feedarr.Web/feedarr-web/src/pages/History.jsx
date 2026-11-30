@@ -332,6 +332,7 @@ export default function History() {
           <div className="muted">{tr("Requêtes et synchronisations", "Requests and synchronizations")}</div>
         </div>
       </div>
+      <div className="pagehead__divider" />
 
       {loading && <Loader label={tr("Chargement de l'historique...", "Loading history...")} />}
 

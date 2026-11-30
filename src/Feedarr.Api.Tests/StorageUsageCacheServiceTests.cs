@@ -30,6 +30,8 @@ public sealed class StorageUsageCacheServiceTests
                 return new StorageUsageSnapshot(10, 1, 1, 20, 0, 0);
             });
 
+        Assert.Null(service.GetLastObservation());
+        Assert.Equal(0, scanCount);
         var first = service.GetSnapshotAsync();
         var second = service.GetSnapshotAsync();
 
@@ -38,6 +40,11 @@ public sealed class StorageUsageCacheServiceTests
         Assert.Equal(1, scanCount);
         Assert.Equal(10, first.Result.DatabaseBytes);
         Assert.Equal(10, second.Result.DatabaseBytes);
+        var observation = service.GetLastObservation();
+        Assert.NotNull(observation);
+        Assert.Equal(20, observation.Snapshot.PostersBytes);
+        Assert.Equal(observation, service.GetLastObservation());
+        Assert.Equal(1, scanCount);
     }
 
     [Fact]

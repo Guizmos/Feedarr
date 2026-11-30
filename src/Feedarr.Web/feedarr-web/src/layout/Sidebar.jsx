@@ -6,7 +6,7 @@ import useTasks from "../hooks/useTasks.js";
 import AppIcon from "../ui/AppIcon.jsx";
 import NotificationBadge from "../ui/NotificationBadge.jsx";
 
-function Item({ to, icon, label, badge, end = true, onNavigate, forceActive = false, animateOnIncrease = false }) {
+function Item({ to, icon, label, badge, end = true, onNavigate, forceActive = false, animateOnIncrease = false, onToggle, expanded, controls }) {
   const normalized =
     badge && typeof badge === "object"
       ? badge
@@ -40,23 +40,27 @@ function Item({ to, icon, label, badge, end = true, onNavigate, forceActive = fa
     if (bumpTimerRef.current) clearTimeout(bumpTimerRef.current);
   }, []);
 
-  return (
-    <NavLink
-      to={to}
-      className={({ isActive }) => "snav__item" + (isActive || forceActive ? " is-active" : "")}
-      end={end}
-      onClick={onNavigate}
-    >
+  const content = <>
       <AppIcon name={icon} className="snav__icon" />
       <span className="snav__label">{label}</span>
-
       <NotificationBadge
         value={badgeValue}
         tone={badgeTone}
         baseClass="snav__badge"
         extraClass={isBumping ? "snav__badge--pulse" : undefined}
       />
-    </NavLink>
+  </>;
+  if (onToggle) return <button type="button" className={`snav__item snav__group${forceActive ? " is-active" : ""}`}
+    aria-expanded={expanded} aria-controls={controls} onClick={onToggle}>
+    {content}<AppIcon name="chevron_right" className={`snav__group-chevron${expanded ? " is-expanded" : ""}`} />
+  </button>;
+  return (
+    <NavLink
+      to={to}
+      className={({ isActive }) => "snav__item" + (isActive || forceActive ? " is-active" : "")}
+      end={end}
+      onClick={onNavigate}
+    >{content}</NavLink>
   );
 }
 
@@ -85,6 +89,14 @@ export default function Sidebar({ onNavigate }) {
   const isSettings = location.pathname.startsWith("/settings") || isIndexers;
   const isSystem = location.pathname.startsWith("/system");
   const path = location.pathname;
+  const routeGroup = isSettings ? "settings" : isSystem ? "system" : null;
+  const [openGroup, setOpenGroup] = useState(routeGroup);
+  useEffect(() => {
+    // A navigation (including POP or same-section links) reveals its group.
+    // Toggling a parent alone never changes the route or this effect's inputs.
+    setOpenGroup(routeGroup);
+  }, [location.key, routeGroup]);
+  const toggleGroup = group => setOpenGroup(current => current === group ? null : group);
   const isLibrary = path.startsWith("/library");
   const isLogs = path.startsWith("/activity");
   const updateBadge = isUpdateAvailable ? { value: 1, tone: "error" } : null;
@@ -138,16 +150,15 @@ export default function Sidebar({ onNavigate }) {
         )}
 
         <Item
-          to="/settings"
           icon="settings"
-          label="Paramètres"
-          end={false}
-          onNavigate={onNavigate}
-          forceActive={isIndexers}
+          label={tr("Paramètres", "Settings")}
+          forceActive={isSettings}
+          expanded={openGroup === "settings"}
+          controls="sidebar-settings-submenu"
+          onToggle={() => toggleGroup("settings")}
         />
 
-        {isSettings && (
-          <div className="snav__sub">
+          <div className="snav__sub" id="sidebar-settings-submenu" hidden={openGroup !== "settings"}>
             <NavLink
               to="/settings/ui"
               className={() => "snav__subitem" + (path === "/settings/ui" ? " is-active" : "")}
@@ -205,20 +216,19 @@ export default function Sidebar({ onNavigate }) {
               Sauvegarde
             </NavLink>
           </div>
-        )}
 
         {/* badge warning "!" */}
         <Item
-          to="/system"
           icon="dns"
-          label="Système"
+          label={tr("Système", "System")}
           badge={systemItemBadge}
-          end={false}
-          onNavigate={onNavigate}
+          forceActive={isSystem}
+          expanded={openGroup === "system"}
+          controls="sidebar-system-submenu"
+          onToggle={() => toggleGroup("system")}
         />
 
-        {isSystem && (
-          <div className="snav__sub">
+          <div className="snav__sub" id="sidebar-system-submenu" hidden={openGroup !== "system"}>
             <NavLink
               to="/system/indexers"
               className={() => "snav__subitem" + (path === "/system/indexers" ? " is-active" : "")}
@@ -258,7 +268,6 @@ export default function Sidebar({ onNavigate }) {
               ) : null}
             </NavLink>
           </div>
-        )}
 
         {/* badge numérique */}
         <Item

@@ -259,6 +259,8 @@ builder.Services.AddHostedService<HistoryMaintenanceWorker>(sp => sp.GetRequired
 builder.Services.AddSingleton<ReleaseInfoService>();
 builder.Services.AddSingleton<SetupStateService>();
 builder.Services.AddSingleton<StorageUsageCacheService>();
+builder.Services.AddSingleton<ServerMetricsRepository>();
+builder.Services.AddHostedService<ServerMetricsCollector>();
 builder.Services.AddSingleton<Feedarr.Api.Controllers.SystemApiCore>();
 
 builder.Services.AddHttpClient("github-updates", c =>

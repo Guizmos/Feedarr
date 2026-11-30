@@ -1,31 +1,20 @@
 import React, { useEffect } from "react";
-import SystemStatistics from "./system/SystemStatistics.jsx";
 import SystemUpdates from "./system/SystemUpdates.jsx";
 import { useLocation } from "react-router-dom";
 import { useSubbarSetter } from "../layout/useSubbar.js";
 import SubAction from "../ui/SubAction.jsx";
 import Loader from "../ui/Loader.jsx";
 import useSystemController from "./system/useSystemController.js";
-import { fmtBytes, fmtMs, fmtTs, fmtUptime } from "./system/systemUtils.js";
-
-function fmtVersion(value) {
-  const raw = String(value || "").trim();
-  if (!raw) return "-";
-  const match = raw.match(/(\d+)\.(\d+)\.(\d+)/);
-  if (!match) return raw;
-  return `v${match[1]}.${match[2]}.${match[3]}`;
-}
+import { fmtBytes, fmtMs, fmtTs } from "./system/systemUtils.js";
 
 export default function System() {
   const setContent = useSubbarSetter();
   const location = useLocation();
-  const section = location.pathname.split("/")[2] || "overview";
+  const section = location.pathname.split("/")[2] || "storage";
   const {
     systemTitle,
     showStorage,
     showProviders,
-    showOverview,
-    showStatistics,
     showUpdates,
     loading,
     err,
@@ -83,83 +72,6 @@ export default function System() {
 
       {!loading && (
         <div className="settings-grid">
-          {showOverview && (
-            <div className="settings-card--wide">
-              <div className="card-row card-row-fourth system-overview-cards">
-                <div className="card card-fourth">
-                  <div className="card-title">Application</div>
-                  <div className="card-value">{status?.appName || "Feedarr"}</div>
-                  <div className="card-meta">
-                    <div className="card-meta__row">
-                      <span className="card-meta__label">Version</span>
-                      <span className="card-meta__value">{fmtVersion(status?.version)}</span>
-                    </div>
-                    <div className="card-meta__row">
-                      <span className="card-meta__label">Environnement</span>
-                      <span className="card-meta__value">{status?.environment || "-"}</span>
-                    </div>
-                    <div className="card-meta__row">
-                      <span className="card-meta__label">Base de données</span>
-                      <span className="card-meta__value">
-                        {status?.dbSizeMB ? `SQLite (${status.dbSizeMB} Mo)` : "SQLite"}
-                      </span>
-                    </div>
-                    <div className="card-meta__row">
-                      <span className="card-meta__label">Dossier data</span>
-                      <span className="card-meta__value">{status?.dataDir || "-"}</span>
-                    </div>
-                    <div className="card-meta__row">
-                      <span className="card-meta__label">Uptime</span>
-                      <span className="card-meta__value">{fmtUptime(status?.uptimeSeconds)}</span>
-                    </div>
-                  </div>
-                </div>
-                <div className="card card-fourth">
-                  <div className="card-title">Version</div>
-                  <div className="card-value">{fmtVersion(status?.version)}</div>
-                  <div className="card-meta">
-                    <div className="card-meta__row">
-                      <span className="card-meta__label">Sources</span>
-                      <span className="card-meta__value">{status?.sourcesCount ?? 0}</span>
-                    </div>
-                    <div className="card-meta__row">
-                      <span className="card-meta__label">Releases</span>
-                      <span className="card-meta__value">{status?.releasesCount ?? 0}</span>
-                    </div>
-                  </div>
-                </div>
-                <div className="card card-fourth">
-                  <div className="card-title">Environnement</div>
-                  <div className="card-value">{status?.environment || "-"}</div>
-                  <div className="card-meta">
-                    <div className="card-meta__row">
-                      <span className="card-meta__label">Dossier data</span>
-                      <span className="card-meta__value">{status?.dataDir || "-"}</span>
-                    </div>
-                  </div>
-                </div>
-                <div className="card card-fourth">
-                  <div className="card-title">Uptime</div>
-                  <div className="card-value">{fmtUptime(status?.uptimeSeconds)}</div>
-                  <div className="card-meta">
-                    <div className="card-meta__row">
-                      <span className="card-meta__label">Dernier sync</span>
-                      <span className="card-meta__value">{fmtTs(status?.lastSyncAtTs)}</span>
-                    </div>
-                    <div className="card-meta__row">
-                      <span className="card-meta__label">Dernière release</span>
-                      <span className="card-meta__value">{fmtTs(status?.releasesLatestTs)}</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {showStatistics && (
-            <SystemStatistics />
-          )}
-
           {showStorage && (
             <>
               <div className="card-row card-row-third" style={{ gridColumn: "1 / -1", marginBottom: 20 }}>
@@ -279,6 +191,7 @@ export default function System() {
 
           {showUpdates && (
             <SystemUpdates
+              status={status}
               loading={updates?.updatesLoading}
               error={updates?.updatesError}
               updatesEnabled={updates?.updatesEnabled}

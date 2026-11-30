@@ -48,3 +48,12 @@ test("successful release displays version, publication date and changelog", () =
   assert.match(html, /2026/);
   assert.match(html, /Correctifs release/);
 });
+
+test("About retains unique information from the removed System overview without adding summary cards", () => {
+  const html = render({ status: { appName: "Feedarr", environment: "Production", dataDir: "/config/feedarr", sourcesCount: 0, releasesLatestTs: 1700000000 } });
+  assert.match(html, /Production/); assert.match(html, /\/config\/feedarr/);
+  assert.match(html, /Sources configurées/); assert.match(html, /Dernière release/);
+  assert.match(html, /2023/);
+  assert.equal((html.match(/settings-card settings-card--full/g) || []).length, 2);
+  assert.doesNotMatch(html, /system-overview-cards/);
+});

@@ -243,7 +243,7 @@ function updateTopSections(prevSections, updater) {
 function TopGlobalEmptyState({ title, hours, field, sortLabel, dedupeLabel }) {
   return (
     <section style={{ marginBottom: 40 }}>
-      <div className="top24-sectionHead">
+      <div className="top24-sectionHead" style={{ marginBottom: 16 }}>
         <h2 style={{ marginBottom: 0, fontSize: 18 }}>{title}</h2>
       </div>
       <div className="top24-empty">
@@ -669,7 +669,7 @@ export default function TopReleases() {
   );
 
   if (err) return <div className="error">{err}</div>;
-  if (loading || !uiReady) return <Loader />;
+  if (loading || !uiReady) return <div className="page page--top24h"><Loader /></div>;
 
   const globalTitle = `🏆 Top ${takeUsed} Global${selectedSourceName ? ` • ${selectedSourceName}` : ""}`;
   return (
