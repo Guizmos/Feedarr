@@ -27,6 +27,11 @@ public sealed class StorageUsageCacheService
     private volatile bool _everSucceeded;
     private StorageUsageSnapshot _lastSnapshot = new(0, 0, 0, 0, 0, 0);
     private Task<StorageUsageSnapshot>? _inflight;
+    public sealed record Observation(StorageUsageSnapshot Snapshot, DateTimeOffset MeasuredAt);
+    private Observation? _lastObservation;
+
+    // Telemetry must never cause a storage scan or turn an unmeasured cache into zero.
+    public Observation? GetLastObservation() => Volatile.Read(ref _lastObservation);
 
     /// <summary>Absolute path to the data directory. Exposed for use in Storage endpoint drive enumeration.</summary>
     public string DataDirAbs => _dataDirAbs;
@@ -123,6 +128,7 @@ public sealed class StorageUsageCacheService
             {
                 Interlocked.Exchange(ref _lastSnapshot, snapshot);
                 _everSucceeded = true;
+                Interlocked.Exchange(ref _lastObservation, new Observation(snapshot, DateTimeOffset.UtcNow));
                 _cache.Set(CacheKey, snapshot, _cacheDuration);
             }
             finally
@@ -161,6 +167,7 @@ public sealed class StorageUsageCacheService
             int postersTopLevelCount = 0;
             int postersRecursiveCount = 0;
             long postersBytes = 0;
+            var postersMeasurementAvailable = true;
             int backupsCount = 0;
             long backupsBytes = 0;
 
@@ -196,9 +203,18 @@ public sealed class StorageUsageCacheService
                             postersTopLevelCount++;
                     }
                 }
+                else
+                {
+                    // Directory.Exists also returns false on denied access. Only a
+                    // genuinely absent directory is a measured zero for telemetry.
+                    try { _ = File.GetAttributes(postersDir); postersMeasurementAvailable = false; }
+                    catch (DirectoryNotFoundException) { }
+                    catch (FileNotFoundException) { }
+                }
             }
             catch (Exception ex)
             {
+                postersMeasurementAvailable = false;
                 _log.LogWarning(ex, "Failed to calculate posters directory size at {PostersDir}", postersDir);
             }
 
@@ -225,7 +241,7 @@ public sealed class StorageUsageCacheService
                 postersRecursiveCount,
                 postersBytes,
                 backupsCount,
-                backupsBytes);
+                backupsBytes) { PostersMeasurementAvailable = postersMeasurementAvailable };
         }, ct);
     }
 }
@@ -239,4 +255,8 @@ public sealed record StorageUsageSnapshot(
     int PostersRecursiveCount,
     long PostersBytes,
     int BackupsCount,
-    long BackupsBytes);
+    long BackupsBytes)
+{
+    // Internal reliability evidence only; existing serialized storage contracts stay unchanged.
+    internal bool PostersMeasurementAvailable { get; init; } = true;
+}

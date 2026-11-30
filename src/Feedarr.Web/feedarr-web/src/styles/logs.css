@@ -89,10 +89,33 @@
 .logs-source .banner-pill--indexer { max-width: 100%; }
 .logs-source-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .logs-empty { padding:28px; text-align:center; }
-.logs-level { text-transform:uppercase; font-size:11px; font-weight:700; }
+.logs-table .logs-level {
+  box-sizing: border-box;
+  display: inline-flex;
+  flex: 0 0 64px;
+  align-items: center;
+  justify-content: center;
+  width: 64px;
+  min-width: 64px;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 12px;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: 0;
+  text-align: center;
+  white-space: nowrap;
+}
 .logs-level--error { color:#991b1b; background:rgba(220,38,38,.1); border-color:rgba(220,38,38,.3); }
 :root[data-theme="dark"] .logs-level--error { color:#fecaca; }
-.logs-level--debug,.logs-level--trace { color:var(--muted); }
+.logs-table .logs-level--debug,
+.logs-table .logs-level--trace,
+:root[data-theme="dark"] .logs-table .logs-level--debug,
+:root[data-theme="dark"] .logs-table .logs-level--trace {
+  color: color-mix(in srgb, var(--muted) 75%, var(--text));
+}
 .logs-detail-modal { max-width:calc(100vw - 28px); }
 .logs-detail { display:grid; gap:14px; }
 .logs-detail h2,.logs-detail h3 { margin:0; }

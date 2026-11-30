@@ -6,7 +6,6 @@ import Loader from "../ui/Loader.jsx";
 import { SectionNavigationHeader, SectionNavigationProvider } from "../ui/SectionNavigation.jsx";
 
 import useSettingsController from "./settings/useSettingsController.js";
-import SettingsGeneral from "./settings/SettingsGeneral.jsx";
 import SettingsProviders from "./settings/SettingsProviders.jsx";
 import SettingsBackup from "./settings/SettingsBackup.jsx";
 
@@ -17,7 +16,7 @@ const SettingsArrPage = React.lazy(() => import("./settings/SettingsArrPage.jsx"
 
 export default function Settings() {
   const location = useLocation();
-  const section = location.pathname.split("/")[2] || "general";
+  const section = location.pathname.split("/")[2] || "ui";
 
   if (section === "backup") return <SettingsBackup />;
 
@@ -54,7 +53,6 @@ function SettingsStandardPage({ section }) {
     settingsTitle,
     loading,
     err,
-    showGeneral,
     showExternals,
     showMaintenance,
     handleRefresh,
@@ -63,7 +61,6 @@ function SettingsStandardPage({ section }) {
     canSave,
     openExternalModalAdd,
     canAddExternalProvider,
-    general,
     providers,
     maintenance,
   } = controller;
@@ -208,7 +205,6 @@ function SettingsStandardPage({ section }) {
 
       {!loading && !err && (
         <div className="settings-grid">
-          {showGeneral && <SettingsGeneral {...general} />}
           {showExternals && <SettingsProviders controller={providers} posterModalOpen={posterModalOpen} closePosterModal={() => setPosterModalOpen(false)} />}
           {showMaintenance && (
             <Suspense fallback={<Loader label="Chargement des paramètres…" />}>

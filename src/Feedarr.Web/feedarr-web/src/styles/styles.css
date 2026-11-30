@@ -7839,3 +7839,21 @@ body.library-select-mode .list-edit{ display: none; }
   .maintenance-status__option{ gap:16px; align-items:flex-start; }
   .maintenance-status__option .settings-toggle-native{ margin-top:3px; }
 }
+
+/* Disclosure parents reuse the existing sidebar row, selection and badges. */
+.snav__group {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.snav__group-chevron { margin-left: auto; font-size: 16px; opacity: .65; transition: transform .18s ease; }
+.snav__group-chevron.is-expanded { transform: rotate(90deg); }
+.snav__group .snav__badge + .snav__group-chevron { margin-left: 0; }
+.snav__group:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .snav__group-chevron { transition: none; } }
+:root[data-motion="off"] .snav__group-chevron { transition: none; }
+
+.snav__sub[hidden] { display: none; }

@@ -1,4 +1,6 @@
 import React, { useMemo } from "react";
+import { tr } from "../../app/uiText.js";
+import { fmtTs } from "./systemUtils.js";
 import { getActiveUiLanguage } from "../../app/locale.js";
 
 function fmtDate(value) {
@@ -28,6 +30,7 @@ function getReleaseSummary(body) {
 }
 
 export default function SystemUpdates({
+  status,
   loading,
   error,
   updatesEnabled,
@@ -56,6 +59,18 @@ export default function SystemUpdates({
       <div className="settings-card settings-card--full system-updates__card">
         <div className="settings-card__title">Mise à jour</div>
         <div className="indexer-list">
+          {[
+            [tr("Application", "Application"), status?.appName || "Feedarr"],
+            [tr("Environnement", "Environment"), status?.environment || "—"],
+            [tr("Dossier de données", "Data directory"), status?.dataDir || "—"],
+            [tr("Sources configurées", "Configured sources"), status?.sourcesCount ?? "—"],
+            [tr("Dernière release", "Latest release"), status?.releasesLatestTs ? fmtTs(status.releasesLatestTs) : "—"],
+          ].map(([label, value]) => <div className="indexer-card" key={label}>
+            <div className="indexer-row indexer-row--settings">
+              <span className="indexer-title">{label}</span>
+              <div className="indexer-actions" style={{ minWidth: 0 }}><span className="indexer-status" style={{ overflowWrap: "anywhere", whiteSpace: "normal", textAlign: "right" }}>{value}</span></div>
+            </div>
+          </div>)}
           <div className="indexer-card">
             <div className="indexer-row indexer-row--settings">
               <span className="indexer-title">Version actuelle</span>

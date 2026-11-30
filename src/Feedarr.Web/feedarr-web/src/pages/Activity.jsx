@@ -16,6 +16,11 @@ import "../styles/logs.css";
 
 function fmtTs(ts) { return ts ? new Date(ts * 1000).toLocaleString(getActiveUiLanguage()) : "—"; }
 
+function LogLevelBadge({ value }) {
+  const level = normalizeLogLevel(value);
+  return <span className={`pill logs-level${level === "warn" ? " pill-warn" : ""} logs-level--${level}`}>{level.toUpperCase()}</span>;
+}
+
 function rememberedPagination(key, fallback) {
   try { const value = Number(window.sessionStorage.getItem(`feedarr.logs.${key}`)); return key === "pageSize" ? ([15, 50, 100, 200].includes(value) ? value : fallback) : (Number.isInteger(value) && value > 0 && value <= 1000000 ? value : fallback); } catch { return fallback; }
 }
@@ -120,6 +125,7 @@ export default function Activity() {
   const types = [tr("Date", "Date"), tr("Niveau", "Level"), tr("Type", "Type"), tr("Source", "Source"), tr("Message", "Message")];
   return <ErrorBoundary label="Logs"><div className="page logs-page">
     <div className="pagehead"><div><h1>Logs</h1><div className="muted">{tr("Événements et diagnostics de l’application", "Application events and diagnostics")}</div></div></div>
+    <div className="pagehead__divider" />
     <div className="logs-tools">
       {(eventType || level || query) && <span className="muted" role="status">{tr("Filtres actifs", "Active filters")} · {[eventType, level, query].filter(Boolean).length}</span>}
       <div className="topbar-search logs-search" role="search" onClick={() => searchInput.current?.focus()}>
@@ -149,7 +155,7 @@ export default function Activity() {
         {!result.items?.length && !loading && !err && <div className="logs-empty muted">{tr("Aucun log pour ces filtres", "No logs match these filters")}</div>}
         {(result.items || []).map(entry => <div className="trow logs-row" key={entry.id} role="row" tabIndex={0} aria-haspopup="dialog" aria-label={`${tr("Afficher détails", "Show details")} : ${entry.message || entry.id}`} onClick={event => { trigger.current = event.currentTarget; setCopyState(""); setSelected(entry); }} onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); trigger.current = event.currentTarget; setCopyState(""); setSelected(entry); } }}>
           <div className="td logs-date" role="cell">{fmtTs(entry.createdAt)}</div>
-          <div className="td logs-level-cell" role="cell"><span className={`pill logs-level${normalizeLogLevel(entry.level) === "warn" ? " pill-warn" : ""} logs-level--${normalizeLogLevel(entry.level)}`}>{entry.level || "info"}</span></div>
+          <div className="td logs-level-cell" role="cell"><LogLevelBadge value={entry.level} /></div>
           <div className="td" role="cell">{entry.eventType || "—"}</div>
           <div className="td logs-source" role="cell" title={sources[entry.sourceId] || (entry.sourceId ? `#${entry.sourceId}` : "")}>
             {entry.sourceId ? <span
