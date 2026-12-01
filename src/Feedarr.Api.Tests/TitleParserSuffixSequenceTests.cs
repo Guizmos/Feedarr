@@ -6,6 +6,75 @@ namespace Feedarr.Api.Tests;
 public sealed class TitleParserSuffixSequenceTests
 {
     [Theory]
+    [InlineData("Moonwalkers.2015.MULTi.1080p.mHD.BluRay.x264.AC3-TEAM", "Moonwalkers", 2015, "1080p", "BluRay", "x264")]
+    [InlineData("Detroit.2017.MULTI.VFF.1080P.mHD.X264.AC3-TEAM", "Detroit", 2017, "1080p", null, "x264")]
+    [InlineData("Spider-Man.Brand.New.Day.2026.IMAX.MULTI.VF2.2160p.CORE.WEB-DL.DV.HDR10+.DDP.Atmos.5.1.HEVC-TEAM.FRENCH", "Spider-Man Brand New Day", 2026, "2160p", "WEB-DL", "x265")]
+    [InlineData("Nuremberg.2025.MULTi.VFF.2160p.DV.HDR.FULL.DISC.TrueHD.5.1.HEVC-TEAM", "Nuremberg", 2025, "2160p", null, "x265")]
+    [InlineData("Fortress.2012.MULTi.VFF.1080p.COMPLETE.Bluray.DTS-HD.MA.5.1.AVC-TEAM", "Fortress", 2012, "1080p", "BluRay", "x264")]
+    [InlineData("La.Grande.Vadrouille.1966.RESTORED.VFF.2160p.COMPLETE.UHD.BluRay.DV.HDR10.DTS-HD.MA.2.0.HEVC-TEAM", "La Grande Vadrouille", 1966, "2160p", "BluRay", "x265")]
+    [InlineData("Les.Bronzés.1978.VOF.2160p.BluRayx265.DoVi.HDR.DTS-HDMA.5.1-TEAM.mkv", "Les Bronzés", 1978, "2160p", "BluRay", "x265")]
+    [InlineData("The.Crow.Salvation.2000.MULTI.VFF.1080p.BuRay.ReMuX.DTS.HD.MA.5.1.AVC-TEAM.mkv", "The Crow Salvation", 2000, "1080p", "BluRay", "x264")]
+    [InlineData("Diamants.sur.Canapé.1961.1080p.MULT.Bluray x264.AC3-TEAM", "Diamants sur Canapé", 1961, "1080p", "BluRay", "x264")]
+    [InlineData("The.Abyss.1989.Director's.Cut.MULTi.VFi.2160p.Ultimate.Collectors.Edition.4K.Remaster.UHD.BluRay.REMUX.DV.HDR.HEVC.TrueHD.7.1.Atmos-TEAM.mkv", "The Abyss", 1989, "2160p", "BluRay", "x265")]
+    public void Parse_ContextualBridgesKeepTitleAndFormatInSync(
+        string raw, string title, int year, string resolution, string? source, string codec)
+    {
+        var parsed = new TitleParser().Parse(raw, UnifiedCategory.Film);
+
+        Assert.Equal(title, parsed.TitleClean);
+        Assert.Equal(year, parsed.Year);
+        Assert.Equal(resolution, parsed.Resolution);
+        Assert.Equal(source, parsed.Source);
+        Assert.Equal(codec, parsed.Codec);
+    }
+
+    [Theory]
+    [InlineData("Core")]
+    [InlineData("mHD")]
+    [InlineData("Full Disc")]
+    [InlineData("Complete")]
+    [InlineData("BuRay")]
+    [InlineData("BluRayx265")]
+    [InlineData("MULT")]
+    public void Parse_BridgeWordsBeforeTheFormatRemainPartOfTheTitle(string word)
+    {
+        var parser = new TitleParser();
+        var trailing = parser.Parse($"The.{word}.1080p.WEB-DL.x264-TEAM", UnifiedCategory.Film);
+        var interior = parser.Parse($"The.1080p.{word}.Story.2020.WEB-DL.x264-TEAM", UnifiedCategory.Film);
+
+        Assert.Equal($"The {word}", trailing.TitleClean);
+        Assert.Equal("1080p", trailing.Resolution);
+        Assert.Equal($"The 1080p {word} Story", interior.TitleClean);
+        Assert.Equal(2020, interior.Year);
+        Assert.Null(interior.Resolution);
+        Assert.Equal("WEB-DL", interior.Source);
+        Assert.Equal("x264", interior.Codec);
+    }
+
+    [Theory]
+    [InlineData("The.1080p.CORE")]
+    [InlineData("The.1080p.CORE.PROPER")]
+    public void Parse_BridgeWithoutFollowingTechnicalEvidenceDoesNotEstablishSuffix(string raw)
+    {
+        var parsed = new TitleParser().Parse(raw, UnifiedCategory.Film);
+
+        Assert.Equal("The 1080p CORE", parsed.TitleClean);
+        Assert.Null(parsed.Resolution);
+    }
+
+    [Fact]
+    public void Parse_ContextualBridgeDoesNotPromoteAnAmbiguousSeriesYear()
+    {
+        var parsed = new TitleParser().Parse("Show.2020.S01E02.MULTi.1080p.CORE.WEB-DL.x264-TEAM", UnifiedCategory.Serie);
+
+        Assert.Equal("Show 2020", parsed.TitleClean);
+        Assert.Null(parsed.Year);
+        Assert.Equal(1, parsed.Season);
+        Assert.Equal(2, parsed.Episode);
+        Assert.Equal("1080p", parsed.Resolution);
+    }
+
+    [Theory]
     [InlineData("American.Psycho.2000.MULTi.2160p.BDRemux.10bits.HDR.DTS-HD.MA.5.1.TrueHD.Atmos.7.1.H265", "American Psycho", 2000, "2160p")]
     [InlineData("36th.Precinct.2004.MULTi.2160p.BDRemux.10bits.DV.HDR.DTS-HD.MA.5.1.H265-NAHOM", "36th Precinct", 2004, "2160p")]
     [InlineData("Mes.heros.2012.VOF.1080p.FRTV.WEB-DL.H.264.AAC.2.0-Caren.mkv", "Mes heros", 2012, "1080p")]
@@ -81,8 +150,8 @@ public sealed class TitleParserSuffixSequenceTests
     [InlineData("Casino.1995.VFF.SD.BDRip.AAC.2.0.x264-TEAM", "Casino", 1995, "TEAM", "BluRay", "x264")]
     [InlineData("Ce.Que.Mes.Yeux.Ont.Vu.2007.VFF.SD.DVDRip.AAC.2.0.x264-TEAM", "Ce Que Mes Yeux Ont Vu", 2007, "TEAM", "DVDRip", "x264")]
     [InlineData("Yu-Gi-Oh.Reunis.Au.Dela.Du.temps.2010.MULTI.1080p.BRRip.x265.AAC-TEAM.ONE.FRENCH", "Yu-Gi-Oh Reunis Au Dela Du temps", 2010, "TEAM.ONE.FRENCH", "BluRay", "x265")]
-    [InlineData("Maboroshi.2023.MULTi.AD.1080p.WEB.DDP5.1.X264.TEAM.FRENCH", "Maboroshi", 2023, null, null, "x264")]
-    [InlineData("Film.2020.VFF.AD.DSNP.1080p.WEB.HDR10Plus.EAC3.5.1.H265-TEAM", "Film", 2020, "TEAM", null, "x265")]
+    [InlineData("Maboroshi.2023.MULTi.AD.1080p.WEB.DDP5.1.X264.TEAM.FRENCH", "Maboroshi", 2023, null, "WEB", "x264")]
+    [InlineData("Film.2020.VFF.AD.DSNP.1080p.WEB.HDR10Plus.EAC3.5.1.H265-TEAM", "Film", 2020, "TEAM", "WEB", "x265")]
     [InlineData("Film.2020.VFF.SD.DVDRip.PCM.1.0.MPEG2-TEAM", "Film", 2020, "TEAM", "DVDRip", "MPEG2")]
     [InlineData("Film.2020.1080p.AMZN.WEB-DL.H.264.UnknownDistribution-TEAM", "Film", 2020, null, "WEB-DL", "x264")]
     [InlineData("The.DTS.Story.2020.1080p.WEB-DL.x264-TEAM", "The DTS Story", 2020, "TEAM", "WEB-DL", "x264")]
@@ -96,19 +165,19 @@ public sealed class TitleParserSuffixSequenceTests
     [InlineData("Film.2025.VFF.BDRip.AAC2.0.x264-TEAM", "Film", 2025, "TEAM", "BluRay", "x264")]
     [InlineData("Film.2025.1080p.PAPR.WEB-DL.H.264-TEAM", "Film", 2025, "TEAM", "WEB-DL", "x264")]
     [InlineData("Film.2025.1080p.DISNEY.WEBRip.H.264-TEAM", "Film", 2025, "TEAM", "WEBRip", "x264")]
-    [InlineData("Film.2025.1080p.WEB.HDR10P.H265-TEAM", "Film", 2025, "TEAM", null, "x265")]
+    [InlineData("Film.2025.1080p.WEB.HDR10P.H265-TEAM", "Film", 2025, "TEAM", "WEB", "x265")]
     [InlineData("Lilo.Et.Stitch.2002.FRENCH.DVDRiP.X264.AC3.UnknownTranslation", "Lilo Et Stitch", 2002, null, "DVDRip", "x264")]
     [InlineData("Lupin.Iii.Le.Tombeau.De.Daisuke.Jigen.MULTi.1080p.BLURAY.X265.UnknownTranslation", "Lupin Iii Le Tombeau De Daisuke Jigen", null, null, "BluRay", "x265")]
     [InlineData("Les.Aventures.De.Tintin.Les.Cigares.Du.Pharaon.1991.MULTi.1080p.BLURAY.X264-TEAM.FRENCH", "Les Aventures De Tintin Les Cigares Du Pharaon", 1991, "TEAM.FRENCH", "BluRay", "x264")]
-    [InlineData("Les.Octonauts.Et.La.Grande.Barriere.De.Corail.1080p.MULTi.WEB.H264.UnknownTranslation", "Les Octonauts Et La Grande Barriere De Corail", null, null, null, "x264")]
+    [InlineData("Les.Octonauts.Et.La.Grande.Barriere.De.Corail.1080p.MULTi.WEB.H264.UnknownTranslation", "Les Octonauts Et La Grande Barriere De Corail", null, null, "WEB", "x264")]
     [InlineData("Lilo.Stitch.2002.MULTi.VF2.1080p.BLURAY.X265.10BiT.OPUS.51.UnknownTranslation", "Lilo Stitch", 2002, null, "BluRay", "x265")]
     [InlineData("Lodyssee.De.Pi.2012.MULTi.VFF.VO.VFQ.1080p.BLURAY.X264.AC3.UnknownTranslation", "Lodyssee De Pi", 2012, null, "BluRay", "x264")]
-    [InlineData("Lucky.Luke.La.Ballade.Des.Dalton.1978.FRENCH.1080p.WEB.H264.UnknownSignature", "Lucky Luke La Ballade Des Dalton", 1978, null, null, "x264")]
-    [InlineData("Mononoke.The.Movie.Chapter.II.The.Ashes.of.Rage.2025.MULTi.AD.1080p.NF.WEB.DV.HDR.H265-TEAM.FRENCH", "Mononoke The Movie Chapter II The Ashes of Rage", 2025, "TEAM.FRENCH", null, "x265")]
-    [InlineData("Les.Contes.du.pommier.2025.FRENCH.AD.CNLP.1080p.WEB.x264-TEAM", "Les Contes du pommier", 2025, "TEAM", null, "x264")]
+    [InlineData("Lucky.Luke.La.Ballade.Des.Dalton.1978.FRENCH.1080p.WEB.H264.UnknownSignature", "Lucky Luke La Ballade Des Dalton", 1978, null, "WEB", "x264")]
+    [InlineData("Mononoke.The.Movie.Chapter.II.The.Ashes.of.Rage.2025.MULTi.AD.1080p.NF.WEB.DV.HDR.H265-TEAM.FRENCH", "Mononoke The Movie Chapter II The Ashes of Rage", 2025, "TEAM.FRENCH", "WEB", "x265")]
+    [InlineData("Les.Contes.du.pommier.2025.FRENCH.AD.CNLP.1080p.WEB.x264-TEAM", "Les Contes du pommier", 2025, "TEAM", "WEB", "x264")]
     [InlineData("La.Maldiction.De.Provins.2019.VFF.1080p.HDTV.AAC.2.0.H264-TEAM.FRENCH", "La Maldiction De Provins", 2019, "TEAM.FRENCH", "HDTV", "x264")]
     [InlineData("La.Belle.et.l.Empereur.1959.VFF.SD.DVDRip.AAC.2.0.x264-TEAM", "La Belle et l Empereur", 1959, "TEAM", "DVDRip", "x264")]
-    [InlineData("Song.For.A.Raggy.Boy.2003.VOSTFR.SD.MP3.2.0.XviD-TEAM", "Song For A Raggy Boy", 2003, "TEAM", null, null)]
+    [InlineData("Song.For.A.Raggy.Boy.2003.VOSTFR.SD.MP3.2.0.XviD-TEAM", "Song For A Raggy Boy", 2003, "TEAM", null, "XviD")]
     [InlineData("The.Ad.1080p.WEB-DL.x264-TEAM", "The Ad", null, "TEAM", "WEB-DL", "x264")]
     [InlineData("The.SD.1080p", "The SD", null, null, null, null)]
     [InlineData("The.PCM.1080p", "The PCM", null, null, null, null)]
@@ -165,6 +234,31 @@ public sealed class TitleParserSuffixSequenceTests
         Assert.Equal(2, parsed.Episode);
         Assert.Equal("WEB-DL", parsed.Source);
         Assert.Equal("1080p", parsed.Resolution);
+    }
+
+    [Theory]
+    [InlineData("DVDay.mkv", "DVDay")]
+    [InlineData("Team-One.FR.MP4", "Team-One.FR")]
+    [InlineData("Team_One.DuO.aVi", "Team_One.DuO")]
+    [InlineData("Team-One.FR", "Team-One.FR")]
+    [InlineData("Team.mkv.FRENCH", "Team.mkv.FRENCH")]
+    [InlineData("Team.mkv.mkv", "Team.mkv")]
+    [InlineData("Team.2026", "Team.2026")]
+    [InlineData("Team.mkv2", "Team.mkv2")]
+    [InlineData("x265.mkv", null)]
+    public void Parse_VideoGroupRemovesOnlyValidatedFinalContainerExtension(string signature, string? expected)
+    {
+        var parsed = new TitleParser().Parse($"Film.2020.1080p.WEB-DL.x264-{signature}", UnifiedCategory.Film);
+
+        Assert.Equal(expected, parsed.ReleaseGroup);
+    }
+
+    [Fact]
+    public void Parse_ExtensionAloneDoesNotEstablishGroup()
+    {
+        var parsed = new TitleParser().Parse("Half-Life.mkv", UnifiedCategory.Film);
+
+        Assert.Null(parsed.ReleaseGroup);
     }
 
     [Fact]

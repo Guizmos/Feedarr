@@ -13,6 +13,8 @@ public sealed partial class TitleParser
         private sealed record SuffixToken(int Start, int End, string Value, string Kind, string? Normalized = null)
         {
             public bool Anchor => Kind is "source" or "codec" or "resolution" or "video" or "version" or "build" or "platform";
+            public bool NumericVideoResolution => Kind == "video" && char.IsDigit(Value[0]);
+            public bool RichVideo => Kind is "source" or "codec" || Kind == "video" && !NumericVideoResolution;
         }
 
         private sealed class TokenVocabulary
@@ -28,6 +30,8 @@ public sealed partial class TitleParser
                 {
                     for (var i = 0; i < Sources.Length; i++) rules.Add((pattern.GroupNumberFromName($"source{i}"), "source", Sources[i].value));
                     for (var i = 0; i < Codecs.Length; i++) rules.Add((pattern.GroupNumberFromName($"codec{i}"), "codec", Codecs[i].value));
+                    foreach (var (group, value) in new[] { ("web", "WEB"), ("hdrip", "HDRip"), ("xvid", "XviD"), ("divx", "DivX") })
+                        rules.Add((pattern.GroupNumberFromName(group), "video", value));
                 }
                 foreach (var kind in game ? new[] { "version", "build", "naked", "platform", "language", "scene", "edition", "distribution", "metadata" }
                              : new[] { "resolution", "video", "flag", "service", "language" })
@@ -44,7 +48,7 @@ public sealed partial class TitleParser
                 .Concat(new[]
                 {
                     $"(?<resolution>{RxRes})",
-                    @"(?<video>(?i)\b(?:\d{3,4}[pi]|WEB|XVID|DIVX|DTS(?:[ .-]?(?:HDHRA|HD|X|MA))*|E[ .-]?AC[ .-]?3|AC-3|EAC3|AAC(?:[ .]?\d[ .]\d)?|DDP?\d?|TRUEHD|ATMOS|FLAC|OPUS|MP3|MPEG[ .]+AUDIO|HDRIP|PROPER)\b)",
+                    @"(?<video>(?i)\b(?:\d{3,4}[pi]|(?<web>WEB)|(?<xvid>XVID)|(?<divx>DIVX)|DTS(?:[ .-]?(?:HDHRA|HD|X|MA))*|E[ .-]?AC[ .-]?3|AC-3|EAC3|AAC(?:[ .]?\d[ .]\d)?|DDP?\d?|TRUEHD|ATMOS|FLAC|OPUS|MP3|MPEG[ .]+AUDIO|(?<hdrip>HDRIP)|PROPER)\b)",
                     @"(?<flag>(?i)\b(?:SD|SDR|AD|PCM|BD|LC|NVENC|FULL|UHD|HYBRID|CUSTOM|EXTENDED|REMASTERED|RESTORED|HDR10PLUS|HDR10P|HDR(?:10\+?)?|DV|DOVI|P7|DOLBY[ .]+VISION|4KLIGHT|HDLIGHT(?:DD\d)?|\d{1,2}[ .]*bits?|[2571][ .][01]|\dch|3D|SBS|HSBS|REMUX|PAL|NTSC|SECAM|MKV|MP4|AVI|MULTIPLE[ .]+SUBTITLES?)\b)",
                     @"(?<service>(?i)\b(?:AMZN|DSNP|M6P|TF1P|ADN|CR|ATV|NF|CNLP|PAPR|IT|TVING|FTV|HMAX|MUBI|DISNEY)\b)",
                     @"(?<language>(?i)\b(?:MULTI\d*|DUAL|VFF|VFQ|VFI|VF\d*|VOSTFR|VOST|VOF|TRUEFRENCH|SUBFRENCH|FRENCH|ENGLISH|ENG|FR|EN|VO)\b)"
@@ -64,6 +68,13 @@ public sealed partial class TitleParser
         // work boundary on their own. Keep this vocabulary scoped to films/series.
         private static readonly Regex VideoDistributionTags = new(
             @"(?i)\b(?:BDREMUX|FRTV|TV5M|TV5P|AMAZN|INTERNAL)\b", RegexOptions.Compiled);
+        // VC-1 is projection evidence inside a corroborated suffix. It does not
+        // establish a title boundary or change how a terminal group is recognized.
+        private static readonly Regex Vc1InSuffix = new(@"(?i)(?<=\s)VC[ -]?1\b", RegexOptions.Compiled);
+
+        private static readonly Regex VideoBridges = new(
+            @"(?i)\b(?:MHD|CORE|FULL[ .-]+DISC|COMPLETE|BURAY|BLURAYX26[45]|MULT|ULTIMATE[ .-]+COLLECTOR['’]?S[ .-]+EDITION[ .-]+4K[ .-]+REMASTER|(?<webService>WAVVE|VIU)|(?<vhsAudio>VHSRIP[ .-]+VORBIS))\b",
+            RegexOptions.Compiled);
 
         private static List<SuffixToken> ReadSuffixTokens(string raw, bool game, bool forGroup = false, UnifiedCategory category = UnifiedCategory.Autre)
         {
@@ -90,7 +101,8 @@ public sealed partial class TitleParser
                         !(category == UnifiedCategory.Film && result.Any(t => t.Kind == "source" && t.End <= match.Index &&
                             TokenGap(scan[t.End..match.Index]) && FindYearCandidates(scan[..t.Start]).Count > 0 &&
                             result.Any(l => l.Kind == "language" && l.End <= t.Start)))) continue;
-                    result.Add(new(match.Index, match.Index + match.Length, match.Value, "distribution"));
+                    var source = match.Value.Equals("BDREMUX", StringComparison.OrdinalIgnoreCase) ? "BluRay" : null;
+                    result.Add(new(match.Index, match.Index + match.Length, match.Value, "distribution", source));
                 }
                 if (category == UnifiedCategory.Film)
                 foreach (Match match in Regex.Matches(scan, @"(?i)\bGER\b"))
@@ -103,6 +115,68 @@ public sealed partial class TitleParser
                 result.Sort((left, right) => left.Start.CompareTo(right.Start));
             }
             return result;
+        }
+
+        private static bool TryBridgeVideoSequence(string raw, List<SuffixToken> originalTokens, SuffixToken resolution)
+        {
+            if (resolution.Kind != "resolution" || resolution.Value.Equals("4k", StringComparison.OrdinalIgnoreCase))
+                return false;
+            var matches = VideoBridges.Matches(raw, resolution.End);
+            if (matches.Count == 0) return false;
+
+            // Treat compound bridge candidates atomically during qualification.
+            // Unqualified candidates leave the original lexer output untouched.
+            var tokens = originalTokens.Where(t => t.Start >= resolution.End &&
+                    !matches.Any(m => m.Index < t.End && m.Index + m.Length > t.Start))
+                .Concat(matches.Select(m => new SuffixToken(m.Index, m.Index + m.Length, m.Value, "bridge",
+                    m.Groups["webService"].Success ? "WEB" : m.Groups["vhsAudio"].Success ? "VHSRip" : null)))
+                .OrderBy(t => t.Start).ToList();
+            var qualified = new List<SuffixToken>();
+            var end = resolution.End;
+            foreach (var token in tokens)
+            {
+                if (token.Start < end || token.Kind == "resolution" ||
+                    raw.AsSpan(end, token.Start - end).ContainsAnyExcept(" ._+-\t".AsSpan())) return false;
+                if (token.Anchor)
+                {
+                    if (qualified.Count == 0 || token.Value.Equals("PROPER", StringComparison.OrdinalIgnoreCase) ||
+                        qualified.Any(bridge => bridge.Normalized switch
+                        {
+                            "WEB" => token.Normalized is not ("WEB" or "WEB-DL" or "WEBRip"),
+                            "VHSRip" => token.Kind != "codec" || token.Normalized == "AC3",
+                            _ => false
+                        }))
+                        return false;
+                    AddVideoBridges(originalTokens, qualified);
+                    return true;
+                }
+                if (token.Kind == "bridge") qualified.Add(token);
+                end = token.End;
+            }
+            return false;
+        }
+
+        private static void AddVideoBridges(List<SuffixToken> tokens, List<SuffixToken> bridges)
+        {
+            tokens.RemoveAll(t => bridges.Any(b => b.Start < t.End && b.End > t.Start));
+            foreach (var token in bridges)
+            {
+                // Spelling and concatenation variants are format evidence only inside
+                // a chain bounded by a resolution and an independent technical anchor.
+                if (token.Normalized == "VHSRip")
+                    tokens.Add(token with { Kind = "source" });
+                else if (token.Value.Equals("BuRay", StringComparison.OrdinalIgnoreCase))
+                    tokens.Add(token with { Kind = "source", Normalized = "BluRay" });
+                else if (token.Value.StartsWith("BluRay", StringComparison.OrdinalIgnoreCase))
+                {
+                    var split = token.Start + "BluRay".Length;
+                    tokens.Add(new(token.Start, split, token.Value[..6], "source", "BluRay"));
+                    var codec = token.Value[6..].ToLowerInvariant();
+                    tokens.Add(new(split, token.End, codec, "codec", codec));
+                }
+                else tokens.Add(token);
+            }
+            tokens.Sort((left, right) => left.Start.CompareTo(right.Start));
         }
 
         private static bool TokenGap(string value)
@@ -132,10 +206,10 @@ public sealed partial class TitleParser
         {
             for (var i = 0; i < tokens.Count; i++)
             {
-                if (tokens[i].Start == 0 || !tokens[i].Anchor || !EstablishedSequence(raw, tokens, i)) continue;
+                if (tokens[i].Start == 0 || !tokens[i].Anchor) continue;
+                if (!EstablishedSequence(raw, tokens, i) && !TryBridgeVideoSequence(raw, tokens, tokens[i])) continue;
                 var start = tokens[i].Start;
-                var rich = tokens.Skip(i).Any(t => t.Kind is "source" or "codec" ||
-                    (t.Kind == "video" && !Regex.IsMatch(t.Value, @"^\d{3,4}[pi]$", RegexOptions.IgnoreCase)));
+                var rich = tokens.Skip(i).Any(t => t.RichVideo);
                 for (var j = i - 1; j >= 0 && TokenGap(raw[tokens[j].End..start]) && !raw[tokens[j].End..start].Any(char.IsDigit); j--)
                 {
                     var token = tokens[j];
@@ -194,7 +268,7 @@ public sealed partial class TitleParser
                     ? EstablishedSequence(raw, tokens, i)
                     : GameTailIsKnown(raw, tokens, i);
                 // Unknown words after a version normally keep it in the title.
-                // Recognize only two complete distribution chains observed locally,
+                // Recognize only complete distribution chains observed locally,
                 // at the version boundary so preceding editions/DLC names survive.
                 if (token.Kind == "version" && IsKnownGameVersionTail(raw[token.End..]))
                     accepted = true;
@@ -263,17 +337,64 @@ public sealed partial class TitleParser
             var tokens = ReadSuffixTokens(raw, game, category: category);
             var boundary = game ? FindGameMetadataStart(raw, tokens) : FindVideoTechnicalStart(raw, tokens);
             var suffix = tokens.Where(t => t.Start >= boundary).ToList();
-            var source = suffix.FirstOrDefault(t => t.Kind == "source")?.Normalized;
+            var source = suffix.FirstOrDefault(t => t.Kind == "source")?.Normalized ?? ProjectVideoSource(raw, suffix);
             // Retain the existing codec priority, including the MPEG2/AC3 combination.
             var codecs = suffix.Where(t => t.Kind == "codec").Select(t => t.Normalized).ToHashSet();
             var codec = codecs.Contains("MPEG2") && codecs.Contains("AC3") ? "MPEG2/AC3" :
                 Codecs.Select(c => c.value).FirstOrDefault(codecs.Contains);
-            var resolution = suffix.FirstOrDefault(t => t.Kind == "resolution");
+            var resolution = suffix.FirstOrDefault(t => t.Kind == "resolution") ??
+                suffix.FirstOrDefault(t => t.NumericVideoResolution);
+            if (codec is null or "AC3")
+            {
+                var legacyCodec = suffix.FirstOrDefault(t => t.Normalized is "XviD" or "DivX")?.Normalized;
+                if (legacyCodec is null && resolution is not null && source is not null)
+                {
+                    var vc1 = Vc1InSuffix.Match(raw, resolution.End);
+                    var previous = vc1.Success ? suffix.LastOrDefault(t => t.End <= vc1.Index) : null;
+                    if (previous is not null && TokenGap(raw[previous.End..vc1.Index]))
+                        legacyCodec = "VC-1";
+                }
+                codec = legacyCodec ?? codec;
+            }
             var gameResolution = game ? RxRes.Match(raw) : Match.Empty;
-            return new(boundary, suffix.Any(t => t.Kind is "source" or "codec" ||
-                    (t.Kind == "video" && !Regex.IsMatch(t.Value, @"^\d{3,4}[pi]$", RegexOptions.IgnoreCase))),
+            return new(boundary, suffix.Any(t => t.RichVideo),
                 gameResolution.Success ? NormalizeResolution(gameResolution.Value) : resolution is null ? null : NormalizeResolution(resolution.Value), source, codec,
                 ExtractSequenceGroup(original, category, boundary < raw.Length));
+        }
+
+        private static string? ProjectVideoSource(string raw, List<SuffixToken> suffix)
+        {
+            for (var i = 0; i < suffix.Count; i++)
+            {
+                var token = suffix[i];
+                if (token.Normalized is not ("WEB" or "HDRip" or "BluRay")) continue;
+                if (HasNearbyAnchor(-1)) return token.Normalized;
+                if (!HasNearbyAnchor(1)) continue;
+                if (token.Normalized != "WEB") return token.Normalized;
+
+                // A leading WEB could be a title word. Require independent
+                // release metadata before it as well as a connected format after it.
+                var year = FindYearCandidates(raw[..token.Start]).LastOrDefault();
+                if (year is not null && IsMetadataWords(raw[(year.Index + year.Length)..token.Start]))
+                    return token.Normalized;
+
+                bool HasNearbyAnchor(int direction)
+                {
+                    var previous = token;
+                    for (var j = i + direction; j >= 0 && j < suffix.Count; j += direction)
+                    {
+                        var next = suffix[j];
+                        var start = direction < 0 ? next.End : previous.End;
+                        var end = direction < 0 ? previous.Start : next.Start;
+                        if (end < start || !TokenGap(raw[start..end])) break;
+                        if ((next.Anchor && next.Normalized is not ("WEB" or "HDRip")) &&
+                            !next.Value.Equals("PROPER", StringComparison.OrdinalIgnoreCase)) return true;
+                        previous = next;
+                    }
+                    return false;
+                }
+            }
+            return null;
         }
 
         private static string? ExtractSequenceGroup(string raw, UnifiedCategory category, bool hasSuffix)
@@ -318,7 +439,8 @@ public sealed partial class TitleParser
                     .Any(t => t.Kind is "version" or "build" || (t.Kind == "platform" && t.End < group.Length))) continue;
                 var withoutExtension = Regex.Replace(group, @"(?i)\.(?:mkv|mp4|avi)$", "");
                 if (category != UnifiedCategory.JeuWindows && ReadSuffixTokens(withoutExtension, false).Any(t => t.Anchor)) continue;
-                if (hasSuffix || category == UnifiedCategory.JeuWindows) return group;
+                if (hasSuffix || category == UnifiedCategory.JeuWindows)
+                    return category == UnifiedCategory.JeuWindows ? group : withoutExtension;
             }
             return null;
         }

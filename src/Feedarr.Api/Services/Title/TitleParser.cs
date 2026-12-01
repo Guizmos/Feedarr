@@ -14,7 +14,7 @@ public sealed partial class TitleParser
         var input = new ParseInput(raw, policy.Normalize(raw, category), category);
         var suffix = TechnicalRecognition.Analyze(input.Tokens, input.Original, input.Category);
         var p = new ParsedTitle { ReleaseGroup = suffix.Group };
-        policy.ReadStructure(input, p);
+        input = policy.ReadStructure(input, p, suffix);
 
         var releaseYear = policy.FindYear(input, suffix);
         if (!p.Year.HasValue)
@@ -34,6 +34,14 @@ public sealed partial class TitleParser
             p.TitleClean = FallbackTitle(raw);
 
         SeparateSearchMetadata(input, p, suffix);
+        if (category == UnifiedCategory.Emission && input.BroadcastDate is { } date && releaseYear is not null &&
+            input.EpisodeMarker is { } season &&
+            IsExplicitYearBeforeSeason(input.Tokens, releaseYear, season) &&
+            date.Marker.Index >= season.Index + season.Length)
+        {
+            // The delimited work year and the episode date have independent scopes.
+            p.Year = TryInt(releaseYear.Value);
+        }
         return p;
     }
 }

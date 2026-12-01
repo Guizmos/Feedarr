@@ -6,10 +6,13 @@ namespace Feedarr.Api.Services.Titles;
 public sealed partial class TitleParser
 {
     private static readonly Regex RxContextSuffix = new(
-        @"(?i)(?:[\s._+]+|^)(?<tag>directors?['’]?\s*cut(?:\s*\d+)?|(?:diamond|collector'?s?|ultimate|special|limited|extended|anniversary|deluxe)\s+edition|vfcut|commentary|jap|vosten|multi\d*|dual|vff|vfq|vfi|vf\d*|vostfr|vost|vof|truefrench|subfrench|french|english|eng|fr|en|vo|integrale|intégrale|intergale|complete|collection|pack|trilogy|trilogie|saga|anthology|anthologie|coffret|boxset|custom|hybrid|extended|reedition|réédition|repack|restored|remastered|animation|animated|oav|ova)\s*$", RegexOptions.Compiled);
+        @"(?i)(?:[\s._+]+|^)(?<tag>director(?:['’]s|s?['’]?)\s*cut(?:\s*\d+)?|(?:diamond|collector'?s?|ultimate|special|limited|extended|anniversary|deluxe)\s+edition|vfcut|commentary|jap|vosten|multi\d*|dual|vff|vfq|vfi|vf\d*|vostfr|vost|vof|truefrench|subfrench|french|english|eng|fr|en|vo|integrale|intégrale|intergale|complete|collection|pack|trilogy|trilogie|saga|anthology|anthologie|coffret|boxset|custom|hybrid|extended|reedition|réédition|repack|restored|remastered|animation|animated|oav|ova)\s*$", RegexOptions.Compiled);
     private static readonly Regex RxContextHardLanguage = new(
         @"(?i)^(?:multi\d*|vff|vfq|vfi|vf\d*|vostfr|vost|vof|truefrench|subfrench)$", RegexOptions.Compiled);
     private static readonly Regex RxContextCertainPack = new(@"(?i)\b(?:integrale|intégrale|intergale|complete)\s*$", RegexOptions.Compiled);
+    private static readonly Regex RxDatedFilmFormatLanguage = new(
+        @"^(?i:MULTI\d*)(?: CA|-(?i:VF\d*|VFF|VFI|VFQ)| (?i:VF\d+|VFF|VFI|VFQ) IMAX)$",
+        RegexOptions.Compiled);
 
     private static bool IsResolutionOnlySuffix(string suffix)
     {
@@ -31,18 +34,29 @@ public sealed partial class TitleParser
         => RxYear.Matches(raw).Cast<Match>().Where(m =>
             raw[..m.Index].Trim(' ', '.', '_', '-', '[', '(').Length > 0).ToList();
 
-    private static Match? FindVideoReleaseYear(string raw, UnifiedCategory category, TechnicalSuffix suffix)
+    private static bool IsExplicitYearBeforeSeason(string raw, Match year, Match? season)
+        => season is not null && season.Groups["s"].Success &&
+           year.Index + year.Length < season.Index && IsExplicitYear(raw, year) &&
+           IsMetadataWords(raw[(year.Index + year.Length)..season.Index]);
+
+    private static Match? FindVideoReleaseYear(ParseInput input, TechnicalSuffix suffix)
     {
+        var raw = input.Tokens;
+        var category = input.Category;
         if (category == UnifiedCategory.Film && FindFilmEditionEvidence(raw, suffix) is { } filmEdition)
             return filmEdition.Year;
         var matches = FindYearCandidates(raw);
         if (matches.Count == 0) return null; // A leading number belongs to the title.
+        var firstSeries = input.EpisodeMarker is { Index: > 0 } ? input.EpisodeMarker : null;
+        // A delimited work year before the season carries stronger identity
+        // evidence than a bracketed year in the episode's own suffix.
+        if (category is UnifiedCategory.Serie or UnifiedCategory.Emission &&
+            matches.LastOrDefault(m => IsExplicitYearBeforeSeason(raw, m, firstSeries)) is { } identityYear)
+            return identityYear;
         var explicitYear = matches.LastOrDefault(m => IsExplicitYear(raw, m));
         if (explicitYear is not null) return explicitYear;
         var technical = suffix.Start;
         var videoTechnical = technical;
-        var firstSeries = new[] { RxSeasonEpisode, RxAltSeasonEpisode, RxSeasonDisc, RxSeasonOnly, RxSeasonWord, RxEpisodeOnly }
-            .Select(rx => rx.Match(raw)).Where(m => m.Success && m.Index > 0).OrderBy(m => m.Index).FirstOrDefault();
         if ((category is UnifiedCategory.Serie or UnifiedCategory.Anime) && firstSeries is not null)
         {
             // A year in an otherwise technical suffix after SxxExx is not part of the show's title.
@@ -65,12 +79,16 @@ public sealed partial class TitleParser
             tail = Regex.Replace(tail, @"(?:^|[\s._-])MUET(?=$|[\s._-])", " ").Trim(' ', '.', '_', '-');
         if (tail.Length > 0 && !IsMetadataWords(tail) &&
             !(suffix.Rich && (IsDatedSubtitleMetadata(tail, category) ||
+                category == UnifiedCategory.Film && suffix.Resolution is not null && RxDatedFilmFormatLanguage.IsMatch(tail) ||
                 category is UnifiedCategory.Film or UnifiedCategory.Animation or UnifiedCategory.Spectacle &&
                 IsVideoEditorialMetadata(tail)))) return null;
-        if ((category is UnifiedCategory.Serie or UnifiedCategory.Anime) && firstSeries is not null &&
-            matches.Count == 1 && tail.Length == 0) return null; // A show's own numeric title is ambiguous.
+        if ((category is UnifiedCategory.Serie or UnifiedCategory.Anime) && firstSeries is not null && tail.Length == 0 &&
+            (category == UnifiedCategory.Serie ? matches.Count(m => m.Index < firstSeries.Index) : matches.Count) == 1)
+            return null; // A date or number in the episode cannot disambiguate a bare number in the title.
         // A bare trailing number without a format/season/pack signal remains ambiguous.
-        var hasSeriesMarker = RxSeasonEpisode.IsMatch(raw) || RxAltSeasonEpisode.IsMatch(raw) || RxSeasonOnly.IsMatch(raw) || RxSeasonWord.IsMatch(raw);
+        var hasSeriesMarker = category is UnifiedCategory.Serie or UnifiedCategory.Anime or UnifiedCategory.Emission
+            ? input.EpisodeMarker?.Groups["s"].Success == true
+            : RxSeasonEpisode.IsMatch(raw) || RxAltSeasonEpisode.IsMatch(raw) || RxSeasonOnly.IsMatch(raw) || RxSeasonWord.IsMatch(raw);
         var hasPack = RxSeriesPackWords.IsMatch(raw[(candidate.Index + candidate.Length)..]);
         if (technical == raw.Length && !hasSeriesMarker && !hasPack) return null;
         // Resolution alone cannot distinguish a title number from a release year.
@@ -82,8 +100,10 @@ public sealed partial class TitleParser
         return candidate;
     }
 
-    private static string CleanContextualTitle(string raw, UnifiedCategory category, ParsedTitle parsed, TechnicalSuffix suffix, Match? year)
+    private static string CleanContextualTitle(ParseInput input, ParsedTitle parsed, TechnicalSuffix suffix, Match? year)
     {
+        var raw = input.Tokens;
+        var category = input.Category;
         var boundary = FindTitleBoundaryForYear(raw, suffix, year, category);
         var broadcastDate = category == UnifiedCategory.Film ? FindSportsBroadcastDate(raw, suffix) : null;
         // NFL dates terminate the fixture; NBA ISO dates precede the team names.
@@ -91,16 +111,10 @@ public sealed partial class TitleParser
             boundary = Math.Min(boundary, broadcastDate.Index);
         if (category == UnifiedCategory.Film && FindFilmEditionEvidence(raw, suffix) is { } edition)
             boundary = Math.Min(boundary, edition.TitleEnd);
-        if (category is UnifiedCategory.Serie or UnifiedCategory.Anime or UnifiedCategory.Emission)
-        {
-            foreach (var rx in new[] { RxSeasonEpisode, RxAltSeasonEpisode, RxSeasonDisc, RxSeasonOnly, RxSeasonWord, RxEpisodeOnly, RxSYearEpisode })
-            {
-                var match = rx.Match(raw); if (match.Success && match.Index > 0) boundary = Math.Min(boundary, match.Index);
-            }
-            if (category == UnifiedCategory.Emission && parsed.AirDate is not null)
-                foreach (var rx in new[] { RxAirDateYmd, RxAirDateDmy })
-                { var match = rx.Match(raw); if (match.Success) boundary = Math.Min(boundary, match.Index); }
-        }
+        if (input.EpisodeMarker is { Index: > 0 } marker)
+            boundary = Math.Min(boundary, EpisodeRecognition.TitleBoundary(raw, marker));
+        if (input.BroadcastDate is { } date)
+            boundary = Math.Min(boundary, date.Marker.Index);
         var range = RxYearRange.Match(raw);
         var hasPackRange = range.Success && (category is UnifiedCategory.Film or UnifiedCategory.Serie or UnifiedCategory.Animation or UnifiedCategory.Anime) &&
             (RxSeriesPackWords.IsMatch(raw[(range.Index + range.Length)..]) || raw[..range.Index].TrimEnd().EndsWith('('));
@@ -148,6 +162,9 @@ public sealed partial class TitleParser
         {
             var start = year.Index;
             if (IsExplicitYear(raw, year)) start = raw[..start].TrimEnd().Length - 1;
+            // A delimited episodic year can repeat a number in the work title.
+            if (start < year.Index && category is UnifiedCategory.Serie or UnifiedCategory.Emission)
+                return Math.Min(boundary, start);
             // Repeated release dates separated only by language tags describe one suffix.
             foreach (Match previous in RxYear.Matches(raw[..year.Index]))
                 if (previous.Index > 0 && previous.Value == year.Value &&
