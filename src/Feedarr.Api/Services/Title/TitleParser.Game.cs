@@ -8,7 +8,7 @@ public sealed partial class TitleParser
     private static bool IsKnownGameVersionTail(string tail)
     {
         var distribution = Regex.Match(tail,
-            @"(?i)^(?:[._+-]incl[._+-]DLCs[._+-]MULTI\d+[._+-]Repack|[._+-]RECOMPILED[._+-]MULTI\d+)(?<signature>-[A-Za-z0-9_]+)$");
+            @"(?i)^(?:[._+-]incl[._+-](?:DLCs[._+-]MULTI\d+[._+-]Repack|\d+[._+-]?DLCs?)|[._+-]RECOMPILED(?:[._+-](?:WIN|WINDOWS)[._+-](?:FRENCH|ENGLISH))?[._+-]MULTI\d+)(?<signature>-[A-Za-z0-9_]+)$");
         if (!distribution.Success) return false;
         var signature = distribution.Groups["signature"].Value;
         var scene = RxGameScene.Match(signature);

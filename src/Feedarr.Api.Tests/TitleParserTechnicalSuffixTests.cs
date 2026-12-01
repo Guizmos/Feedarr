@@ -5,10 +5,37 @@ namespace Feedarr.Api.Tests;
 
 public sealed class TitleParserTechnicalSuffixTests
 {
+    [Theory]
+    [InlineData("Film.2020.1080p.AMZN.WEB.AAC.H264-GRP", "WEB", "1080p", "x264")]
+    [InlineData("Film.2020.WEB.H264-GRP", "WEB", null, "x264")]
+    [InlineData("Film.2020.900p.WEB-DL.x264-GRP", "WEB-DL", "900p", "x264")]
+    [InlineData("Film.2020.576p.WEBRip.x264-GRP", "WEBRip", "576p", "x264")]
+    [InlineData("Film.2020.1080p.HDRip.DivX-GRP", "HDRip", "1080p", "DivX")]
+    [InlineData("Film.2020.2160p.BDREMUX.HEVC-GRP", "BluRay", "2160p", "x265")]
+    [InlineData("Film.2020.576p.DVDRip.XviD.AC3-GRP", "DVDRip", "576p", "XviD")]
+    [InlineData("Film.2020.1080p.BluRay.AC3.VC-1-GRP", "BluRay", "1080p", "VC-1")]
+    [InlineData("Film.2020.1080p.BluRay.x264.XviD.AC3-GRP", "BluRay", "1080p", "x264")]
+    [InlineData("Film.2020.SD.DVD.AC3.MPEG2-GRP", "DVD", null, "MPEG2/AC3")]
+    [InlineData("Film.2020.HD.DVDRip.AC3-GRP", "DVDRip", null, "AC3")]
+    [InlineData("Film.2020.1080p.BluRay.EAC3-GRP", "BluRay", "1080p", null)]
+    [InlineData("Film.2020.1080p.BluRay.AC3.Unknown.VC1-GRP", "BluRay", "1080p", "AC3")]
+    [InlineData("The.Web.1080p.x264-GRP", null, "1080p", "x264")]
+    [InlineData("The.Web.Story.2020.1080p.x264-GRP", null, "1080p", "x264")]
+    [InlineData("Film.2020.WEB-GRP", null, null, null)]
+    public void Parse_ProjectsExplicitFormatsWithinExistingSuffix(
+        string raw, string? source, string? resolution, string? codec)
+    {
+        var parsed = new TitleParser().Parse(raw, UnifiedCategory.Film);
+
+        Assert.Equal(source, parsed.Source);
+        Assert.Equal(resolution, parsed.Resolution);
+        Assert.Equal(codec, parsed.Codec);
+    }
+
     // Resolution alone is intentionally insufficient to disambiguate a title number.
     [Theory]
-    [InlineData("Argo.2012.H.264-GRP.MKV", UnifiedCategory.Film, "Argo", 2012, "GRP.MKV", null, null, "x264", null, null, "movie")]
-    [InlineData("Argo.2012.H.265-GRP.MKV", UnifiedCategory.Film, "Argo", 2012, "GRP.MKV", null, null, "x265", null, null, "movie")]
+    [InlineData("Argo.2012.H.264-GRP.MKV", UnifiedCategory.Film, "Argo", 2012, "GRP", null, null, "x264", null, null, "movie")]
+    [InlineData("Argo.2012.H.265-GRP.MKV", UnifiedCategory.Film, "Argo", 2012, "GRP", null, null, "x265", null, null, "movie")]
     [InlineData("Blade.Runner.2049.1080p-GRP", UnifiedCategory.Film, "Blade Runner 2049", null, "GRP", "1080p", null, null, null, null, "movie")]
     [InlineData("Film.2020.4k.mkv", UnifiedCategory.Film, "Film 2020", null, null, "2160p", null, null, null, null, "movie")]
     [InlineData("Movie.TRUEFRENCH.DVDRip-X", UnifiedCategory.Film, "Movie", null, null, null, "DVDRip", null, null, null, "movie")]
@@ -25,7 +52,7 @@ public sealed class TitleParserTechnicalSuffixTests
     [InlineData("Argo.2012.TrueHD.7.1.Atmos.1080p.BluRay-GRP", UnifiedCategory.Film, "Argo", 2012, "GRP", "1080p", "BluRay", null, null, null, "movie")]
     [InlineData("Argo.2012.AVC-GRP", UnifiedCategory.Film, "Argo", 2012, "GRP", null, null, "x264", null, null, "movie")]
     [InlineData("Argo.2012.Blu-ray.AVC-GRP", UnifiedCategory.Film, "Argo", 2012, "GRP", null, "BluRay", "x264", null, null, "movie")]
-    [InlineData("Argo.2012.XviD-GRP", UnifiedCategory.Film, "Argo", 2012, "GRP", null, null, null, null, null, "movie")]
+    [InlineData("Argo.2012.XviD-GRP", UnifiedCategory.Film, "Argo", 2012, "GRP", null, null, "XviD", null, null, "movie")]
     [InlineData("Argo.FRENCH.1080p.WEB-DL.x264-GRP", UnifiedCategory.Film, "Argo", null, "GRP", "1080p", "WEB-DL", "x264", null, null, "movie")]
     [InlineData("Artist.Show.2020.DTS.1080p", UnifiedCategory.Spectacle, "Artist Show", 2020, null, "1080p", null, null, null, null, "movie")]
     [InlineData("Movie.2020.DTS.1080p", UnifiedCategory.Animation, "Movie", 2020, null, "1080p", null, null, null, null, "movie")]

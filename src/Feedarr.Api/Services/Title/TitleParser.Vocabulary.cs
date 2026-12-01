@@ -5,15 +5,14 @@ namespace Feedarr.Api.Services.Titles;
 
 public sealed partial class TitleParser
 {
-    private static readonly Regex RxSeasonEpisode = new(@"(?i)\bS(?<s>(?:19|20)\d{2}|\d{1,2})E(?<e>\d{1,4})(?:v\d+)?(?:E(?<e2>\d{1,4})(?:v\d+)?|-(?<e2>\d{1,4})(?:v\d+)?)?\b", RegexOptions.Compiled);
+    private static readonly Regex RxSeasonEpisode = new(@"(?i)\bS(?<s>(?:19|20)\d{2}|\d{1,2})\s*E(?<e>\d{1,4})(?:v\d+)?(?:E(?<e2>\d{1,4})(?:v\d+)?|-(?<e2>\d{1,4})(?:v\d+)?)?\b", RegexOptions.Compiled);
     private static readonly Regex RxAltSeasonEpisode = new(@"(?i)\b(?<s>\d{1,2})x(?<e>\d{1,4})(?:v\d+)?(?:-(?<e2>\d{1,4})(?:v\d+)?)?\b", RegexOptions.Compiled);
-    private static readonly Regex RxSeasonOnly = new(@"(?i)\bS(?<s>\d{1,2})(?!\d|E\d)", RegexOptions.Compiled);
+    private static readonly Regex RxSeasonOnly = new(@"(?i)\bS(?<s>\d{1,2})(?=\b|MULTI\d*\b)", RegexOptions.Compiled);
     private static readonly Regex RxSeasonWord = new(@"(?i)\b(season|saison)[\s._-]*(?<s>\d{1,2})\b", RegexOptions.Compiled);
     private static readonly Regex RxSeasonDisc = new(@"(?i)\bS(?<s>\d{1,2})D(?<d>\d{1,2})\b", RegexOptions.Compiled);
-    private static readonly Regex RxEpisodeOnly = new(@"(?i)\bE(?<e>\d{1,4})\b", RegexOptions.Compiled);
+    private static readonly Regex RxEpisodeOnly = new(@"(?i)\bE(?<e>\d{1,4})(?<revision>v\d+)?\b", RegexOptions.Compiled);
     private static readonly Regex RxAirDateYmd = new(@"\b(?<y>19\d{2}|20\d{2})[._/ -](?<m>\d{1,2})[._/ -](?<d>\d{1,2})\b", RegexOptions.Compiled);
     private static readonly Regex RxAirDateDmy = new(@"\b(?<d>\d{1,2})[._/ -](?<m>\d{1,2})[._/ -](?<y>19\d{2}|20\d{2})\b", RegexOptions.Compiled);
-    private static readonly Regex RxSYearEpisode = new(@"(?i)\bS(19\d{2}|20\d{2})E\d{1,4}\b", RegexOptions.Compiled);
     private static readonly Regex RxYear = new(@"\b(19\d{2}|20\d{2})\b", RegexOptions.Compiled);
     private static readonly Regex RxYearLangGlue = new(
         @"(?i)\b(?<year>19\d{2}|20\d{2})(?<tag>multi\d*|multi|dual|vff|vfq|vfi|vf\d*|vf|vostfr|vost|vof|truefrench|subfrench|french|fr|eng|english|vo|complete|integrale|intégrale|intergale|collection|pack)\b",

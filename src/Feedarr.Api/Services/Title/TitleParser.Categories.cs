@@ -6,7 +6,8 @@ namespace Feedarr.Api.Services.Titles;
 public sealed partial class TitleParser
 {
     // Per-call immutable input; policies are shared and contain no per-release state.
-    private readonly record struct ParseInput(string Original, string Tokens, UnifiedCategory Category);
+    private readonly record struct ParseInput(string Original, string Tokens, UnifiedCategory Category,
+        Match? EpisodeMarker = null, AirDateEvidence? BroadcastDate = null);
 
     private abstract class CategoryParser
     {
@@ -26,7 +27,7 @@ public sealed partial class TitleParser
         };
 
         public abstract string Normalize(string raw, UnifiedCategory category);
-        public virtual void ReadStructure(ParseInput input, ParsedTitle parsed) { }
+        public virtual ParseInput ReadStructure(ParseInput input, ParsedTitle parsed, TechnicalSuffix suffix) => input;
         public abstract Match? FindYear(ParseInput input, TechnicalSuffix suffix);
         public abstract string CleanTitle(ParseInput input, ParsedTitle parsed, TechnicalSuffix suffix, Match? year);
     }
@@ -52,21 +53,21 @@ public sealed partial class TitleParser
         }
 
         public override Match? FindYear(ParseInput input, TechnicalSuffix suffix)
-            => FindVideoReleaseYear(input.Tokens, input.Category, suffix);
+            => FindVideoReleaseYear(input, suffix);
 
         public override string CleanTitle(ParseInput input, ParsedTitle parsed, TechnicalSuffix suffix, Match? year)
-            => CleanContextualTitle(input.Tokens, input.Category, parsed, suffix, year);
+            => CleanContextualTitle(input, parsed, suffix, year);
     }
 
     private sealed class EpisodicCategoryParser : VideoCategoryParser
     {
-        public override void ReadStructure(ParseInput input, ParsedTitle parsed)
-            => EpisodeRecognition.ParseSeriesTokens(input.Tokens, parsed);
+        public override ParseInput ReadStructure(ParseInput input, ParsedTitle parsed, TechnicalSuffix suffix)
+            => EpisodeRecognition.ReadStructure(input, parsed, suffix);
     }
 
     private sealed class BroadcastCategoryParser : VideoCategoryParser
     {
-        public override void ReadStructure(ParseInput input, ParsedTitle parsed)
-            => EpisodeRecognition.ParseEmissionTokens(input.Tokens, parsed);
+        public override ParseInput ReadStructure(ParseInput input, ParsedTitle parsed, TechnicalSuffix suffix)
+            => EpisodeRecognition.ReadStructure(input, parsed, suffix);
     }
 }
