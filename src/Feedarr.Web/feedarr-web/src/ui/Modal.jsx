@@ -6,6 +6,7 @@ import ModalErrorBoundary from "./ModalErrorBoundary.jsx";
 export default function Modal({
   open,
   title,
+  ariaLabel,
   onClose,
   closeDisabled = false,
   children,
@@ -81,6 +82,7 @@ export default function Modal({
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
+        aria-label={ariaLabel}
       >
         <div className="modal-head">
           <div className={`modal-title${titleClassName ? ` ${titleClassName}` : ""}`}>{title}</div>

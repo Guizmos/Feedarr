@@ -12,13 +12,75 @@ import { getIndexerClass } from "./library/utils/helpers.js";
 import { getActiveUiLanguage } from "../app/locale.js";
 import { tr } from "../app/uiText.js";
 import { copyLogDetails, formatLogDisplay, normalizeLogLevel, parseLogData } from "./activity/logDetails.js";
+import SettingsLogging from "./settings/SettingsLogging.jsx";
+import useLoggingSettings, {
+  formatDiagnosticTime, logLevelLabel, refreshLoggingSettings, saveMinimumLogLevel,
+} from "./settings/hooks/useLoggingSettings.js";
 import "../styles/logs.css";
 
 function fmtTs(ts) { return ts ? new Date(ts * 1000).toLocaleString(getActiveUiLanguage()) : "—"; }
 
-function LogLevelBadge({ value }) {
+function LogLevelBadge({ value, label }) {
   const level = normalizeLogLevel(value);
-  return <span className={`pill logs-level${level === "warn" ? " pill-warn" : ""} logs-level--${level}`}>{level.toUpperCase()}</span>;
+  return <span className={`pill logs-level${level === "warn" ? " pill-warn" : ""} logs-level--${level}`}>{label || level.toUpperCase()}</span>;
+}
+
+function LogsHeader() {
+  const status = useLoggingSettings();
+  const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState(null);
+  const [error, setError] = useState("");
+  const optionsButton = useRef(null);
+  const permanent = status.data?.minimumLevel;
+  const level = draft ?? permanent;
+  const dirty = !!permanent && level !== permanent;
+
+  useEffect(() => { void refreshLoggingSettings(); }, []);
+  const close = useCallback(() => {
+    setOpen(false);
+    optionsButton.current?.focus();
+  }, []);
+
+  function openOptions() {
+    setDraft(null);
+    setError("");
+    if (status.error) void refreshLoggingSettings();
+    setOpen(true);
+  }
+
+  async function save() {
+    setError("");
+    try {
+      await saveMinimumLogLevel(level);
+      setDraft(null);
+    } catch (failure) {
+      setError(failure.message || tr("Enregistrement impossible.", "Could not save logging settings."));
+    }
+  }
+
+  const optionsTitle = tr("Options des logs", "Log options");
+  return <>
+    <div className="pagehead logs-pagehead">
+      <div>
+        <h1>Logs</h1>
+        <div className="muted">{tr("Événements et diagnostics de l’application", "Application events and diagnostics")}</div>
+        <div className="logs-collection muted">
+          {permanent && <span>{tr("Collecte permanente", "Permanent level")} <LogLevelBadge value={permanent} label={logLevelLabel(permanent)} /></span>}
+          {status.remaining > 0 && <span>Diagnostic <LogLevelBadge value={status.data.diagnosticLevel} label={status.data.diagnosticLevel} />
+            <span className="logging-timer" role="timer">{formatDiagnosticTime(status.remaining)}</span>
+          </span>}
+        </div>
+      </div>
+      <button ref={optionsButton} className="btn-soft logs-options-button" type="button" aria-haspopup="dialog"
+        aria-expanded={open} onClick={openOptions}>
+        <AppIcon name="settings" />{tr("Options", "Options")}
+      </button>
+    </div>
+    <Modal open={open} title={optionsTitle} ariaLabel={optionsTitle} onClose={close} closeDisabled={status.busy} width={600}
+      modalClassName="logs-options-modal">
+      <SettingsLogging settings={{ status, level, dirty, error, onChange: value => { setDraft(value); setError(""); } }} onApply={save} />
+    </Modal>
+  </>;
 }
 
 function rememberedPagination(key, fallback) {
@@ -124,7 +186,7 @@ export default function Activity() {
   const exception = data && typeof data === "object" ? data.exception ?? data.exceptions ?? data.error ?? data.stackTrace : null;
   const types = [tr("Date", "Date"), tr("Niveau", "Level"), tr("Type", "Type"), tr("Source", "Source"), tr("Message", "Message")];
   return <ErrorBoundary label="Logs"><div className="page logs-page">
-    <div className="pagehead"><div><h1>Logs</h1><div className="muted">{tr("Événements et diagnostics de l’application", "Application events and diagnostics")}</div></div></div>
+    <LogsHeader />
     <div className="pagehead__divider" />
     <div className="logs-tools">
       {(eventType || level || query) && <span className="muted" role="status">{tr("Filtres actifs", "Active filters")} · {[eventType, level, query].filter(Boolean).length}</span>}

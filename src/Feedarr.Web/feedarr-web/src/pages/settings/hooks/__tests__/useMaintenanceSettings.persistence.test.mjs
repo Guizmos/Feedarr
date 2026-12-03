@@ -7,10 +7,10 @@ const built = await build({ entryPoints: [fileURLToPath(new URL("../useMaintenan
     b.onResolve({ filter: /^react$/ }, () => ({ path: "react", namespace: "test" }));
     b.onResolve({ filter: /api\/client\.js$/ }, () => ({ path: "api", namespace: "test" }));
     b.onLoad({ filter: /.*/, namespace: "test" }, a => ({ contents: a.path === "api"
-      ? "export const apiGet=(...a)=>globalThis.__maintenanceHook.get(...a);export const apiPut=(...a)=>globalThis.__maintenanceHook.put(...a);"
+      ? "export const apiDelete=()=>{};export const apiPost=()=>{};export const apiGet=(...a)=>globalThis.__maintenanceHook.get(...a);export const apiPut=(...a)=>globalThis.__maintenanceHook.put(...a);"
       : `export function useState(v){const s=globalThis.__maintenanceHook,i=s.index++;if(!(i in s.values))s.values[i]=v;return[s.values[i],v=>{s.values[i]=typeof v==='function'?v(s.values[i]):v;}];}
          export function useRef(v){const s=globalThis.__maintenanceHook,i=s.index++;if(!(i in s.values))s.values[i]={current:v};return s.values[i];}
-         export const useCallback=f=>f;export const useEffect=f=>globalThis.__maintenanceHook.effects.push(f);` }));
+         export const useSyncExternalStore=(_, getSnapshot)=>getSnapshot();export const useCallback=f=>f;export const useEffect=f=>globalThis.__maintenanceHook.effects.push(f);` }));
   } }], });
 const { default: Hook } = await import(`data:text/javascript;base64,${Buffer.from(built.outputFiles[0].text).toString("base64")}`);
 function harness(get = async () => ({})) {

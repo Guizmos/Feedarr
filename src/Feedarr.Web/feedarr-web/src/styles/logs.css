@@ -146,3 +146,10 @@
 
 .logs-detail-actions .btn-soft { border-color: var(--panel-border); background: var(--panel); }
 .logs-detail-actions .btn-soft:hover { background: var(--bg); }
+
+.logs-pagehead { justify-content: space-between; gap: 12px; }
+.logs-collection { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 13px; }
+.logs-collection:not(:empty) { margin-top: 6px; }
+.logs-collection > span { display: inline-flex; align-items: center; gap: 5px; }
+.logs-collection .logging-timer { font-variant-numeric: tabular-nums; }
+.logs-options-button { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; }
