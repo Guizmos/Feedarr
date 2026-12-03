@@ -55,7 +55,6 @@ function LogsHeader({ refresh, loading, clearDisabled, onClear, eventType, onEve
       <SubAction icon="refresh" label={tr("Rafraîchir", "Refresh")} onClick={refresh} disabled={loading} />
       <SubAction icon="settings" label={tr("Options", "Options")} onClick={openOptions}
         ariaHasPopup="dialog" ariaExpanded={open} />
-      <span className="subsep" />
       <SubAction icon="delete" label={tr("Effacer", "Clear")} onClick={onClear} disabled={clearDisabled} />
       <span className="subsep" /><div className="subspacer" />
       <SubSelectIcon icon="filter_list" label={tr("Type", "Type")} value={eventType} onChange={onEventTypeChange}>

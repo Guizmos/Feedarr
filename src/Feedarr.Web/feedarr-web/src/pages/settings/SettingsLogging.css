@@ -15,5 +15,4 @@
 
 @media (max-width: 480px) {
   .logs-options-modal .logging-minimum-actions { width: 100%; }
-  .logs-options-modal .logging-minimum-actions .logging-select { flex: 1 1 120px; }
 }
