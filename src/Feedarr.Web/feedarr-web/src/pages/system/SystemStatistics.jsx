@@ -526,7 +526,7 @@ function FeedarrPanel({ refreshKey, onOverview }) {
     <>
       <div className="statistics-summary-grid">
       <section className="card statistics-overview statistics-hero statistics-group-card">
-        <h2 className="card-title settings-label-info">{tr("Bibliothèque et posters", "Library and posters")}<InfoTooltip label={tr("Couverture", "Coverage")}>{tr("Couverture = releases avec une référence de poster / releases conservées. Ce n’est ni une vérification des fichiers sur disque, ni une mesure de précision du matching.", "Coverage = retained releases with a poster reference / retained releases. It is neither a disk-file integrity check nor matching accuracy.")}</InfoTooltip></h2>
+        <h2 className="card-title settings-label-info">{tr("Bibliothèque et posters", "Library and posters")}<InfoTooltip label={tr("Couverture", "Coverage")}>{tr("Couverture = releases avec une référence de poster / releases conservées des indexeurs actifs. Ce n’est ni une vérification des fichiers sur disque, ni une mesure de précision du matching.", "Coverage = retained releases with a poster reference / retained releases from active indexers. It is neither a disk-file integrity check nor matching accuracy.")}</InfoTooltip></h2>
         <dl className="statistics-metrics">
           <MetricCard title={tr("Total releases", "Total releases")} value={displayCount(data.releasesCount)} tone="volume" />
           <MetricCard title={tr("Couverture posters", "Poster coverage")} value={matchPct == null ? "—" : `${matchPct}%`} tone="success" />
@@ -535,7 +535,7 @@ function FeedarrPanel({ refreshKey, onOverview }) {
         </dl>
         <CoverageProgress value={matchPct} />
       </section>
-      <section className="card statistics-overview statistics-efficiency statistics-group-card"><h2 className="card-title">{tr("Efficacité des posters", "Poster efficiency")}</h2><dl className="statistics-metrics">          <MetricCard title={tr("Réutilisation posters", "Poster reuse")} value={data.distinctPosterFiles > 0 && Number.isFinite(data.posterReuseRatio) ? `${data.posterReuseRatio}×` : "—"} tone="reuse" help={tr("Releases avec poster / fichiers de posters distincts référencés. Une référence peut être partagée entre plusieurs releases.", "Releases with posters / distinct referenced poster files. Several releases can share a reference.")} />
+      <section className="card statistics-overview statistics-efficiency statistics-group-card"><h2 className="card-title">{tr("Efficacité des posters", "Poster efficiency")}</h2><dl className="statistics-metrics">          <MetricCard title={tr("Réutilisation posters", "Poster reuse")} value={data.distinctPosterFiles > 0 && Number.isFinite(data.posterReuseRatio) ? `${data.posterReuseRatio}×` : "—"} tone="reuse" help={tr("Releases des indexeurs actifs avec poster / fichiers de posters distincts qu’elles référencent. Une référence peut être partagée entre plusieurs releases.", "Releases from active indexers with posters / distinct poster files they reference. Several releases can share a reference.")} />
           <MetricCard title={tr("Fichiers référencés uniques", "Unique referenced files")} value={displayCount(data.distinctPosterFiles)} tone="reuse" />
 </dl></section>
       </div>
@@ -833,7 +833,7 @@ function ProvidersPanel({ refreshKey, summary, overview }) {
   return (
     <>
       <section className="card statistics-group-card statistics-overview statistics-hero">
-        <h2 className="card-title settings-label-info">{tr("Qualité des métadonnées", "Metadata quality")}<InfoTooltip label={tr("Périmètre et preuves", "Scope and evidence")}>{tr("État actuel de la bibliothèque, avec provenance historique non déduite. Les identités manuelles explicites et la réutilisation locale sont mesurables, mais pas le nombre de matchs automatiques V2 ni leur précision. Les causes des posters manquants ne sont pas enregistrées de manière exhaustive.", "Current library state; historical provenance is not inferred. Explicit manual identities and local reuse are measurable, but V2 automatic match counts and accuracy are not. Missing-poster causes are not recorded exhaustively.")}</InfoTooltip></h2>
+        <h2 className="card-title settings-label-info">{tr("Qualité des métadonnées", "Metadata quality")}<InfoTooltip label={tr("Périmètre et preuves", "Scope and evidence")}>{tr("La couverture des posters concerne les indexeurs actifs. La provenance historique de la bibliothèque n’est pas déduite. Les identités manuelles explicites et la réutilisation locale sont mesurables, mais pas le nombre de matchs automatiques V2 ni leur précision. Les causes des posters manquants ne sont pas enregistrées de manière exhaustive.", "Poster coverage includes active indexers. Historical library provenance is not inferred. Explicit manual identities and local reuse are measurable, but V2 automatic match counts and accuracy are not. Missing-poster causes are not recorded exhaustively.")}</InfoTooltip></h2>
         <dl className="statistics-metrics">
           <MetricCard title={tr("Couverture posters", "Poster coverage")} value={percentage(overview?.releasesWithPoster, overview?.releasesCount) == null ? "—" : `${percentage(overview.releasesWithPoster, overview.releasesCount)}%`} tone="success" />
           <MetricCard title={tr("Posters manquants", "Missing posters")} value={displayCount(overview?.missingPosters)} tone="missing" />
@@ -939,7 +939,7 @@ function ReleasesPanel({ refreshKey }) {
       <div className="card statistics-group-card statistics-overview statistics-hero">
         <h2 className="card-title">{tr("État de la bibliothèque", "Library overview")}</h2>
         <dl className="statistics-metrics">
-          <MetricCard title={tr("Couverture posters", "Poster coverage")} tone="success" value={percentage(data.withPoster, data.releasesCount) == null ? "—" : `${percentage(data.withPoster, data.releasesCount)}%`} help={tr("Part des releases disposant d’un poster, directement ou via leur entité média. Ce taux ne mesure pas la fiabilité de l’identification.", "Share of releases with a poster, directly or through their media entity. This does not measure identification accuracy.")} />
+          <MetricCard title={tr("Couverture posters", "Poster coverage")} tone="success" value={percentage(data.withPoster, data.releasesCount) == null ? "—" : `${percentage(data.withPoster, data.releasesCount)}%`} help={tr("Part des releases des indexeurs actifs disposant d’un poster, directement ou via leur entité média. Ce taux ne mesure pas la fiabilité de l’identification.", "Share of releases from active indexers with a poster, directly or through their media entity. This does not measure identification accuracy.")} />
           <MetricCard title={tr("Total Releases", "Total releases")} value={formatNumber(data.releasesCount)} />
           <MetricCard title={tr("Avec Poster", "With poster")} value={formatNumber(data.withPoster)} tone="success" />
           <MetricCard title={tr("Sans Poster", "Without poster")} value={formatNumber(data.missingPoster)} tone="missing" />

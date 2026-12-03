@@ -75,7 +75,7 @@ export default function useSystemController(section = "overview") {
   const [external, setExternal] = useState(createDefaultExternal);
   const [externalProviders, setExternalProviders] = useState({ definitions: [], instances: [] });
   const [providerStats, setProviderStats] = useState(createDefaultProviderStats);
-  const [missingPosterCount, setMissingPosterCount] = useState(0);
+  const [posterCoverage, setPosterCoverage] = useState(null);
   const [storageInfo, setStorageInfo] = useState(createDefaultStorageInfo);
   const updates = useUpdates();
 
@@ -88,7 +88,7 @@ export default function useSystemController(section = "overview") {
       apiGet("/api/sources"),
       apiGet("/api/settings/external"),
       apiGet("/api/system/providers"),
-      apiGet("/api/posters/missing-count"),
+      showProviders ? apiGet("/api/system/stats/releases") : null,
       apiGet("/api/providers/external"),
     ]);
 
@@ -148,15 +148,11 @@ export default function useSystemController(section = "overview") {
       errors.push("Configuration metadata indisponible");
     }
 
-    if (missingRes.status === "fulfilled") {
-      setMissingPosterCount(Math.max(0, Number(missingRes.value?.count ?? 0)));
-    } else {
-      setMissingPosterCount(0);
-    }
+    setPosterCoverage(missingRes.status === "fulfilled" ? missingRes.value : null);
 
     if (errors.length) setErr(errors.join(" • "));
     setLoading(false);
-  }, []);
+  }, [showProviders]);
 
   const loadStorage = useCallback(async () => {
     try {
@@ -176,17 +172,10 @@ export default function useSystemController(section = "overview") {
     loadStorage();
   }, [showStorage, loadStorage]);
 
-  const releasesCount = useMemo(() => {
-    return Number(status?.releasesCount ?? status?.ReleasesCount ?? 0);
-  }, [status]);
-
-  const matchingPercent = useMemo(() => {
-    const raw =
-      releasesCount > 0
-        ? Math.round(((releasesCount - (missingPosterCount || 0)) / releasesCount) * 100)
-        : 0;
-    return Math.max(0, Math.min(100, raw));
-  }, [releasesCount, missingPosterCount]);
+  const missingPosterCount = posterCoverage?.missingPoster ?? null;
+  const matchingPercent = posterCoverage?.releasesCount > 0
+    ? Math.round((posterCoverage.withPoster / posterCoverage.releasesCount) * 100)
+    : null;
 
   const matchingColor = useMemo(() => {
     if (matchingPercent <= 50) return "#ef4444";
