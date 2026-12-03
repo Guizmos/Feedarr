@@ -79,6 +79,7 @@ public sealed partial class TitleParser
             tail = Regex.Replace(tail, @"(?:^|[\s._-])MUET(?=$|[\s._-])", " ").Trim(' ', '.', '_', '-');
         if (tail.Length > 0 && !IsMetadataWords(tail) &&
             !(suffix.Rich && (IsDatedSubtitleMetadata(tail, category) ||
+                IsDatedLanguageChain(tail, raw[technical..], category, suffix) ||
                 category == UnifiedCategory.Film && suffix.Resolution is not null && RxDatedFilmFormatLanguage.IsMatch(tail) ||
                 category is UnifiedCategory.Film or UnifiedCategory.Animation or UnifiedCategory.Spectacle &&
                 IsVideoEditorialMetadata(tail)))) return null;
@@ -186,6 +187,27 @@ public sealed partial class TitleParser
         // rich video suffix, with an explicit subtitle declaration.
         return category is UnifiedCategory.Film or UnifiedCategory.Animation &&
             Regex.IsMatch(value.Trim(), @"(?i)^(?:KOREAN\s+VOSTFR|FANSUB\s+VOSTFR|VOSTFR\s+FANSUB)$");
+    }
+
+    private static bool IsDatedLanguageChain(string value, string technicalTail, UnifiedCategory category, TechnicalSuffix suffix)
+    {
+        if (category is not (UnifiedCategory.Film or UnifiedCategory.Animation) ||
+            suffix.Source is null || suffix.Codec is null or "AC3")
+            return false;
+
+        if (Regex.IsMatch(value, @"(?i)^(?:CUSTOM\s+)?VOSTFR\s+FANSUB(?:\s+SD)?$") ||
+            Regex.IsMatch(value, @"(?i)^MULTI\d*\s+(?:VFF|VFQ|VFI|VF\d+)-(?:VO|VFF|VFQ|VFI|VF\d+)(?:-(?:VO|VFF|VFQ|VFI|VF\d+))*$"))
+            return true;
+
+        // DOLBY finishes the language block only when it introduces TRUEHD.
+        if (Regex.IsMatch(value, @"(?i)^(?:VFF|VFQ|VFI)\s+VO\s+DOLBY$"))
+            return Regex.IsMatch(technicalTail.TrimStart(), @"(?i)^TRUEHD\b");
+
+        // Require several distinct standardized audio codes in the entire block.
+        var codes = Regex.Match(value,
+            @"(?i)^(?<code>ENG|FRE|GER|ITA|SPA|HUN|JPN|POR|RUS)(?:\s+(?<code>ENG|FRE|GER|ITA|SPA|HUN|JPN|POR|RUS)){3,}$");
+        return codes.Success && codes.Groups["code"].Captures.Select(c => c.Value)
+            .Distinct(StringComparer.OrdinalIgnoreCase).Count() >= 4;
     }
 
     // A broadcast date is not a generic movie suffix. Recognize only an explicit

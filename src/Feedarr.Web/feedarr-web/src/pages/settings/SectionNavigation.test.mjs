@@ -83,6 +83,6 @@ test("Maintenance keeps General default and diagnostic drafts mounted without re
     assert.equal(document.getElementById("minimum-log-level"), select); assert.equal(select.value, "Debug");
     assert.equal(requests.length, before); assert.equal(visiblePanels().length, 1);
     assert.equal(visiblePanels()[0].id, tab("Journalisation").getAttribute("aria-controls"));
-    assert.equal(requests.filter(p => p === "/api/settings/logging").length, 2);
+    assert.equal(requests.filter(p => p === "/api/settings/logging").length, 1);
   } finally { await act(async () => root.unmount()); env.restore(); }
 });

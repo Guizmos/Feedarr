@@ -32,6 +32,32 @@ public sealed class TitleParserTechnicalSuffixTests
         Assert.Equal(codec, parsed.Codec);
     }
 
+    [Theory]
+    [InlineData("Film.1993.MULTi.VFF.1080p.FULL.DISC.DTS-HD.MA.5.1.VC1-TEAM")]
+    [InlineData("Film.1993.1080p.FULL.DISC.VC-1")]
+    public void Parse_FullDiscCorroboratesVc1WithoutAnExplicitSource(string raw)
+    {
+        var parsed = new TitleParser().Parse(raw, UnifiedCategory.Film);
+
+        Assert.Equal("Film", parsed.TitleClean);
+        Assert.Equal(1993, parsed.Year);
+        Assert.Equal("1080p", parsed.Resolution);
+        Assert.Null(parsed.Source);
+        Assert.Equal("VC-1", parsed.Codec);
+    }
+
+    [Theory]
+    [InlineData("The.VC-1.Story.1080p", "The VC-1 Story")]
+    [InlineData("Film.1080p.FULL.DISC.Story.VC1", "Film 1080p FULL DISC Story VC1")]
+    [InlineData("Film.1080p.FULL.DISC.DTS-HD.Story.AC3.VC1", "Film")]
+    public void Parse_Vc1DoesNotCrossAnUnrecognizedGap(string raw, string title)
+    {
+        var parsed = new TitleParser().Parse(raw, UnifiedCategory.Film);
+
+        Assert.Equal(title, parsed.TitleClean);
+        Assert.NotEqual("VC-1", parsed.Codec);
+    }
+
     // Resolution alone is intentionally insufficient to disambiguate a title number.
     [Theory]
     [InlineData("Argo.2012.H.264-GRP.MKV", UnifiedCategory.Film, "Argo", 2012, "GRP", null, null, "x264", null, null, "movie")]

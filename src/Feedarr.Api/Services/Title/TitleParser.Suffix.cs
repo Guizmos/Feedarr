@@ -68,12 +68,13 @@ public sealed partial class TitleParser
         // work boundary on their own. Keep this vocabulary scoped to films/series.
         private static readonly Regex VideoDistributionTags = new(
             @"(?i)\b(?:BDREMUX|FRTV|TV5M|TV5P|AMAZN|INTERNAL)\b", RegexOptions.Compiled);
-        // VC-1 is projection evidence inside a corroborated suffix. It does not
-        // establish a title boundary or change how a terminal group is recognized.
-        private static readonly Regex Vc1InSuffix = new(@"(?i)(?<=\s)VC[ -]?1\b", RegexOptions.Compiled);
+        private const string FullDisc = @"FULL[ .-]+DISC";
+        private const string Vc1 = @"VC[ -]?1";
+        // VC-1 stays out of the general lexer and group recognition.
+        private static readonly Regex Vc1InSuffix = new($@"(?i)(?<=\s){Vc1}\b", RegexOptions.Compiled);
 
         private static readonly Regex VideoBridges = new(
-            @"(?i)\b(?:MHD|CORE|FULL[ .-]+DISC|COMPLETE|BURAY|BLURAYX26[45]|MULT|ULTIMATE[ .-]+COLLECTOR['’]?S[ .-]+EDITION[ .-]+4K[ .-]+REMASTER|(?<webService>WAVVE|VIU)|(?<vhsAudio>VHSRIP[ .-]+VORBIS))\b",
+            $@"(?i)\b(?:MHD|CORE|(?<fullDisc>{FullDisc})|COMPLETE|BURAY|BLURAYX26[45]|MULT|ULTIMATE[ .-]+COLLECTOR['’]?S[ .-]+EDITION[ .-]+4K[ .-]+REMASTER|(?<webService>WAVVE|VIU)|(?<vhsAudio>VHSRIP[ .-]+VORBIS)|(?<webInterstitial>QSV|MA|FLMN|NOWTVIT|3D[ .-]+FTAB)|(?<discCodec>{Vc1}))\b",
             RegexOptions.Compiled);
 
         private static List<SuffixToken> ReadSuffixTokens(string raw, bool game, bool forGroup = false, UnifiedCategory category = UnifiedCategory.Autre)
@@ -121,36 +122,64 @@ public sealed partial class TitleParser
         {
             if (resolution.Kind != "resolution" || resolution.Value.Equals("4k", StringComparison.OrdinalIgnoreCase))
                 return false;
-            var matches = VideoBridges.Matches(raw, resolution.End);
-            if (matches.Count == 0) return false;
+            // MA inside an existing DTS-HD MA token is audio metadata.
+            var matches = VideoBridges.Matches(raw, resolution.End)
+                .Where(m => !m.Groups["webInterstitial"].Success ||
+                    !originalTokens.Any(t => t.Start <= m.Index && t.End >= m.Index + m.Length))
+                .ToArray();
+            if (matches.Length == 0) return false;
 
             // Treat compound bridge candidates atomically during qualification.
             // Unqualified candidates leave the original lexer output untouched.
             var tokens = originalTokens.Where(t => t.Start >= resolution.End &&
                     !matches.Any(m => m.Index < t.End && m.Index + m.Length > t.Start))
-                .Concat(matches.Select(m => new SuffixToken(m.Index, m.Index + m.Length, m.Value, "bridge",
+                .Concat(matches.Select(m => new SuffixToken(m.Index, m.Index + m.Length, m.Value,
+                    m.Groups["webInterstitial"].Success ? "web-bridge" :
+                    m.Groups["fullDisc"].Success ? "disc-bridge" :
+                    m.Groups["discCodec"].Success ? "disc-codec" : "bridge",
                     m.Groups["webService"].Success ? "WEB" : m.Groups["vhsAudio"].Success ? "VHSRip" : null)))
                 .OrderBy(t => t.Start).ToList();
             var qualified = new List<SuffixToken>();
             var end = resolution.End;
-            foreach (var token in tokens)
+            for (var i = 0; i < tokens.Count; i++)
             {
+                var token = tokens[i];
                 if (token.Start < end || token.Kind == "resolution" ||
                     raw.AsSpan(end, token.Start - end).ContainsAnyExcept(" ._+-\t".AsSpan())) return false;
-                if (token.Anchor)
+                if (token.Anchor || token.Kind == "disc-codec")
                 {
                     if (qualified.Count == 0 || token.Value.Equals("PROPER", StringComparison.OrdinalIgnoreCase) ||
+                        (token.Kind == "disc-codec" && !qualified.Any(b => b.Kind == "disc-bridge")) ||
                         qualified.Any(bridge => bridge.Normalized switch
                         {
-                            "WEB" => token.Normalized is not ("WEB" or "WEB-DL" or "WEBRip"),
+                            "WEB" => !IsWebSource(token),
                             "VHSRip" => token.Kind != "codec" || token.Normalized == "AC3",
                             _ => false
-                        }))
+                        }) ||
+                        (qualified.Any(b => b.Kind == "web-bridge") &&
+                            (!IsWebSource(token) || !HasConnectedVideoCodec(raw, tokens, i))))
                         return false;
                     AddVideoBridges(originalTokens, qualified);
                     return true;
                 }
-                if (token.Kind == "bridge") qualified.Add(token);
+                if (token.Kind is "bridge" or "web-bridge" or "disc-bridge") qualified.Add(token);
+                end = token.End;
+            }
+            return false;
+        }
+
+        private static bool IsWebSource(SuffixToken token) => token.Normalized is "WEB" or "WEB-DL" or "WEBRip";
+
+        private static bool HasConnectedVideoCodec(string raw, List<SuffixToken> tokens, int sourceIndex)
+        {
+            var end = tokens[sourceIndex].End;
+            for (var i = sourceIndex + 1; i < tokens.Count; i++)
+            {
+                var token = tokens[i];
+                if (!TokenGap(raw[end..token.Start]) || token.Kind is "source" or "resolution" ||
+                    token.NumericVideoResolution || IsWebSource(token)) return false;
+                if ((token.Kind == "codec" && token.Normalized != "AC3") || token.Normalized is "XviD" or "DivX")
+                    return true;
                 end = token.End;
             }
             return false;
@@ -202,13 +231,30 @@ public sealed partial class TitleParser
             return anchors >= 2 || TerminalSignature(raw[end..]);
         }
 
+        private static bool TryBridgeBdRemuxLanguageTail(string raw, List<SuffixToken> tokens, SuffixToken resolution)
+        {
+            if (resolution.Kind != "resolution" || resolution.Value.Equals("4k", StringComparison.OrdinalIgnoreCase) ||
+                !Regex.IsMatch(raw[resolution.End..],
+                    @"(?i)^\s+CUSTOM\s+MULTI\d*\s+(?<lang>FR|EN|DE|ES|IT|PT)-(?!\k<lang>\b)(?:FR|EN|DE|ES|IT|PT)\s+\d{3}$"))
+                return false;
+
+            var source = Regex.Match(raw[..resolution.Start], @"(?i)\b(?:19|20)\d{2}\s+(?<disc>BD\s+REMUX)\s+$");
+            if (!source.Success) return false;
+            var disc = source.Groups["disc"];
+            AddVideoBridges(tokens, [new(disc.Index, disc.Index + disc.Length, disc.Value, "source", "BluRay")]);
+            return true;
+        }
+
         private static int FindVideoTechnicalStart(string raw, List<SuffixToken> tokens)
         {
             for (var i = 0; i < tokens.Count; i++)
             {
                 if (tokens[i].Start == 0 || !tokens[i].Anchor) continue;
-                if (!EstablishedSequence(raw, tokens, i) && !TryBridgeVideoSequence(raw, tokens, tokens[i])) continue;
-                var start = tokens[i].Start;
+                var anchor = tokens[i];
+                if (!EstablishedSequence(raw, tokens, i) && !TryBridgeVideoSequence(raw, tokens, anchor) &&
+                    !TryBridgeBdRemuxLanguageTail(raw, tokens, anchor)) continue;
+                i = tokens.IndexOf(anchor);
+                var start = anchor.Start;
                 var rich = tokens.Skip(i).Any(t => t.RichVideo);
                 for (var j = i - 1; j >= 0 && TokenGap(raw[tokens[j].End..start]) && !raw[tokens[j].End..start].Any(char.IsDigit); j--)
                 {
@@ -263,14 +309,16 @@ public sealed partial class TitleParser
                 var start = token.Start;
                 if (start == 0 || (!"._+-".Contains(raw[start]) && char.IsLetterOrDigit(raw[start - 1]))) continue;
                 if (token.Kind == "platform" && !Regex.IsMatch(token.Value.Trim(' ', '.', '_', '-'),
-                        @"(?i)^(PC|winmac|macwin|linux|macos|windows|x64|x86|win64|win32|amd64|gog|steam|egs|iso|win|mac)$")) continue;
+                        @"(?i)^(PC|winmac|macwin|linux|macos|windows|x64|x86|win64|win32|amd64|gog|steam|egs|iso|win|mac)$") &&
+                    !IsQualifiedGamePortable(token.Value, raw[token.End..])) continue;
                 var accepted = token.Kind is "version" or "build" or "platform"
                     ? EstablishedSequence(raw, tokens, i)
                     : GameTailIsKnown(raw, tokens, i);
                 // Unknown words after a version normally keep it in the title.
                 // Recognize only complete distribution chains observed locally,
                 // at the version boundary so preceding editions/DLC names survive.
-                if (token.Kind == "version" && IsKnownGameVersionTail(raw[token.End..]))
+                if (token.Kind == "version" && (IsKnownGameVersionTail(raw[token.End..]) ||
+                    IsKnownCombinedGameVersion(raw[start..])))
                     accepted = true;
                 if (token.Kind is "version" or "build")
                 {
@@ -347,19 +395,35 @@ public sealed partial class TitleParser
             if (codec is null or "AC3")
             {
                 var legacyCodec = suffix.FirstOrDefault(t => t.Normalized is "XviD" or "DivX")?.Normalized;
-                if (legacyCodec is null && resolution is not null && source is not null)
+                if (legacyCodec is null && resolution is not null)
                 {
                     var vc1 = Vc1InSuffix.Match(raw, resolution.End);
                     var previous = vc1.Success ? suffix.LastOrDefault(t => t.End <= vc1.Index) : null;
-                    if (previous is not null && TokenGap(raw[previous.End..vc1.Index]))
+                    if (previous is not null && TokenGap(raw[previous.End..vc1.Index]) &&
+                        (source is not null || HasConnectedFullDisc(raw, suffix, resolution.End, vc1.Index)))
                         legacyCodec = "VC-1";
                 }
                 codec = legacyCodec ?? codec;
             }
             var gameResolution = game ? RxRes.Match(raw) : Match.Empty;
-            return new(boundary, suffix.Any(t => t.RichVideo),
+            return new(boundary, codec == "VC-1" || suffix.Any(t => t.RichVideo),
                 gameResolution.Success ? NormalizeResolution(gameResolution.Value) : resolution is null ? null : NormalizeResolution(resolution.Value), source, codec,
                 ExtractSequenceGroup(original, category, boundary < raw.Length));
+        }
+
+        private static bool HasConnectedFullDisc(string raw, List<SuffixToken> suffix, int resolutionEnd, int codecStart)
+        {
+            var end = resolutionEnd;
+            var fullDisc = false;
+            foreach (var token in suffix)
+            {
+                if (token.Start < resolutionEnd) continue;
+                if (token.End > codecStart) break;
+                if (!TokenGap(raw[end..token.Start])) return false;
+                fullDisc |= token.Kind == "disc-bridge";
+                end = token.End;
+            }
+            return fullDisc && TokenGap(raw[end..codecStart]);
         }
 
         private static string? ProjectVideoSource(string raw, List<SuffixToken> suffix)

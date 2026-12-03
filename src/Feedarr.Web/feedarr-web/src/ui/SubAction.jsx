@@ -12,6 +12,8 @@ export default function SubAction({
   className,
   badge,
   badgeTone,
+  ariaHasPopup,
+  ariaExpanded,
 }) {
   return (
     <button
@@ -25,6 +27,8 @@ export default function SubAction({
       onClick={onClick}
       title={title || label}
       aria-label={label}
+      aria-haspopup={ariaHasPopup}
+      aria-expanded={ariaExpanded}
     >
       <AppIcon name={icon} className="subaction__icon" />
       <span className="subaction__label">{label}</span>

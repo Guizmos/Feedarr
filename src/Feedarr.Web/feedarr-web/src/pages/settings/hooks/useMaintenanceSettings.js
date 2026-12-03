@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiGet, apiPut } from "../../../api/client.js";
+import useLoggingSettings, { refreshLoggingSettings, saveMinimumLogLevel } from "./useLoggingSettings.js";
 
 export const defaultMaintenanceSettings = {
   automaticHistoryPurgeEnabled: false,
@@ -177,7 +178,7 @@ function markMaintenanceSettingsError(error) {
   return wrapped;
 }
 
-export default function useMaintenanceSettings() {
+export default function useMaintenanceSettings(active = true) {
   const [maintenanceSettings, setMaintenanceSettings] = useState(defaultMaintenanceSettings);
   const [initialMaintenanceSettings, setInitialMaintenanceSettings] = useState(defaultMaintenanceSettings);
   const [loaded, setLoaded] = useState(false);
@@ -186,25 +187,17 @@ export default function useMaintenanceSettings() {
   const [pulseKinds, setPulseKinds] = useState({});
   const pulseTimerRef = useRef(null);
 
-  const [loggingLevel, setLoggingLevel] = useState("Information");
-  const [initialLoggingLevel, setInitialLoggingLevel] = useState("Information");
-  const [loggingLoaded, setLoggingLoaded] = useState(false);
+  const loggingStatus = useLoggingSettings(active);
+  const [draftLoggingLevel, setDraftLoggingLevel] = useState(null);
   const [loggingError, setLoggingError] = useState("");
-  const loggingDirty = loggingLoaded && loggingLevel !== initialLoggingLevel;
+  const loggingLevel = draftLoggingLevel ?? loggingStatus.data?.minimumLevel;
+  const loggingDirty = !!loggingStatus.data && loggingLevel !== loggingStatus.data.minimumLevel;
   const isDirty = loggingDirty || (loaded &&
     JSON.stringify(buildMaintenancePayload(maintenanceSettings)) !==
     JSON.stringify(buildMaintenancePayload(initialMaintenanceSettings)));
 
-  const loadLoggingSettings = useCallback(async () => {
-    try {
-      const value = await apiGet("/api/settings/logging");
-      setLoggingLevel(value.minimumLevel); setInitialLoggingLevel(value.minimumLevel);
-      setLoggingLoaded(true); setLoggingError("");
-    } catch (error) { setLoggingLoaded(false); setLoggingError(error.message); }
-  }, []);
-
   const loadMaintenanceSettings = useCallback(async () => {
-    const loggingRequest = loadLoggingSettings();
+    const loggingRequest = refreshLoggingSettings();
     try {
       const data = await apiGet("/api/settings/maintenance");
       const normalized = buildMaintenanceState(data || defaultMaintenanceSettings);
@@ -218,7 +211,7 @@ export default function useMaintenanceSettings() {
       setSaveError("Chargement des réglages de maintenance indisponible. Rafraîchissez la page avant de les modifier.");
     }
     await loggingRequest;
-  }, [loadLoggingSettings]);
+  }, []);
 
   const applyPulse = useCallback((keys, kind) => {
     if (pulseTimerRef.current) clearTimeout(pulseTimerRef.current);
@@ -275,8 +268,8 @@ export default function useMaintenanceSettings() {
     const keys = new Set([...changed, "logging.minimumLevel"]);
     setLoggingError("");
     try {
-      const value = await apiPut("/api/settings/logging", { minimumLevel: loggingLevel });
-      setInitialLoggingLevel(value.minimumLevel);
+      await saveMinimumLogLevel(loggingLevel);
+      setDraftLoggingLevel(null);
       applyPulse(keys, "ok");
       return keys;
     } catch (error) {
@@ -307,9 +300,17 @@ export default function useMaintenanceSettings() {
 
   return {
     maintenanceSettings,
-    logging: { level: loggingLevel, loaded: loggingLoaded, dirty: loggingDirty, error: loggingError,
+    logging: {
+      status: loggingStatus,
+      level: loggingLevel,
+      dirty: loggingDirty,
+      error: loggingError,
       pulse: pulseKinds["logging.minimumLevel"],
-      onChange: value => { setLoggingLevel(value); setLoggingError(""); } },
+      onChange: value => {
+        setDraftLoggingLevel(value === loggingStatus.data?.minimumLevel ? null : value);
+        setLoggingError("");
+      },
+    },
     loaded,
     setMaintenanceSettings,
     initialMaintenanceSettings,

@@ -1,9 +1,19 @@
-#logging .logging-label { display: inline-flex; align-items: center; gap: 3px; min-width: 0; }
-#logging .logging-retention { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 16px; margin: 14px 0 0; font-size: 13px; }
-#logging .logging-retention dt { color: var(--muted); }
-#logging .logging-retention dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+.logging-settings .logging-label { display: inline-flex; align-items: center; gap: 3px; min-width: 0; }
+.logging-settings .logging-retention { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 16px; margin: 14px 0 0; font-size: 13px; }
+.logging-settings .logging-retention dt { color: var(--muted); }
+.logging-settings .logging-retention dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
 
-#logging .logging-select { box-sizing: border-box; width: min(180px, 45vw); min-width: 0; }
-#logging .logging-diagnostic-fields { display: grid; gap: 12px; margin-top: 12px; }
-#logging .logging-diagnostic-field { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 16px; font-size: 13px; }
-#logging .logging-diagnostic-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 12px; margin-top: 16px; }
+.logging-settings .logging-select { box-sizing: border-box; width: min(180px, 45vw); min-width: 0; }
+.logging-settings .logging-diagnostic-fields { display: grid; gap: 12px; margin-top: 12px; }
+.logging-settings .logging-diagnostic-field { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 16px; font-size: 13px; }
+.logging-settings .logging-diagnostic-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 12px; margin-top: 16px; }
+.logging-settings .logging-timer { font-variant-numeric: tabular-nums; }
+.logging-settings .logging-error { color: var(--danger, #ef4444); }
+.logging-settings .logging-minimum-row { flex-wrap: wrap; gap: 8px; }
+.logging-settings .logging-minimum-actions { flex-wrap: wrap; gap: 8px; min-width: 0; }
+.logs-options-modal .logging-settings:focus { outline: none; }
+
+@media (max-width: 480px) {
+  .logs-options-modal .logging-minimum-actions { width: 100%; }
+  .logs-options-modal .logging-minimum-actions .logging-select { flex: 1 1 120px; }
+}

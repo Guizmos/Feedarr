@@ -8,12 +8,38 @@ public sealed partial class TitleParser
     private static bool IsKnownGameVersionTail(string tail)
     {
         var distribution = Regex.Match(tail,
-            @"(?i)^(?:[._+-]incl[._+-](?:DLCs[._+-]MULTI\d+[._+-]Repack|\d+[._+-]?DLCs?)|[._+-]RECOMPILED(?:[._+-](?:WIN|WINDOWS)[._+-](?:FRENCH|ENGLISH))?[._+-]MULTI\d+)(?<signature>-[A-Za-z0-9_]+)$");
-        if (!distribution.Success) return false;
-        var signature = distribution.Groups["signature"].Value;
+            @"(?i)^(?:[._+-]incl[._+-](?:DLCs[._+-]MULTI\d+[._+-]Repack|ALL[._+-]DLCs?|\d+[._+-]?DLCs?)|[._+-]RECOMPILED(?:[._+-](?:WIN|WINDOWS)[._+-](?:FRENCH|ENGLISH))?[._+-]MULTI\d+)(?<signature>-[A-Za-z0-9_]+)$");
+        if (distribution.Success)
+            return IsKnownGameSceneSignature(distribution.Groups["signature"].Value);
+
+        var letterRevision = Regex.Match(tail, @"(?i)^\.[a-z]\.\[(?<group>[a-z0-9]+)\.REPACK\]$");
+        return letterRevision.Success && IsKnownGameSceneSignature("-" + letterRevision.Groups["group"].Value);
+    }
+
+    private static bool IsKnownCombinedGameVersion(string suffix)
+    {
+        // The general version token can consume the first characters of the DLC
+        // count. Corroborate the whole version/build/DLC tail from its start.
+        var combined = Regex.Match(suffix,
+            @"(?i)^\.?v\d+(?:\.\d+){2,5}-\d+\.\d+DLCs?\.(?:WIN|WINDOWS)\.(?:X64|X86)\.MULTI\d*(?<signature>-[a-z0-9_]+)$");
+        if (!combined.Success) return false;
+        var signature = combined.Groups["signature"].Value;
+        return IsKnownGameSceneSignature(signature) || Regex.IsMatch(signature, @"(?i)^-(?:GOG|STEAM|EGS)$");
+    }
+
+    private static bool IsKnownGameSceneSignature(string signature)
+    {
         var scene = RxGameScene.Match(signature);
         return scene.Success && scene.Index == 0 && scene.Length == signature.Length;
     }
+
+    private static bool IsQualifiedGamePortable(string token, string tail)
+        => token.Trim(' ', '.', '_', '-').Equals("PORTABLE", StringComparison.OrdinalIgnoreCase) &&
+           Regex.IsMatch(tail, @"(?i)^\.(?:WIN64|WIN32)-[a-z0-9_]+(?:[.-][a-z0-9_]+)*$");
+
+    private static readonly Regex RecompVersionBeforeScene = new(
+        @"(?i)(?<version>[._+-]v\d+(?:[._-]\d+){2,5})(?=[._+-]RECOMP(?<scene>-[a-z0-9_]+)(?:[.-][a-z0-9_]+)*$)",
+        RegexOptions.Compiled);
 
     // PC game identity numbers/annual editions are not video release years. This
     // policy owns that distinction and its distribution-aware title normalization.
@@ -40,6 +66,18 @@ public sealed partial class TitleParser
         }
 
         public override string CleanTitle(ParseInput input, ParsedTitle parsed, TechnicalSuffix suffix, Match? year)
-            => FinishTitle(PrepareTitle(input.Tokens, FindTitleBoundaryForYear(input.Tokens, suffix, year)));
+        {
+            var raw = input.Tokens;
+            var boundary = FindTitleBoundaryForYear(raw, suffix, year);
+            var recomp = RecompVersionBeforeScene.Match(raw);
+            if (recomp.Success && recomp.Index > 0 && recomp.Index + recomp.Length <= boundary &&
+                IsKnownGameSceneSignature(recomp.Groups["scene"].Value))
+            {
+                // The version is explicit. RECOMP can identify a port, so keep it.
+                raw = raw.Remove(recomp.Index, recomp.Length);
+                boundary -= recomp.Length;
+            }
+            return FinishTitle(PrepareTitle(raw, boundary));
+        }
     }
 }

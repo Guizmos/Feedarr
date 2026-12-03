@@ -37,7 +37,7 @@ export default function useSettingsController(section = "general") {
   // Compose specialized hooks
   const providers = useExternalProviderInstances();
   const maintenance = useMaintenanceActions();
-  const maintenanceSettings = useMaintenanceSettings();
+  const maintenanceSettings = useMaintenanceSettings(showMaintenance);
 
   // Extract stable function refs to avoid infinite loops
   const loadExternalFlagsRef = useRef(providers.loadExternalFlags);
