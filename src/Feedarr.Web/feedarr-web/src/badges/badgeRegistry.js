@@ -5,6 +5,15 @@ export const RELEASES_LAST_SEEN_COUNT_KEY = "feedarr:lastSeen:releases";
 export const RELEASES_LAST_SEEN_TS_KEY = "feedarr:lastSeen:releases_ts";
 export const UPDATE_LAST_SEEN_TAG_KEY = "feedarr:lastSeenReleaseTag";
 export const UPDATE_LAST_SEEN_AT_KEY = "feedarr:lastSeenReleaseTag:ts";
+export const BADGE_DISPLAY_SETTINGS_SAVED = "feedarr:badge-display-settings-saved";
+
+export function normalizeBadgeDisplaySettings(settings) {
+  return {
+    badgeNewReleases: settings?.badgeNewReleases !== false,
+    badgeUpdateAvailable: settings?.badgeUpdateAvailable !== false,
+    badgeSystemAlert: settings?.badgeSystemAlert !== false,
+  };
+}
 
 function toNumberOrFallback(value, fallback = 0) {
   const parsed = Number(value);

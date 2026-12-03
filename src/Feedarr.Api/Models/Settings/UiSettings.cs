@@ -48,6 +48,10 @@ public class UiSettings
     public bool BadgeDebug { get; set; } = false;
     public bool BadgeTrace { get; set; } = false;
 
+    public bool BadgeNewReleases { get; set; } = true;
+    public bool BadgeUpdateAvailable { get; set; } = true;
+    public bool BadgeSystemAlert { get; set; } = true;
+
     // Theme: "light" | "dark" | "system"
     public string Theme { get; set; } = "light";
 

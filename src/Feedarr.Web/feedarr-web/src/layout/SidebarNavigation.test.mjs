@@ -14,16 +14,25 @@ const result = await build({
     b.onResolve({ filter: /^(?:react(?:$|[-/])|react-router-dom$|lucide-react$)/ }, args => ({ path: pathToFileURL(require.resolve(args.path)).href, external: true }));
     b.onLoad({ filter: /\/auth\/AuthGate\.jsx$/ }, () => ({ contents: `import React from 'react'; import {Outlet} from 'react-router-dom'; export default function Gate(){return <Outlet/>}`, loader: 'jsx' }));
     b.onLoad({ filter: /\/layout\/Shell\.jsx$/ }, () => ({ contents: `import React,{useState} from 'react'; import {Outlet} from 'react-router-dom'; import Sidebar from './Sidebar.jsx'; import {SubbarProvider} from './SubbarContext.jsx'; import {useSubbar} from './useSubbar.js'; function Actions(){return useSubbar().content} export default function Shell(){const [open,setOpen]=useState(true);return <SubbarProvider><div data-mobile-open={open}><Sidebar onNavigate={()=>setOpen(false)}/><Actions/><Outlet/></div></SubbarProvider>}`, loader: 'jsx' }));
-    b.onLoad({ filter: /\/hooks\/useBadges\.js$/ }, () => ({ contents: `export default function useBadges(){return {activity:3, activityTone:'warn', releases:2, isUpdateAvailable:true}}`, loader: 'js' }));
+    b.onLoad({ filter: /\/hooks\/useBadges\.js$/ }, () => ({ contents: `export default function useBadges(){return {activity:3, activityTone:'warn', releases:2, isUpdateAvailable:true, system:'warn'}}`, loader: 'js' }));
     b.onLoad({ filter: /\/hooks\/useTasks\.js$/ }, () => ({ contents: `export default function useTasks(){return []}`, loader: 'js' }));
     // Real routes, Sidebar and Appearance form; unrelated pages are lightweight destinations.
-    b.onLoad({ filter: /\/pages\/(Library|TopReleases|Activity|History|Indexers|Providers|Login|System)\.jsx$|\/pages\/system\/System(StatisticsPage|Indexers)\.jsx$/ }, () => ({ contents: `import React from 'react'; export default function Destination(){return <h1>Destination</h1>}`, loader: 'jsx' }));
+    b.onLoad({ filter: /\/pages\/(Library|TopReleases|Activity|History|Indexers|Providers|Login)\.jsx$|\/pages\/system\/System(StatisticsPage|Indexers|Updates)\.jsx$/ }, () => ({ contents: `import React from 'react'; export default function Destination(){return <h1>Destination</h1>}`, loader: 'jsx' }));
+    b.onLoad({ filter: /\/pages\/system\/useSystemController\.js$/ }, () => ({ contents: `const load=()=>{}; const updates={hasUnseenUpdate:true}; export default function useSystemController(section){return {showUpdates:section==='updates', load, updates}}`, loader: 'js' }));
   }}],
 });
 let sequence = 0;
-async function mount(path) {
+async function mount(path, persisted = {}) {
   const env = createDomEnvironment({ url: `https://feedarr.test${path}` }); const requests = [];
-  globalThis.fetch = async (url, init = {}) => { requests.push({ url, method: init.method || 'GET' }); return Response.json({ theme: 'light', hideSeenByDefault: false }); };
+  globalThis.fetch = async (url, init = {}) => {
+    const method = init.method || 'GET';
+    requests.push({ url, method });
+    if (new URL(url, window.location.origin).pathname === '/api/settings/ui') {
+      if (method === 'PUT') Object.assign(persisted, JSON.parse(init.body));
+      return Response.json({ theme: 'light', hideSeenByDefault: false, ...persisted });
+    }
+    return Response.json({ theme: 'light', hideSeenByDefault: false });
+  };
   const pages = await import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString('base64')}#${sequence++}`);
   const { createRoot } = await import('react-dom/client'); const root = createRoot(document.getElementById('root'));
   await act(async () => root.render(React.createElement(pages.RouterProvider, { router: pages.router })));
@@ -32,6 +41,78 @@ async function mount(path) {
 const group = name => [...document.querySelectorAll('.snav__group')].find(node => node.textContent.includes(name));
 const submenu = name => document.getElementById(`sidebar-${name}-submenu`);
 const toggle = async name => act(async () => group(name).click());
+
+test('badge display follows saved preferences and keeps system warnings independent', async () => {
+  const persisted = {};
+  const page = await mount('/settings/ui', persisted);
+  const badge = (selector) => document.querySelector(selector)?.querySelector('.snav__badge');
+  const systemBadge = () => group('Système').querySelector('.snav__badge');
+  const change = async (name) => act(async () => document.querySelector(`[role="switch"][aria-label="${name}"]`).click());
+  const save = async () => {
+    await act(async () => document.querySelector('[aria-label="Enregistrer"]').click());
+    // Let the settings page finish its minimum save-feedback interval.
+    await act(async () => new Promise(resolve => setTimeout(resolve, 1050)));
+  };
+  try {
+    await act(async () => document.getElementById('settings-ui-tab-logs').click());
+    const cards = [...document.querySelectorAll('#settings-ui-panel-logs .settings-card')];
+    assert.deepEqual(cards.map(card => card.querySelectorAll('[role=switch]').length), [1, 5, 2]);
+    assert.equal(badge('a[href="/library"]').textContent, '2');
+    assert.equal(systemBadge().textContent, '1');
+
+    await change('Badge des nouvelles releases');
+    await change('Badge de mise à jour disponible');
+    assert.equal(badge('a[href="/library"]').textContent, '2');
+    await save();
+    assert.equal(persisted.badgeNewReleases, false);
+    assert.equal(persisted.badgeUpdateAvailable, false);
+    assert.equal(persisted.badgeSystemAlert, true);
+    assert.ok(!badge('a[href="/library"]'));
+    assert.ok(systemBadge().classList.contains('snav__badge--warn'));
+    await toggle('Système');
+    assert.ok(!badge('a[href="/system/updates"]'));
+
+    await change('Badge de mise à jour disponible');
+    await change('Badge d’alerte système');
+    await save();
+    assert.equal(systemBadge().textContent, '1');
+    assert.equal(badge('a[href="/system/updates"]').textContent, '1');
+    assert.equal(persisted.badgeSystemAlert, false);
+
+    await change('Badge des nouvelles releases');
+    await change('Badge de mise à jour disponible');
+    await save();
+    assert.equal(badge('a[href="/library"]').textContent, '2');
+    assert.equal(systemBadge(), null);
+    assert.equal(badge('a[href="/activity"]').textContent, '3');
+
+    await change('Badge d’alerte système');
+    await save();
+    assert.ok(systemBadge().classList.contains('snav__badge--warn'));
+    assert.equal(window.location.pathname, '/settings/ui');
+    await act(async () => new Promise(resolve => setTimeout(resolve, 1000)));
+    await act(async () => page.router.navigate('/system/updates'));
+    const updateAction = document.querySelector('[aria-label="Mise à jour"]');
+    assert.ok(updateAction);
+    assert.equal(updateAction.querySelector('.subaction__badge'), null);
+  } finally { await page.close(); }
+});
+
+test('update action keeps its unread badge with legacy preferences', async () => {
+  const page = await mount('/system/updates');
+  try {
+    assert.equal(document.querySelector('[aria-label="Mise à jour"] .subaction__badge').textContent, '1');
+  } finally { await page.close(); }
+});
+
+test('sidebar loads previously saved disabled badges when mounted', async () => {
+  const page = await mount('/system/statistics', { badgeNewReleases: false, badgeUpdateAvailable: false });
+  try {
+    assert.equal(document.querySelector('a[href="/library"] .snav__badge'), null);
+    assert.equal(document.querySelector('a[href="/system/updates"] .snav__badge'), null);
+    assert.ok(group('Système').querySelector('.snav__badge--warn'));
+  } finally { await page.close(); }
+});
 
 for (const [path, target, opened] of [['/settings', '/settings/ui', 'Paramètres'], ['/settings/', '/settings/ui', 'Paramètres'], ['/system', '/system/statistics', 'Système'], ['/settings/ui', '/settings/ui', 'Paramètres'], ['/system/storage', '/system/storage', 'Système'], ['/indexers', '/indexers', 'Paramètres']]) {
   test(`direct access ${path} opens its group and keeps compatibility routes`, async () => {

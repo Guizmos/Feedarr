@@ -649,6 +649,9 @@ public sealed class SettingsController : ControllerBase
             BadgeError = dto.BadgeError,
             BadgeDebug = dto.BadgeDebug,
             BadgeTrace = dto.BadgeTrace,
+            BadgeNewReleases = dto.BadgeNewReleases,
+            BadgeUpdateAvailable = dto.BadgeUpdateAvailable,
+            BadgeSystemAlert = dto.BadgeSystemAlert,
             Theme = (dto.Theme ?? "light").Trim().ToLowerInvariant(),
             AnimationsEnabled = dto.AnimationsEnabled,
             OnboardingDone = dto.OnboardingDone

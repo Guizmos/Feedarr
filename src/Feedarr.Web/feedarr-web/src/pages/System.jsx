@@ -5,6 +5,7 @@ import { useSubbarSetter } from "../layout/useSubbar.js";
 import SubAction from "../ui/SubAction.jsx";
 import Loader from "../ui/Loader.jsx";
 import InfoTooltip from "../ui/InfoTooltip.jsx";
+import { useBadgeDisplaySettings } from "../badges/useBadgeStore.js";
 import useSystemController from "./system/useSystemController.js";
 import { fmtBytes, fmtMs, fmtTs } from "./system/systemUtils.js";
 
@@ -28,6 +29,7 @@ export default function System() {
     matchingColor,
     updates,
   } = useSystemController(section);
+  const { badgeUpdateAvailable } = useBadgeDisplaySettings(showUpdates);
   useEffect(() => {
     setContent(
       <>
@@ -42,14 +44,14 @@ export default function System() {
               "subaction--system-verify",
               updates?.updatesChecking ? "is-loading" : "",
             ].filter(Boolean).join(" ")}
-            badge={updates?.hasUnseenUpdate ? 1 : null}
+            badge={badgeUpdateAvailable && updates?.hasUnseenUpdate ? 1 : null}
             badgeTone="error"
           />
         ) : null}
       </>
     );
     return () => setContent(null);
-  }, [setContent, load, showUpdates, updates]);
+  }, [badgeUpdateAvailable, setContent, load, showUpdates, updates]);
 
   return (
     <div className="page page--system">
