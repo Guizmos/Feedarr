@@ -1,4 +1,4 @@
-import React, { useMemo } from "react";
+import React from "react";
 import { tr } from "../../app/uiText.js";
 import { fmtTs } from "./systemUtils.js";
 import { getActiveUiLanguage } from "../../app/locale.js";
@@ -36,23 +36,21 @@ export default function SystemUpdates({
   updatesEnabled,
   currentVersion,
   isUpdateAvailable,
-  latestRelease,
+  channel,
+  latestVersion,
+  latestPublishedAt,
+  checkedAt,
+  changelogChannel,
   releases,
   checkIntervalHours,
 }) {
-  const statusLabel = useMemo(() => {
-    if (!updatesEnabled) return "Désactivé";
-    if (error) return "Erreur de récupération";
-    if (!latestRelease?.tagName) return loading ? "Chargement…" : "Aucune release disponible";
-    if (isUpdateAvailable) return "Mise à jour disponible";
-    return "À jour";
-  }, [updatesEnabled, latestRelease?.tagName, isUpdateAvailable, error, loading]);
-
-  const statusClass = useMemo(() => {
-    if (!updatesEnabled || error) return "warn";
-    if (isUpdateAvailable) return "warn";
-    return "ok";
-  }, [updatesEnabled, isUpdateAvailable, error]);
+  let statusLabel;
+  if (!updatesEnabled) statusLabel = tr("Désactivé", "Disabled");
+  else if (loading) statusLabel = tr("Vérification en cours…", "Checking…");
+  else if (error || !latestVersion) statusLabel = tr("Impossible de vérifier", "Unable to check");
+  else if (isUpdateAvailable) statusLabel = tr("Mise à jour disponible", "Update available");
+  else statusLabel = tr("À jour", "Up to date");
+  const statusClass = updatesEnabled && !error && !isUpdateAvailable && !!latestVersion ? "ok" : "warn";
 
   return (
     <>
@@ -79,22 +77,23 @@ export default function SystemUpdates({
               </div>
             </div>
           </div>
-          <div className="indexer-card">
-            <div className="indexer-row indexer-row--settings">
-              <span className="indexer-title">Dernière release</span>
-              <div className="indexer-actions">
-                <span className="indexer-status">{latestRelease?.tagName ? fmtVersion(latestRelease.tagName) : "-"}</span>
+          {[
+            [tr("Canal de publication", "Release channel"), channel || "—"],
+            [tr("Dernière version du canal", "Latest version on this channel"), fmtVersion(latestVersion)],
+            [channel === "beta" || channel === "dev"
+              ? tr("Image créée le", "Image created")
+              : tr("Publié le", "Published"), fmtDate(latestPublishedAt)],
+            [tr("Dernière vérification", "Last checked"), fmtDate(checkedAt)],
+          ].map(([label, value]) => (
+            <div className="indexer-card" key={label}>
+              <div className="indexer-row indexer-row--settings">
+                <span className="indexer-title">{label}</span>
+                <div className="indexer-actions">
+                  <span className="indexer-status">{value}</span>
+                </div>
               </div>
             </div>
-          </div>
-          <div className="indexer-card">
-            <div className="indexer-row indexer-row--settings">
-              <span className="indexer-title">Publié le</span>
-              <div className="indexer-actions">
-                <span className="indexer-status">{fmtDate(latestRelease?.publishedAt)}</span>
-              </div>
-            </div>
-          </div>
+          ))}
           <div className="indexer-card">
             <div className="indexer-row indexer-row--settings">
               <span className="indexer-title">Statut</span>
@@ -119,7 +118,9 @@ export default function SystemUpdates({
       </div>
 
       <div className="settings-card settings-card--full">
-        <div className="settings-card__title">Changelog</div>
+        <div className="settings-card__title">
+          {changelogChannel === "stable" ? tr("Changelog stable", "Stable changelog") : "Changelog"}
+        </div>
         <div className="indexer-list">
           {releases?.length ? (
             releases.map((release) => (

@@ -213,3 +213,19 @@ test("release errors survive badge metadata selection and keep cached changelog"
   assert.equal(latest.meta.latestRelease.body, "Cached changelog");
   assert.equal(latest.meta.releases.length, 1);
 });
+
+test("the same displayed Docker version can have a new update badge", () => {
+  const definition = getBadgeDefinition("updates");
+  const release = {
+    channel: "beta",
+    latestVersion: "2.5.18-beta.1",
+    isUpdateAvailable: true,
+    latestRelease: { tagName: "v2.5.17" },
+  };
+  const first = definition.selectLatest(null, { ...release, updateId: "beta:sha256:first" });
+  const next = definition.selectLatest(null, { ...release, updateId: "beta:sha256:next" });
+  const seen = { updates: { cursor: first.cursor, meta: {} } };
+  assert.equal(first.meta.latestVersion, next.meta.latestVersion);
+  assert.equal(computeBadgeSnapshot(badgeRegistry, { updates: first }, seen).updates.value, false);
+  assert.equal(computeBadgeSnapshot(badgeRegistry, { updates: next }, seen).updates.value, true);
+});

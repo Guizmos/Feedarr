@@ -2,6 +2,7 @@ using System.Net;
 using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using Feedarr.Api.Options;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Options;
@@ -23,17 +24,18 @@ public sealed record UpdateCheckResult(
     int CheckIntervalHours,
     LatestReleaseInfo? LatestRelease,
     IReadOnlyList<LatestReleaseInfo> Releases,
-    string? Error = null);
+    string? Error = null)
+{
+    public string Channel { get; init; } = "stable";
+    public string? LatestVersion { get; init; }
+    public string? UpdateId { get; init; }
+    public DateTimeOffset? LatestPublishedAt { get; init; }
+    public DateTimeOffset? CheckedAt { get; init; }
+    public string ChangelogChannel { get; init; } = "stable";
+}
 
 public sealed class ReleaseInfoService
 {
-    private enum ReleaseTrack
-    {
-        Stable,
-        Prerelease
-    }
-
-    private const string CacheKey = "updates:latest-release:v1";
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNameCaseInsensitive = true
@@ -44,9 +46,6 @@ public sealed class ReleaseInfoService
     private readonly IOptionsMonitor<UpdatesOptions> _options;
     private readonly ILogger<ReleaseInfoService> _log;
     private readonly SemaphoreSlim _refreshLock = new(1, 1);
-
-    private int _consecutiveFailures;
-    private DateTimeOffset _circuitOpenUntil = DateTimeOffset.MinValue;
 
     public ReleaseInfoService(
         IMemoryCache cache,
@@ -64,86 +63,67 @@ public sealed class ReleaseInfoService
     {
         var cfg = Normalize(_options.CurrentValue);
         var currentVersion = ResolveCurrentVersion();
+        var channel = NormalizeChannel(Environment.GetEnvironmentVariable("FEEDARR_CHANNEL"))
+            ?? DetectChannel(currentVersion) ?? "stable";
+        var usesDocker = channel != "stable";
 
-        if (!cfg.Enabled || string.IsNullOrWhiteSpace(cfg.RepoOwner) || string.IsNullOrWhiteSpace(cfg.RepoName))
+        if (!cfg.Enabled || (!usesDocker && (cfg.RepoOwner.Length == 0 || cfg.RepoName.Length == 0)))
         {
-            return new UpdateCheckResult(
-                Enabled: false,
-                CurrentVersion: currentVersion,
-                IsUpdateAvailable: false,
-                CheckIntervalHours: cfg.CheckIntervalHours,
-                LatestRelease: null,
-                Releases: Array.Empty<LatestReleaseInfo>());
+            return new UpdateCheckResult(false, currentVersion, false, cfg.CheckIntervalHours,
+                null, Array.Empty<LatestReleaseInfo>()) { Channel = channel };
         }
 
-        var now = DateTimeOffset.UtcNow;
-        var ttl = TimeSpan.FromHours(cfg.CheckIntervalHours);
-        var cached = _cache.Get<CachedReleaseState>(CacheKey);
-        if (!forceRefresh && cached is not null && now < cached.ExpiresAtUtc)
+        var cacheKey = ("updates:channel-release", channel, cfg);
+        var cached = _cache.Get<CachedReleaseState>(cacheKey);
+        if (!forceRefresh && cached is not null && DateTimeOffset.UtcNow < cached.ExpiresAtUtc)
+            return BuildResult(cfg, channel, currentVersion, cached);
+
+        await _refreshLock.WaitAsync(ct).ConfigureAwait(false);
+        try
         {
-            return BuildResult(cfg, currentVersion, cached.Releases) with { Error = cached.Error };
-        }
+            cached = _cache.Get<CachedReleaseState>(cacheKey);
+            if (!forceRefresh && cached is not null && DateTimeOffset.UtcNow < cached.ExpiresAtUtc)
+                return BuildResult(cfg, channel, currentVersion, cached);
 
-        if (!forceRefresh && now < _circuitOpenUntil && cached?.Releases?.Count > 0)
-        {
-            return BuildResult(cfg, currentVersion, cached.Releases) with { Error = cached.Error };
-        }
-
-        await _refreshLock.WaitAsync(ct).ConfigureAwait(false);        try
-        {
-            now = DateTimeOffset.UtcNow;
-            cached = _cache.Get<CachedReleaseState>(CacheKey);
-            if (!forceRefresh && cached is not null && now < cached.ExpiresAtUtc)
-            {
-                return BuildResult(cfg, currentVersion, cached.Releases) with { Error = cached.Error };
-            }
-
-            if (!forceRefresh && now < _circuitOpenUntil && cached?.Releases?.Count > 0)
-            {
-                return BuildResult(cfg, currentVersion, cached.Releases) with { Error = cached.Error };
-            }
-
+            var releases = cached?.Releases ?? Array.Empty<LatestReleaseInfo>();
+            var docker = cached?.Docker;
+            var changelogTask = usesDocker ? FetchChangelogAsync(cfg, channel, releases, ct) : null;
+            var failureCount = 0;
+            string? error = null;
             try
             {
-                var releases = await FetchReleasesAsync(cfg, ct).ConfigureAwait(false);                var cacheState = new CachedReleaseState(releases, now.Add(ttl));
-                _cache.Set(CacheKey, cacheState, ttl);
-
-                _consecutiveFailures = 0;
-                _circuitOpenUntil = DateTimeOffset.MinValue;
-
-                return BuildResult(cfg, currentVersion, releases);
+                if (usesDocker)
+                {
+                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    timeout.CancelAfter(TimeSpan.FromSeconds(cfg.TimeoutSeconds));
+                    using var client = _httpClientFactory.CreateClient("github-updates");
+                    docker = await DockerChannelRelease.FetchAsync(client, channel, timeout.Token);
+                }
+                else
+                {
+                    releases = await FetchReleasesAsync(cfg, ct).ConfigureAwait(false);
+                }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (Exception ex)
             {
-                _consecutiveFailures++;
-                var openMinutes = Math.Min(30, Math.Max(2, _consecutiveFailures * 2));
-                _circuitOpenUntil = now.AddMinutes(openMinutes);
-
-                var failure = FetchError(ex);
-                _cache.Set(CacheKey, new CachedReleaseState(
-                    cached?.Releases ?? Array.Empty<LatestReleaseInfo>(), _circuitOpenUntil, failure),
-                    TimeSpan.FromHours(168));
-
-                if (cached?.Releases?.Count > 0)
-                {
-                    _log.LogWarning(
-                        ex,
-                        "GitHub release fetch failed, returning cached value (repo={Owner}/{Repo}, failureCount={FailureCount})",
-                        cfg.RepoOwner,
-                        cfg.RepoName,
-                        _consecutiveFailures);
-                    return BuildResult(cfg, currentVersion, cached.Releases) with { Error = FetchError(ex) };
-                }
-
-                _log.LogWarning(
-                    ex,
-                    "GitHub release fetch failed with no cached value (repo={Owner}/{Repo}, failureCount={FailureCount})",
-                    cfg.RepoOwner,
-                    cfg.RepoName,
-                    _consecutiveFailures);
-                return BuildResult(cfg, currentVersion, Array.Empty<LatestReleaseInfo>()) with { Error = FetchError(ex) };
+                failureCount = (cached?.FailureCount ?? 0) + 1;
+                error = FetchError(ex, usesDocker);
+                _log.LogWarning(ex, "Update check failed for {Channel} (failureCount={FailureCount})",
+                    channel, failureCount);
             }
+
+            var checkedAt = DateTimeOffset.UtcNow;
+            if (changelogTask is not null)
+                releases = await changelogTask.ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+
+            var ttl = failureCount == 0 ? TimeSpan.FromHours(cfg.CheckIntervalHours)
+                : TimeSpan.FromMinutes(Math.Min(30, failureCount * 2));
+            var state = new CachedReleaseState(releases, docker, checkedAt, checkedAt.Add(ttl), failureCount, error);
+            // Keep the last confirmed publication available after expiry in case the next request fails.
+            _cache.Set(cacheKey, state, ttl + TimeSpan.FromDays(7));
+            return BuildResult(cfg, channel, currentVersion, state);
         }
         finally
         {
@@ -151,46 +131,139 @@ public sealed class ReleaseInfoService
         }
     }
 
-    private static string FetchError(Exception ex) => ex switch
+    private async Task<IReadOnlyList<LatestReleaseInfo>> FetchChangelogAsync(
+        NormalizedOptions cfg, string channel, IReadOnlyList<LatestReleaseInfo> cached, CancellationToken ct)
     {
-        HttpRequestException { StatusCode: HttpStatusCode.TooManyRequests or HttpStatusCode.Forbidden }
-            => "GitHub refuse la vérification des releases (quota ou accès limité). Réessayez plus tard.",
-        OperationCanceledException => "Délai dépassé lors de la récupération des releases GitHub.",
-        JsonException => "Réponse de releases GitHub invalide.",
-        _ => "Impossible de récupérer les releases GitHub. Vérifiez la connexion et les journaux du serveur."
+        if (cfg.RepoOwner.Length == 0 || cfg.RepoName.Length == 0)
+            return cached;
+
+        try
+        {
+            return await FetchReleasesAsync(cfg, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // The caller observes cancellation after completing the publication check.
+            return cached;
+        }
+        catch (Exception ex)
+        {
+            _log.LogWarning(ex, "Changelog fetch failed for {Channel}", channel);
+            return cached;
+        }
+    }
+
+    private static string FetchError(Exception ex, bool usesDocker)
+    {
+        var source = usesDocker ? "Docker Hub" : "GitHub";
+        return ex switch
+        {
+            HttpRequestException { StatusCode: HttpStatusCode.TooManyRequests or HttpStatusCode.Forbidden }
+                => $"{source} refuse la vérification (quota ou accès limité). Réessayez plus tard.",
+            HttpRequestException { StatusCode: HttpStatusCode.NotFound } when usesDocker
+                => "Aucune image publiée n’a pu être trouvée sur ce canal Docker Hub.",
+            OperationCanceledException => $"Délai dépassé lors de la vérification sur {source}.",
+            JsonException => $"Métadonnées de mise à jour invalides sur {source}.",
+            _ => $"Impossible de vérifier les mises à jour sur {source}. Vérifiez la connexion et les journaux du serveur."
+        };
+    }
+
+    private static UpdateCheckResult BuildResult(
+        NormalizedOptions cfg, string channel, string currentVersion, CachedReleaseState state)
+    {
+        var changelogChannel = channel;
+        var releases = state.Releases.Where(release => ReleaseChannel(release) == channel).ToList();
+        if (channel != "stable" && releases.Count == 0)
+        {
+            changelogChannel = "stable";
+            releases = state.Releases.Where(release => ReleaseChannel(release) == "stable").ToList();
+        }
+
+        var latest = SelectLatestBySemVer(releases);
+        var latestVersion = channel == "stable" ? latest?.TagName : state.Docker?.Version;
+        var error = state.Error;
+        var available = false;
+        if (channel == "stable")
+        {
+            available = ReleaseVersionComparer.IsUpdateAvailable(currentVersion, latestVersion, allowPrerelease: false);
+        }
+        else if (state.Docker is { } docker)
+        {
+            var matchesInstalled = MatchesInstalledDockerBuild(currentVersion, docker);
+            available = matchesInstalled == false;
+            if (matchesInstalled is null)
+                error ??= "Impossible d’identifier la build Docker installée.";
+        }
+
+        return new UpdateCheckResult(true, currentVersion, available, cfg.CheckIntervalHours, latest, releases, error)
+        {
+            Channel = channel,
+            LatestVersion = latestVersion,
+            LatestPublishedAt = channel == "stable" ? latest?.PublishedAt : state.Docker?.PublishedAt,
+            UpdateId = state.Docker is { } image ? $"{channel}:{image.ConfigDigest}" : latestVersion,
+            CheckedAt = state.CheckedAt,
+            ChangelogChannel = changelogChannel
+        };
+    }
+
+    private static bool? MatchesInstalledDockerBuild(string currentVersion, DockerChannelRelease image)
+    {
+        var currentBuildId = Environment.GetEnvironmentVariable("FEEDARR_BUILD_ID");
+        if (!string.IsNullOrWhiteSpace(currentBuildId) && !string.IsNullOrWhiteSpace(image.BuildId))
+            return string.Equals(currentBuildId, image.BuildId, StringComparison.Ordinal);
+
+        var revision = Environment.GetEnvironmentVariable("FEEDARR_REVISION");
+        if (!DockerChannelRelease.IsRevision(revision))
+        {
+            // Previous beta images embedded the short commit SHA in FEEDARR_VERSION.
+            var match = Regex.Match(currentVersion, @"(?:[-.]sha[.-]|\A(?:beta|dev)-)([0-9a-f]{7,40})\z",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            revision = match.Success ? match.Groups[1].Value : null;
+        }
+
+        if (revision is null)
+            return null;
+
+        var sharedLength = Math.Min(revision.Length, image.Revision.Length);
+        return revision.AsSpan(0, sharedLength).Equals(image.Revision.AsSpan(0, sharedLength),
+            StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string? NormalizeChannel(string? channel) => channel?.Trim().ToLowerInvariant() switch
+    {
+        "stable" => "stable",
+        "beta" => "beta",
+        "dev" => "dev",
+        _ => null
     };
 
-    private UpdateCheckResult BuildResult(
-        NormalizedOptions cfg,
-        string currentVersion,
-        IReadOnlyList<LatestReleaseInfo> releases)
+    internal static string? DetectChannel(string version)
     {
-        var track = DetectTrack(currentVersion);
-        var releasesForTrack = FilterReleasesForTrack(cfg, track, releases);
-        // Metadata remains useful when GitHub has no release on the current beta track.
-        var displayReleases = track == ReleaseTrack.Prerelease && releasesForTrack.Count == 0
-            ? releases.Where(release => !release.IsPrerelease).ToList()
-            : releasesForTrack;
-        var latest = SelectLatestBySemVer(displayReleases);
-        var isUpdateAvailable = latest is not null
-            && IsUpdateAvailableForTrack(currentVersion, latest.TagName, track, cfg.AllowPrerelease);
+        var suffix = ReleaseVersionComparer.TryParse(version, out var parsed)
+            ? parsed.PreReleaseSegments.FirstOrDefault()
+            : version.Split('-', 2)[0];
+        return NormalizeChannel(suffix?.Split('-', 2)[0]);
+    }
 
-        return new UpdateCheckResult(
-            Enabled: true,
-            CurrentVersion: currentVersion,
-            IsUpdateAvailable: isUpdateAvailable,
-            CheckIntervalHours: cfg.CheckIntervalHours,
-            LatestRelease: latest,
-            Releases: displayReleases);
+    private static string? ReleaseChannel(LatestReleaseInfo release)
+    {
+        if (!ReleaseVersionComparer.TryParse(release.TagName, out var version))
+            return null;
+        if (!release.IsPrerelease && !version.IsPrerelease)
+            return "stable";
+
+        var channel = DetectChannel(release.TagName);
+        return channel is "beta" or "dev" ? channel : null;
     }
 
     private async Task<IReadOnlyList<LatestReleaseInfo>> FetchReleasesAsync(NormalizedOptions cfg, CancellationToken ct)
     {
-        var client = _httpClientFactory.CreateClient("github-updates");
+        using var client = _httpClientFactory.CreateClient("github-updates");
         var baseUrl = cfg.GitHubApiBaseUrl.TrimEnd('/');
 
         var uri = $"{baseUrl}/repos/{Uri.EscapeDataString(cfg.RepoOwner)}/{Uri.EscapeDataString(cfg.RepoName)}/releases?per_page=10";
-        var list = await SendAndReadAsync<List<GitHubReleasePayload>>(client, uri, cfg, ct, allowNotFound: false).ConfigureAwait(false) ?? throw new JsonException("GitHub returned null instead of a release list");        if (list.Count == 0)
+        var list = await SendAndReadAsync<List<GitHubReleasePayload>>(client, uri, cfg, ct).ConfigureAwait(false) ?? throw new JsonException("GitHub returned null instead of a release list");
+        if (list.Count == 0)
         {
             return Array.Empty<LatestReleaseInfo>();
         }
@@ -263,12 +336,12 @@ public sealed class ReleaseInfoService
         HttpClient client,
         string uri,
         NormalizedOptions cfg,
-        CancellationToken ct,
-        bool allowNotFound) where T : class
+        CancellationToken ct) where T : class
     {
         using var req = new HttpRequestMessage(HttpMethod.Get, uri);
         req.Headers.Accept.ParseAdd("application/vnd.github+json");
         req.Headers.UserAgent.ParseAdd("Feedarr-Updates");
+        req.Headers.CacheControl = new System.Net.Http.Headers.CacheControlHeaderValue { NoCache = true };
         if (!string.IsNullOrWhiteSpace(cfg.GitHubToken))
         {
             req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", cfg.GitHubToken);
@@ -277,12 +350,11 @@ public sealed class ReleaseInfoService
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeoutCts.CancelAfter(TimeSpan.FromSeconds(cfg.TimeoutSeconds));
 
-        using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token).ConfigureAwait(false);        if (allowNotFound && resp.StatusCode == HttpStatusCode.NotFound)
-            return null;
-
+        using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token).ConfigureAwait(false);
         resp.EnsureSuccessStatusCode();
         await using var stream = await resp.Content.ReadAsStreamAsync(timeoutCts.Token);
-        return await JsonSerializer.DeserializeAsync<T>(stream, JsonOptions, timeoutCts.Token).ConfigureAwait(false);    }
+        return await JsonSerializer.DeserializeAsync<T>(stream, JsonOptions, timeoutCts.Token).ConfigureAwait(false);
+    }
 
     private static NormalizedOptions Normalize(UpdatesOptions? options)
     {
@@ -291,76 +363,10 @@ public sealed class ReleaseInfoService
             Enabled: source.Enabled,
             RepoOwner: (source.RepoOwner ?? "").Trim(),
             RepoName: (source.RepoName ?? "").Trim(),
-            CheckIntervalHours: Math.Clamp(source.CheckIntervalHours <= 0 ? 6 : source.CheckIntervalHours, 1, 168),
+            CheckIntervalHours: Math.Clamp(source.CheckIntervalHours <= 0 ? 1 : source.CheckIntervalHours, 1, 168),
             TimeoutSeconds: Math.Clamp(source.TimeoutSeconds <= 0 ? 10 : source.TimeoutSeconds, 2, 120),
-            AllowPrerelease: source.AllowPrerelease,
             GitHubApiBaseUrl: string.IsNullOrWhiteSpace(source.GitHubApiBaseUrl) ? "https://api.github.com" : source.GitHubApiBaseUrl.Trim(),
             GitHubToken: string.IsNullOrWhiteSpace(source.GitHubToken) ? null : source.GitHubToken.Trim());
-    }
-
-    private static IReadOnlyList<LatestReleaseInfo> FilterReleasesForTrack(
-        NormalizedOptions cfg,
-        ReleaseTrack track,
-        IReadOnlyList<LatestReleaseInfo> releases)
-    {
-        if (releases is null || releases.Count == 0)
-            return Array.Empty<LatestReleaseInfo>();
-
-        var selected = new List<LatestReleaseInfo>(releases.Count);
-
-        foreach (var release in releases)
-        {
-            if (!ReleaseVersionComparer.TryParse(release.TagName, out var parsed))
-                continue;
-
-            var isPrerelease = parsed.IsPrerelease || release.IsPrerelease;
-            if (track == ReleaseTrack.Prerelease)
-            {
-                if (isPrerelease)
-                    selected.Add(release);
-                continue;
-            }
-
-            if (cfg.AllowPrerelease || !isPrerelease)
-                selected.Add(release);
-        }
-
-        return selected;
-    }
-
-    private static bool IsUpdateAvailableForTrack(
-        string currentVersion,
-        string? latestVersion,
-        ReleaseTrack track,
-        bool allowPrerelease)
-    {
-        if (!ReleaseVersionComparer.TryParse(currentVersion, out var current))
-            return false;
-        if (!ReleaseVersionComparer.TryParse(latestVersion, out var latest))
-            return false;
-
-        if (track == ReleaseTrack.Prerelease)
-        {
-            if (!latest.IsPrerelease)
-                return false;
-        }
-        else if (!allowPrerelease && latest.IsPrerelease)
-        {
-            return false;
-        }
-
-        return ReleaseVersionComparer.Compare(latest, current) > 0;
-    }
-
-    private static ReleaseTrack DetectTrack(string currentVersion)
-    {
-        if (IsBetaTrackVersion(currentVersion))
-            return ReleaseTrack.Prerelease;
-
-        if (ReleaseVersionComparer.TryParse(currentVersion, out var parsed))
-            return parsed.IsPrerelease ? ReleaseTrack.Prerelease : ReleaseTrack.Stable;
-
-        return ReleaseTrack.Stable;
     }
 
     private static string ResolveCurrentVersion()
@@ -394,7 +400,7 @@ public sealed class ReleaseInfoService
             return true;
         }
 
-        if (IsBetaTrackVersion(trimmed))
+        if (DetectChannel(trimmed) is "beta" or "dev")
         {
             version = trimmed;
             return true;
@@ -403,13 +409,13 @@ public sealed class ReleaseInfoService
         return false;
     }
 
-    private static bool IsBetaTrackVersion(string? value)
-        => !string.IsNullOrWhiteSpace(value)
-        && value.Trim().StartsWith("beta-", StringComparison.OrdinalIgnoreCase);
-
     private sealed record CachedReleaseState(
         IReadOnlyList<LatestReleaseInfo> Releases,
-        DateTimeOffset ExpiresAtUtc, string? Error = null);
+        DockerChannelRelease? Docker,
+        DateTimeOffset CheckedAt,
+        DateTimeOffset ExpiresAtUtc,
+        int FailureCount,
+        string? Error);
 
     private sealed record NormalizedOptions(
         bool Enabled,
@@ -417,7 +423,6 @@ public sealed class ReleaseInfoService
         string RepoName,
         int CheckIntervalHours,
         int TimeoutSeconds,
-        bool AllowPrerelease,
         string GitHubApiBaseUrl,
         string? GitHubToken);
 
