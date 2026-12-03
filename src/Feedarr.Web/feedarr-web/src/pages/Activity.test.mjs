@@ -357,8 +357,14 @@ test("Logs options share permanent and diagnostic state with Settings through on
     await act(async () => root.render(React.createElement(pages.SubbarProvider, null, React.createElement(Actions),
       React.createElement(pages.Logs), React.createElement(pages.LoggingSettings))));
     const header = document.querySelector(".logs-pagehead");
-    const options = button("Options", header);
-    assert.ok(options.querySelector("svg"));
+    const options = document.querySelector('.subaction[aria-label="Options"]');
+    assert.ok(options.querySelector("svg.subaction__icon"));
+    assert.equal(button("Options", header), undefined);
+    assert.equal(options.previousElementSibling.getAttribute("aria-label"), "Rafraîchir");
+    assert.equal(options.nextElementSibling.className, "subsep");
+    assert.equal(options.nextElementSibling.nextElementSibling.getAttribute("aria-label"), "Effacer");
+    assert.equal(options.nextElementSibling.nextElementSibling.nextElementSibling.className, "subsep");
+    assert.equal(options.getAttribute("aria-expanded"), "false");
     assert.match(header.textContent, /Collecte permanente.*Avertissement/);
     assert.equal(reads(), 1);
     assert.equal(timers.size, 1);
@@ -367,6 +373,7 @@ test("Logs options share permanent and diagnostic state with Settings through on
     await click(options);
     const modal = document.querySelector('[role="dialog"][aria-label="Options des logs"]');
     assert.ok(modal?.classList.contains("logs-options-modal"));
+    assert.equal(options.getAttribute("aria-expanded"), "true");
     assert.ok(modal.contains(document.activeElement));
     const permanent = modal.querySelector("#logs-options-minimum-log-level");
     assert.equal(permanent.value, "Warning");

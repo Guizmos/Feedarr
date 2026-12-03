@@ -25,7 +25,8 @@ function LogLevelBadge({ value, label }) {
   return <span className={`pill logs-level${level === "warn" ? " pill-warn" : ""} logs-level--${level}`}>{label || level.toUpperCase()}</span>;
 }
 
-function LogsHeader() {
+function LogsHeader({ refresh, loading, clearDisabled, onClear, eventType, onEventTypeChange, levelFilter, onLevelFilterChange }) {
+  const setContent = useSubbarSetter();
   const status = useLoggingSettings();
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState(null);
@@ -41,12 +42,31 @@ function LogsHeader() {
     optionsButton.current?.focus();
   }, []);
 
-  function openOptions() {
+  const openOptions = useCallback(event => {
+    optionsButton.current = event.currentTarget;
     setDraft(null);
     setError("");
     if (status.error) void refreshLoggingSettings();
     setOpen(true);
-  }
+  }, [status.error]);
+
+  useEffect(() => {
+    setContent(<>
+      <SubAction icon="refresh" label={tr("Rafraîchir", "Refresh")} onClick={refresh} disabled={loading} />
+      <SubAction icon="settings" label={tr("Options", "Options")} onClick={openOptions}
+        ariaHasPopup="dialog" ariaExpanded={open} />
+      <span className="subsep" />
+      <SubAction icon="delete" label={tr("Effacer", "Clear")} onClick={onClear} disabled={clearDisabled} />
+      <span className="subsep" /><div className="subspacer" />
+      <SubSelectIcon icon="filter_list" label={tr("Type", "Type")} value={eventType} onChange={onEventTypeChange}>
+        <option value="">{tr("Tous", "All")}</option><option value="diagnostic">Diagnostic</option><option value="source">{tr("Source", "Source")}</option><option value="poster_fetch">{tr("Posters", "Posters")}</option><option value="maintenance">{tr("Maintenance", "Maintenance")}</option><option value="arr">Arr</option><option value="provider">{tr("Fournisseurs", "Providers")}</option>
+      </SubSelectIcon>
+      <SubSelectIcon icon="priority_high" label={tr("Niveau", "Level")} value={levelFilter} onChange={onLevelFilterChange}>
+        <option value="">{tr("Tous", "All")}</option><option value="error">{tr("Erreur", "Error")}</option><option value="warn">{tr("Avertissement", "Warning")}</option><option value="info">Information</option><option value="debug">Debug</option><option value="trace">Trace</option>
+      </SubSelectIcon>
+    </>);
+    return () => setContent(null);
+  }, [setContent, refresh, loading, openOptions, open, onClear, clearDisabled, eventType, onEventTypeChange, levelFilter, onLevelFilterChange]);
 
   async function save() {
     setError("");
@@ -71,10 +91,6 @@ function LogsHeader() {
           </span>}
         </div>
       </div>
-      <button ref={optionsButton} className="btn-soft logs-options-button" type="button" aria-haspopup="dialog"
-        aria-expanded={open} onClick={openOptions}>
-        <AppIcon name="settings" />{tr("Options", "Options")}
-      </button>
     </div>
     <Modal open={open} title={optionsTitle} ariaLabel={optionsTitle} onClose={close} closeDisabled={status.busy} width={600}
       modalClassName="logs-options-modal">
@@ -107,8 +123,10 @@ export default function Activity() {
   const trigger = useRef(null);
   const searchInput = useRef(null);
   const detailHeading = useRef(null);
-  const setContent = useSubbarSetter();
   const refresh = useCallback(() => { setPage(1); setRefreshKey(value => value + 1); }, []);
+  const openPurge = useCallback(() => setPurgeOpen(true), []);
+  const changeEventType = useCallback(event => { setEventType(event.target.value); setPage(1); }, []);
+  const changeLevel = useCallback(event => { setLevel(event.target.value); setPage(1); }, []);
 
   const previousSearch = useRef(search);
   useEffect(() => {
@@ -149,20 +167,6 @@ export default function Activity() {
     return () => controller.abort();
   }, []);
   useEffect(() => { if (selected) detailHeading.current?.focus(); }, [selected]);
-  useEffect(() => {
-    setContent(<>
-      <SubAction icon="refresh" label={tr("Rafraîchir", "Refresh")} onClick={refresh} disabled={loading} />
-      <SubAction icon="delete" label={tr("Effacer", "Clear")} onClick={() => setPurgeOpen(true)} disabled={purgeLoading || !result.total} />
-      <span className="subsep" /><div className="subspacer" />
-      <SubSelectIcon icon="filter_list" label={tr("Type", "Type")} value={eventType} onChange={event => { setEventType(event.target.value); setPage(1); }}>
-        <option value="">{tr("Tous", "All")}</option><option value="diagnostic">Diagnostic</option><option value="source">{tr("Source", "Source")}</option><option value="poster_fetch">{tr("Posters", "Posters")}</option><option value="maintenance">{tr("Maintenance", "Maintenance")}</option><option value="arr">Arr</option><option value="provider">{tr("Fournisseurs", "Providers")}</option>
-      </SubSelectIcon>
-      <SubSelectIcon icon="priority_high" label={tr("Niveau", "Level")} value={level} onChange={event => { setLevel(event.target.value); setPage(1); }}>
-        <option value="">{tr("Tous", "All")}</option><option value="error">{tr("Erreur", "Error")}</option><option value="warn">{tr("Avertissement", "Warning")}</option><option value="info">Information</option><option value="debug">Debug</option><option value="trace">Trace</option>
-      </SubSelectIcon>
-    </>);
-    return () => setContent(null);
-  }, [setContent, refresh, loading, purgeLoading, result.total, eventType, level]);
 
   const closeDetails = useCallback(() => { setSelected(null); setCopyState(""); if (trigger.current?.isConnected) trigger.current.focus(); }, []);
   async function copyDetails() {
@@ -186,7 +190,8 @@ export default function Activity() {
   const exception = data && typeof data === "object" ? data.exception ?? data.exceptions ?? data.error ?? data.stackTrace : null;
   const types = [tr("Date", "Date"), tr("Niveau", "Level"), tr("Type", "Type"), tr("Source", "Source"), tr("Message", "Message")];
   return <ErrorBoundary label="Logs"><div className="page logs-page">
-    <LogsHeader />
+    <LogsHeader refresh={refresh} loading={loading} clearDisabled={purgeLoading || !result.total} onClear={openPurge}
+      eventType={eventType} onEventTypeChange={changeEventType} levelFilter={level} onLevelFilterChange={changeLevel} />
     <div className="pagehead__divider" />
     <div className="logs-tools">
       {(eventType || level || query) && <span className="muted" role="status">{tr("Filtres actifs", "Active filters")} · {[eventType, level, query].filter(Boolean).length}</span>}

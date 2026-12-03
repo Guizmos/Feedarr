@@ -152,4 +152,3 @@
 .logs-collection:not(:empty) { margin-top: 6px; }
 .logs-collection > span { display: inline-flex; align-items: center; gap: 5px; }
 .logs-collection .logging-timer { font-variant-numeric: tabular-nums; }
-.logs-options-button { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; }
