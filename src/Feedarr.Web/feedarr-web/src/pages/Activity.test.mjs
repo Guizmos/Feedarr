@@ -360,10 +360,9 @@ test("Logs options share permanent and diagnostic state with Settings through on
     const options = document.querySelector('.subaction[aria-label="Options"]');
     assert.ok(options.querySelector("svg.subaction__icon"));
     assert.equal(button("Options", header), undefined);
-    assert.equal(options.previousElementSibling.getAttribute("aria-label"), "Rafraîchir");
-    assert.equal(options.nextElementSibling.className, "subsep");
-    assert.equal(options.nextElementSibling.nextElementSibling.getAttribute("aria-label"), "Effacer");
-    assert.equal(options.nextElementSibling.nextElementSibling.nextElementSibling.className, "subsep");
+    assert.ok(options.previousElementSibling.matches('.subaction[aria-label="Rafraîchir"]'));
+    assert.ok(options.nextElementSibling.matches('.subaction[aria-label="Effacer"]'));
+    assert.equal(options.nextElementSibling.nextElementSibling.className, "subsep");
     assert.equal(options.getAttribute("aria-expanded"), "false");
     assert.match(header.textContent, /Collecte permanente.*Avertissement/);
     assert.equal(reads(), 1);
@@ -377,6 +376,10 @@ test("Logs options share permanent and diagnostic state with Settings through on
     assert.ok(modal.contains(document.activeElement));
     const permanent = modal.querySelector("#logs-options-minimum-log-level");
     assert.equal(permanent.value, "Warning");
+    const styledSelects = [...modal.querySelectorAll(".indexer-actions > select.logging-select")];
+    assert.deepEqual(styledSelects.map(node => node.id), [
+      "logs-options-minimum-log-level", "logs-options-diagnostic-log-level", "logs-options-diagnostic-log-duration",
+    ]);
     assert.equal(reads(), 1);
     await select(permanent, "Error");
     failSave = true;

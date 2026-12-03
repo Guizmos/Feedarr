@@ -79,17 +79,21 @@ export default function SettingsLogging({ settings, onApply }) {
         {!diagnosticActive && <div className="logging-diagnostic-fields">
           <div className="indexer-row indexer-row--settings logging-diagnostic-field">
             <label htmlFor={diagnosticId}>{tr("Niveau", "Level")}</label>
-            <select id={diagnosticId} className="logging-select" aria-label={tr("Niveau diagnostic", "Diagnostic level")}
-              value={diagnosticLevel} disabled={busy || !data} onChange={event => setDiagnosticLevel(event.target.value)}>
-              <option>Debug</option><option>Trace</option>
-            </select>
+            <div className="indexer-actions">
+              <select id={diagnosticId} className="logging-select" aria-label={tr("Niveau diagnostic", "Diagnostic level")}
+                value={diagnosticLevel} disabled={busy || !data} onChange={event => setDiagnosticLevel(event.target.value)}>
+                <option>Debug</option><option>Trace</option>
+              </select>
+            </div>
           </div>
           <div className="indexer-row indexer-row--settings logging-diagnostic-field">
             <label htmlFor={durationId}>{tr("Durée", "Duration")}</label>
-            <select id={durationId} className="logging-select" aria-label={tr("Durée du diagnostic", "Diagnostic duration")}
-              value={duration} disabled={busy || !data} onChange={event => setDuration(Number(event.target.value))}>
-              {[15, 30, 60].map(minutes => <option key={minutes} value={minutes}>{minutes} min</option>)}
-            </select>
+            <div className="indexer-actions">
+              <select id={durationId} className="logging-select" aria-label={tr("Durée du diagnostic", "Diagnostic duration")}
+                value={duration} disabled={busy || !data} onChange={event => setDuration(Number(event.target.value))}>
+                {[15, 30, 60].map(minutes => <option key={minutes} value={minutes}>{minutes} min</option>)}
+              </select>
+            </div>
           </div>
         </div>}
         {!inlineSave && <dl className="logging-retention" aria-label={tr("Limites fixes de rétention des diagnostics", "Fixed diagnostic retention limits")}>
