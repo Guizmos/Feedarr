@@ -26,12 +26,18 @@ public sealed partial class SystemApiCore
 
         using var conn = _db.Open();
 
-        // Single round-trip for the two scalar counts.
-        using var summaryCounts = conn.QueryMultiple(
-            "SELECT COUNT(1) FROM sources WHERE enabled=1;" +
-            "SELECT COUNT(1) FROM releases;");
+        using var summaryCounts = await conn.QueryMultipleAsync(new CommandDefinition(
+            """
+            SELECT COUNT(1) FROM sources WHERE enabled = 1;
+            SELECT COUNT(1) AS releasesCount,
+                   COUNT(CASE WHEN COALESCE(releases.poster_file, me.poster_file) IS NULL
+                                OR COALESCE(releases.poster_file, me.poster_file) = '' THEN 1 END) AS missingPoster
+            FROM releases
+            JOIN sources s ON s.id = releases.source_id AND s.enabled = 1
+            LEFT JOIN media_entities me ON me.id = releases.entity_id;
+            """, cancellationToken: ct));
         var activeIndexers = summaryCounts.ReadSingle<int>();
-        var releasesCount  = summaryCounts.ReadSingle<int>();
+        var (releasesCount, missingPoster) = summaryCounts.ReadSingle<(int, int)>();
 
         var providerStatsByKey = _providerStats.SnapshotByProvider();
         var indexerStats = _providerStats.IndexerSnapshot();
@@ -39,14 +45,6 @@ public sealed partial class SystemApiCore
         var totalCalls = providerStatsByKey.Values.Sum(v => v.Calls);
         var totalFailures = providerStatsByKey.Values.Sum(v => v.Failures);
 
-        var storage = await _storageCache.GetSnapshotAsync(ct);
-        var localPosters = storage.PostersTopLevelCount;
-
-        var missingPoster = conn.ExecuteScalar<int>(
-            @"SELECT COUNT(1) FROM releases
-              LEFT JOIN media_entities me ON me.id = releases.entity_id
-              WHERE COALESCE(releases.poster_file, me.poster_file) IS NULL
-                 OR COALESCE(releases.poster_file, me.poster_file) = '';");
         var matchingPercent = releasesCount > 0
             ? (int)Math.Round(((releasesCount - missingPoster) / (double)releasesCount) * 100)
             : 0;
@@ -93,10 +91,13 @@ public sealed partial class SystemApiCore
                      COUNT(*) as Count,
                      SUM(CASE WHEN COALESCE(r.poster_file, me.poster_file) IS NOT NULL
                                AND COALESCE(r.poster_file, me.poster_file) <> '' THEN 1 ELSE 0 END) as WithPoster
-                FROM releases r LEFT JOIN media_entities me ON me.id=r.entity_id
+                FROM releases r
+                JOIN sources s ON s.id = r.source_id AND s.enabled = 1
+                LEFT JOIN media_entities me ON me.id=r.entity_id
                 GROUP BY COALESCE(NULLIF(TRIM(r.unified_category), ''), '');
               SELECT COUNT(DISTINCT COALESCE(releases.poster_file, me.poster_file))
                 FROM releases
+                JOIN sources s ON s.id = releases.source_id AND s.enabled = 1
                 LEFT JOIN media_entities me ON me.id = releases.entity_id
                 WHERE COALESCE(releases.poster_file, me.poster_file) IS NOT NULL
                   AND COALESCE(releases.poster_file, me.poster_file) != '';
@@ -566,11 +567,13 @@ public sealed partial class SystemApiCore
 
         using var conn = _db.Open();
 
-        var releasesCount = conn.ExecuteScalar<int>("SELECT COUNT(1) FROM releases;");
+        var releasesCount = conn.ExecuteScalar<int>(
+            "SELECT COUNT(1) FROM releases JOIN sources s ON s.id = releases.source_id AND s.enabled = 1;");
         var withPoster = conn.ExecuteScalar<int>(
             """
             SELECT COUNT(1)
             FROM releases
+            JOIN sources s ON s.id = releases.source_id AND s.enabled = 1
             LEFT JOIN media_entities me ON me.id = releases.entity_id
             WHERE COALESCE(releases.poster_file, me.poster_file) IS NOT NULL
               AND COALESCE(releases.poster_file, me.poster_file) != '';
@@ -581,6 +584,7 @@ public sealed partial class SystemApiCore
             """
             SELECT TRIM(unified_category) as unifiedCategory, COUNT(*) as count
             FROM releases
+            JOIN sources s ON s.id = releases.source_id AND s.enabled = 1
             WHERE unified_category IS NOT NULL
               AND TRIM(unified_category) <> ''
             GROUP BY TRIM(unified_category)

@@ -4,6 +4,7 @@ import { useLocation } from "react-router-dom";
 import { useSubbarSetter } from "../layout/useSubbar.js";
 import SubAction from "../ui/SubAction.jsx";
 import Loader from "../ui/Loader.jsx";
+import InfoTooltip from "../ui/InfoTooltip.jsx";
 import useSystemController from "./system/useSystemController.js";
 import { fmtBytes, fmtMs, fmtTs } from "./system/systemUtils.js";
 
@@ -145,15 +146,15 @@ export default function System() {
                   <div className="card-value">{fmtTs(status?.lastSyncAtTs)}</div>
                 </div>
                 <div className="card card-third">
-                  <div className="card-title">Matching</div>
+                  <div className="card-title settings-label-info">Couverture posters<InfoTooltip label="Couverture posters">Proportion de releases avec poster parmi celles des indexeurs actifs.</InfoTooltip></div>
                   <div className="card-value" style={{ color: matchingColor }}>
-                    {matchingPercent}%
+                    {matchingPercent == null ? "—" : `${matchingPercent}%`}
                   </div>
                   <div className="muted">Posters</div>
                 </div>
                 <div className="card card-third">
                   <div className="card-title">Posters manquants</div>
-                  <div className="card-value">{missingPosterCount}</div>
+                  <div className="card-value">{missingPosterCount ?? "—"}</div>
                 </div>
               </div>
               <div className="settings-card settings-card--full">

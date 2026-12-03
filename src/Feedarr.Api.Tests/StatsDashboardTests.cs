@@ -10,6 +10,66 @@ namespace Feedarr.Api.Tests;
 public sealed class StatsDashboardTests
 {
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PosterCoverageUsesOnlyActiveIndexers(bool active)
+    {
+        using var workspace = new StatsTestWorkspace();
+        var db = SystemStatsTestFactory.CreateDb(workspace);
+        new MigrationsRunner(db, NullLogger<MigrationsRunner>.Instance).Run();
+        using (var conn = db.Open())
+        {
+            conn.Execute(
+                """
+                INSERT INTO sources(id,name,enabled,torznab_url,api_key,auth_mode,created_at_ts,updated_at_ts)
+                VALUES (1,'Active',@active,'http://test/active','k','query',1,1),
+                       (2,'Disabled',0,'http://test/disabled','k','query',1,1);
+                INSERT INTO media_entities(id,unified_category,title_clean,created_at_ts,updated_at_ts,poster_file)
+                VALUES (1,'Film','Entity',1,1,'shared.jpg');
+                INSERT INTO releases(source_id,guid,title,created_at_ts,unified_category,entity_id,poster_file,grabs)
+                VALUES (1,'a','Entity poster',unixepoch(),'Film',1,NULL,0),
+                       (1,'b','Shared file',unixepoch(),'Film',NULL,'shared.jpg',0),
+                       (1,'c','Empty override',unixepoch(),'Film',1,'',0),
+                       (2,'d','Disabled poster',unixepoch(),'Serie',NULL,'disabled.jpg',10),
+                       (2,'e','Disabled missing',unixepoch(),'Serie',NULL,NULL,0);
+                """, new { active });
+        }
+
+        var controller = SystemStatsTestFactory.CreateController(db, workspace);
+        var summary = Read(await controller.StatsSummary(CancellationToken.None));
+        var overview = Read(await controller.StatsFeedarr(7));
+        var releases = Read(controller.StatsReleases());
+
+        foreach (var payload in new[] { summary, overview, releases })
+            Assert.Equal(active ? 3 : 0, payload.GetProperty("releasesCount").GetInt32());
+        foreach (var payload in new[] { summary, overview })
+            Assert.Equal(active ? 67 : 0, payload.GetProperty("matchingPercent").GetInt32());
+        Assert.Equal(active ? 1 : 0, overview.GetProperty("missingPosters").GetInt32());
+        Assert.Equal(active ? 1 : 0, releases.GetProperty("missingPoster").GetInt32());
+        Assert.Equal(active ? 2 : 0, releases.GetProperty("withPoster").GetInt32());
+        Assert.Equal(active ? 1 : 0, overview.GetProperty("distinctPosterFiles").GetInt32());
+        Assert.Equal(active ? 2 : 0, overview.GetProperty("posterReuseRatio").GetDouble());
+
+        var coverage = overview.GetProperty("coverageByCategory");
+        var categories = releases.GetProperty("releasesByCategory");
+        Assert.Equal(active ? 1 : 0, coverage.GetArrayLength());
+        Assert.Equal(active ? 1 : 0, categories.GetArrayLength());
+        if (active)
+        {
+            Assert.Equal("Film", coverage[0].GetProperty("CategoryKey").GetString());
+            Assert.Equal(3, coverage[0].GetProperty("Count").GetInt32());
+            Assert.Equal(2, coverage[0].GetProperty("WithPoster").GetInt32());
+            Assert.Equal("Film", categories[0].GetProperty("key").GetString());
+        }
+
+        Assert.Equal(5, overview.GetProperty("releasesPerDay").EnumerateArray().Sum(r => r.GetProperty("count").GetInt32()));
+        Assert.Equal("Disabled poster", releases.GetProperty("topGrabbed")[0].GetProperty("title").GetString());
+
+        static JsonElement Read(IActionResult result) =>
+            JsonSerializer.SerializeToElement(Assert.IsType<OkObjectResult>(result).Value);
+    }
+
+    [Theory]
     [InlineData(7)] [InlineData(30)] [InlineData(90)]
     public void ActivityUsesUtcCalendarDaysAndDoesNotInventDeletedHistory(int days)
     {
