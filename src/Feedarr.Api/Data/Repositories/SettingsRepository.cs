@@ -150,6 +150,9 @@ public sealed class SettingsRepository
                 defaults.BadgeError = loaded.BadgeError;
             defaults.BadgeDebug = loaded.BadgeDebug;
             defaults.BadgeTrace = loaded.BadgeTrace;
+            defaults.BadgeNewReleases = loaded.BadgeNewReleases;
+            defaults.BadgeUpdateAvailable = loaded.BadgeUpdateAvailable;
+            defaults.BadgeSystemAlert = loaded.BadgeSystemAlert;
             if (json.Contains("theme", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(loaded.Theme))
                 defaults.Theme = loaded.Theme;
             if (json.Contains("animationsEnabled", StringComparison.OrdinalIgnoreCase))

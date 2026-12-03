@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiGet, apiPut } from "../../../api/client.js";
+import { BADGE_DISPLAY_SETTINGS_SAVED, normalizeBadgeDisplaySettings } from "../../../badges/badgeRegistry.js";
 import { applyTheme, getStoredTheme } from "../../../app/theme.js";
 import {
   applyUiLanguage,
@@ -30,6 +31,7 @@ export const defaultUi = {
   badgeError: true,
   badgeDebug: false,
   badgeTrace: false,
+  ...normalizeBadgeDisplaySettings(),
   theme: "light",
   enableMissingPosterView: false,
   animationsEnabled: true,
@@ -58,6 +60,7 @@ function normalizeUiModel(source, overrides = {}) {
     badgeError: !!merged.badgeError,
     badgeDebug: !!merged.badgeDebug,
     badgeTrace: !!merged.badgeTrace,
+    ...normalizeBadgeDisplaySettings(merged),
     theme: merged.theme || "light",
     enableMissingPosterView: !!merged.enableMissingPosterView,
     animationsEnabled: merged.animationsEnabled !== false,
@@ -123,6 +126,9 @@ export function collectChangedUiKeys(current, initial) {
   if (current.badgeError !== initial.badgeError) changed.add("ui.badgeError");
   if (current.badgeDebug !== initial.badgeDebug) changed.add("ui.badgeDebug");
   if (current.badgeTrace !== initial.badgeTrace) changed.add("ui.badgeTrace");
+  if (current.badgeNewReleases !== initial.badgeNewReleases) changed.add("ui.badgeNewReleases");
+  if (current.badgeUpdateAvailable !== initial.badgeUpdateAvailable) changed.add("ui.badgeUpdateAvailable");
+  if (current.badgeSystemAlert !== initial.badgeSystemAlert) changed.add("ui.badgeSystemAlert");
   if (current.theme !== initial.theme) changed.add("ui.theme");
   if (current.animationsEnabled !== initial.animationsEnabled) changed.add("ui.animations");
   if (current.onboardingDone !== initial.onboardingDone) changed.add("ui.onboardingDone");
@@ -232,6 +238,11 @@ export default function useUiSettings() {
 
     try {
       const saved = await saveUiSettingsData(ui);
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new window.CustomEvent(BADGE_DISPLAY_SETTINGS_SAVED, {
+          detail: normalizeBadgeDisplaySettings(saved.ui),
+        }));
+      }
       setUi(saved.ui);
       setInitialUi(saved.ui);
       setSourceOptions(saved.sourceOptions);

@@ -6,17 +6,45 @@ import React, {
   useMemo,
   useReducer,
   useRef,
+  useState,
 } from "react";
 import { apiGet, resolveApiUrl } from "../api/client.js";
 import usePolling from "../hooks/usePolling.js";
 import {
   badgeRegistry,
+  BADGE_DISPLAY_SETTINGS_SAVED,
   computeReleasesBadgeValue,
   getBadgeDefinition,
+  normalizeBadgeDisplaySettings,
   parseTs,
   selectRouteSeenKeys,
 } from "./badgeRegistry.js";
 import { normalizePath } from "./pathUtils.js";
+
+// Presentation preferences have no effect on refresh, seen state or update detection.
+export function useBadgeDisplaySettings(enabled = true) {
+  const [settings, setSettings] = useState(normalizeBadgeDisplaySettings);
+
+  useEffect(() => {
+    if (!enabled) return;
+    let active = true;
+    let savedWhileLoading = false;
+    const onSaved = (event) => {
+      savedWhileLoading = true;
+      setSettings(normalizeBadgeDisplaySettings(event.detail));
+    };
+    window.addEventListener(BADGE_DISPLAY_SETTINGS_SAVED, onSaved);
+    apiGet("/api/settings/ui").then((loaded) => {
+      if (active && !savedWhileLoading) setSettings(normalizeBadgeDisplaySettings(loaded));
+    }).catch(() => {});
+    return () => {
+      active = false;
+      window.removeEventListener(BADGE_DISPLAY_SETTINGS_SAVED, onSaved);
+    };
+  }, [enabled]);
+
+  return settings;
+}
 
 const UPDATE_CACHE_KEY = "feedarr:update:latest";
 const UPDATE_LAST_CHECK_TS_KEY = "feedarr:update:lastCheckTs";

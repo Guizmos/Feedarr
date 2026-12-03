@@ -58,6 +58,23 @@ export default function SettingsUI({
 
   const toggleStatus = (value) => (value ? "Actif" : "Désactivé");
 
+  const badgeToggle = (field, title) => (
+    <SettingsRowCard
+      key={field}
+      pulseClass={pulseClass(`ui.${field}`)}
+      title={title}
+      status={ui[field] ? tr("Actif", "Enabled") : tr("Désactivé", "Disabled")}
+      control={(
+        <ToggleSwitch
+          aria-label={title}
+          checked={ui[field]}
+          onIonChange={(e) => setUiField(field, e.detail.checked)}
+          className="settings-toggle"
+        />
+      )}
+    />
+  );
+
   return (
     <>
       {saveError && (
@@ -209,75 +226,26 @@ export default function SettingsUI({
       </div>
       <div className="section-navigation-panel" id="settings-ui-panel-logs" role="tabpanel" aria-labelledby="settings-ui-tab-logs" hidden={section !== "logs"} tabIndex={0}>
         <div className="settings-grid">
-      <div className="settings-card" id="logs">
-        <div className="settings-card__title settings-label-info">{tr("Badges", "Badges")}<InfoTooltip label={tr("Badges des logs", "Log badges")}>{tr("Choisit les niveaux pris en compte dans le compteur de logs non lus. Ces préférences ne changent pas le niveau de journalisation.", "Chooses which levels contribute to the unread log counter. These preferences do not change the logging level.")}</InfoTooltip></div>
-        <div className="indexer-list">
-          <SettingsRowCard
-            pulseClass={pulseClass("ui.badgeInfo")}
-            title="Badge pour Info"
-            status={toggleStatus(ui.badgeInfo)}
-            control={(
-              <ToggleSwitch
-                checked={ui.badgeInfo}
-                onIonChange={(e) => setUiField("badgeInfo", e.detail.checked)}
-                className="settings-toggle"
-              />
-            )}
-          />
-
-          <SettingsRowCard
-            pulseClass={pulseClass("ui.badgeWarn")}
-            title="Badge pour Warn"
-            status={toggleStatus(ui.badgeWarn)}
-            control={(
-              <ToggleSwitch
-                checked={ui.badgeWarn}
-                onIonChange={(e) => setUiField("badgeWarn", e.detail.checked)}
-                className="settings-toggle"
-              />
-            )}
-          />
-
-          <SettingsRowCard
-            pulseClass={pulseClass("ui.badgeError")}
-            title="Badge pour Error"
-            status={toggleStatus(ui.badgeError)}
-            control={(
-              <ToggleSwitch
-                checked={ui.badgeError}
-                onIonChange={(e) => setUiField("badgeError", e.detail.checked)}
-                className="settings-toggle"
-              />
-            )}
-          />
-
-          <SettingsRowCard
-            pulseClass={pulseClass("ui.badgeDebug")}
-            title="Badge pour Debug"
-            status={toggleStatus(ui.badgeDebug)}
-            control={(
-              <ToggleSwitch
-                checked={ui.badgeDebug}
-                onIonChange={(e) => setUiField("badgeDebug", e.detail.checked)}
-                className="settings-toggle"
-              />
-            )}
-          />
-
-          <SettingsRowCard
-            pulseClass={pulseClass("ui.badgeTrace")}
-            title="Badge pour Trace"
-            status={toggleStatus(ui.badgeTrace)}
-            control={(
-              <ToggleSwitch
-                checked={ui.badgeTrace}
-                onIonChange={(e) => setUiField("badgeTrace", e.detail.checked)}
-                className="settings-toggle"
-              />
-            )}
-          />
-        </div>
-      </div>
+          <div className="settings-card">
+            <div className="settings-card__title">{tr("Bibliothèque", "Library")}</div>
+            <div className="indexer-list">
+              {badgeToggle("badgeNewReleases", tr("Badge des nouvelles releases", "New releases badge"))}
+            </div>
+          </div>
+          <div className="settings-card" id="logs">
+            <div className="settings-card__title settings-label-info">{tr("Logs", "Logs")}<InfoTooltip label={tr("Badges des logs", "Log badges")}>{tr("Choisit les niveaux pris en compte dans le compteur de logs non lus. Ces préférences ne changent pas le niveau de journalisation.", "Chooses which levels contribute to the unread log counter. These preferences do not change the logging level.")}</InfoTooltip></div>
+            <div className="indexer-list">
+              {["Info", "Warn", "Error", "Debug", "Trace"].map((level) =>
+                badgeToggle(`badge${level}`, tr(`Badge pour ${level}`, `${level} badge`)))}
+            </div>
+          </div>
+          <div className="settings-card">
+            <div className="settings-card__title">{tr("Système", "System")}</div>
+            <div className="indexer-list">
+              {badgeToggle("badgeUpdateAvailable", tr("Badge de mise à jour disponible", "Update available badge"))}
+              {badgeToggle("badgeSystemAlert", tr("Badge d’alerte système", "System alert badge"))}
+            </div>
+          </div>
 
         </div>
       </div>

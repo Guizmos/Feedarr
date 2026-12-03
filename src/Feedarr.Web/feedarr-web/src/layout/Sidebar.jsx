@@ -2,6 +2,7 @@ import { tr } from "../app/uiText.js";
 import React, { useEffect, useRef, useState } from "react";
 import { NavLink, useLocation } from "react-router-dom";
 import useBadges from "../hooks/useBadges.js";
+import { useBadgeDisplaySettings } from "../badges/useBadgeStore.js";
 import useTasks from "../hooks/useTasks.js";
 import AppIcon from "../ui/AppIcon.jsx";
 import NotificationBadge from "../ui/NotificationBadge.jsx";
@@ -84,6 +85,7 @@ export default function Sidebar({ onNavigate }) {
     activityLimit: 200,
   });
   const tasks = useTasks();
+  const { badgeNewReleases, badgeUpdateAvailable, badgeSystemAlert } = useBadgeDisplaySettings();
   const location = useLocation();
   const isIndexers = location.pathname.startsWith("/indexers");
   const isSettings = location.pathname.startsWith("/settings") || isIndexers;
@@ -99,8 +101,8 @@ export default function Sidebar({ onNavigate }) {
   const toggleGroup = group => setOpenGroup(current => current === group ? null : group);
   const isLibrary = path.startsWith("/library");
   const isLogs = path.startsWith("/activity");
-  const updateBadge = isUpdateAvailable ? { value: 1, tone: "error" } : null;
-  const systemItemBadge = updateBadge || (systemBadge ? { value: "warn", tone: systemBadge } : null);
+  const updateBadge = badgeUpdateAvailable && isUpdateAvailable ? { value: 1, tone: "error" } : null;
+  const systemItemBadge = updateBadge || (badgeSystemAlert && systemBadge ? { value: "warn", tone: systemBadge } : null);
 
   useEffect(() => {
     if (isLogs && latestActivityTs > 0 && latestActivityTs > lastSeenActivityTs) {
@@ -129,7 +131,7 @@ export default function Sidebar({ onNavigate }) {
           to="/library"
           icon="video_library"
           label="Bibliothèque"
-          badge={!isLibrary && (releases > 0 || releasesTone === "warn")
+          badge={badgeNewReleases && !isLibrary && (releases > 0 || releasesTone === "warn")
           ? { value: releases > 0 ? releases : "!", tone: releasesTone === "warn" ? "warn" : undefined }
           : null}
           animateOnIncrease
@@ -263,7 +265,7 @@ export default function Sidebar({ onNavigate }) {
               onClick={onNavigate}
             >
               <span>À propos</span>
-              {isUpdateAvailable ? (
+              {updateBadge ? (
                 <span className="snav__badge snav__badge--error snav__subbadge">1</span>
               ) : null}
             </NavLink>

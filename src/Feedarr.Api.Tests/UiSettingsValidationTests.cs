@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Dapper;
 using Feedarr.Api.Controllers;
 using Feedarr.Api.Data;
 using Feedarr.Api.Data.Repositories;
@@ -15,6 +16,43 @@ namespace Feedarr.Api.Tests;
 
 public sealed class UiSettingsValidationTests
 {
+    [Fact]
+    public void NotificationBadgePreferencesDefaultOnForLegacySettingsAndPersistIndependently()
+    {
+        using var fixture = new ControllerFixture();
+        using (var conn = fixture.Db.Open())
+        {
+            conn.Execute(
+                "INSERT INTO app_settings(key, value_json, updated_at_ts) VALUES ('ui', @json, 1)",
+                new { json = """{"badgeInfo":true,"badgeWarn":false}""" });
+        }
+
+        var controller = fixture.CreateController();
+        var legacy = Assert.IsType<UiSettingsResponse>(Assert.IsType<OkObjectResult>(controller.GetUi()).Value);
+        Assert.True(legacy.BadgeNewReleases);
+        Assert.True(legacy.BadgeUpdateAvailable);
+        Assert.True(legacy.BadgeSystemAlert);
+        Assert.True(legacy.BadgeInfo);
+        Assert.False(legacy.BadgeWarn);
+
+        legacy.BadgeNewReleases = false;
+        legacy.BadgeUpdateAvailable = false;
+        var saved = Assert.IsType<UiSettingsResponse>(Assert.IsType<OkObjectResult>(controller.PutUi(legacy)).Value);
+        Assert.False(saved.BadgeNewReleases);
+        Assert.False(saved.BadgeUpdateAvailable);
+        Assert.True(saved.BadgeSystemAlert);
+
+        saved.BadgeUpdateAvailable = true;
+        saved.BadgeSystemAlert = false;
+        Assert.IsType<OkObjectResult>(controller.PutUi(saved));
+        var loaded = Assert.IsType<UiSettingsResponse>(Assert.IsType<OkObjectResult>(fixture.CreateController().GetUi()).Value);
+        Assert.False(loaded.BadgeNewReleases);
+        Assert.True(loaded.BadgeUpdateAvailable);
+        Assert.False(loaded.BadgeSystemAlert);
+        Assert.True(loaded.BadgeInfo);
+        Assert.False(loaded.BadgeWarn);
+    }
+
     [Fact]
     public void DiagnosticBadgePreferencesDefaultOffAndRoundTripThroughUiApi()
     {
