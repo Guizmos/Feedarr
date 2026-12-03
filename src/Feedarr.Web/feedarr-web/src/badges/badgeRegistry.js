@@ -1,6 +1,5 @@
 import { matchRoute } from "./pathUtils.js";
 
-export const ACTIVITY_LAST_SEEN_KEY = "feedarr:lastSeen:activity";
 export const RELEASES_LAST_SEEN_COUNT_KEY = "feedarr:lastSeen:releases";
 export const RELEASES_LAST_SEEN_TS_KEY = "feedarr:lastSeen:releases_ts";
 export const UPDATE_LAST_SEEN_TAG_KEY = "feedarr:lastSeenReleaseTag";
@@ -82,13 +81,6 @@ export function computeReleasesBadgeValue({
   return 0;
 }
 
-export function computeActivityBadgeValue({ latestCursor, seenCursor, latestMeta }) {
-  const latestTs = toNumberOrFallback(latestCursor, 0);
-  const seenTs = toNumberOrFallback(seenCursor, 0);
-  if (latestTs <= 0 || latestTs <= seenTs) return 0;
-  return toCount(latestMeta?.unreadCount, 0);
-}
-
 export function computeUpdatesBadgeValue({ latestCursor, seenCursor, latestMeta }) {
   const latestTag = String(latestCursor || "");
   const seenTag = String(seenCursor || "");
@@ -113,6 +105,7 @@ export const badgeRegistry = [
         cursor: parseTs(releases?.latestTs ?? 0),
         meta: {
           totalCount: toCount(releases?.totalCount, 0),
+          tone: releases?.tone,
           newSinceTsCount: releases?.newSinceTsCount == null
             ? NaN
             : toCount(releases?.newSinceTsCount, 0),
@@ -127,34 +120,6 @@ export const badgeRegistry = [
         lastSeenReleasesCount: seenMeta?.value,
         lastSeenReleasesTs: seenCursor,
       });
-    },
-  },
-  {
-    key: "activity",
-    isNotificationBadge: true,
-    cursorType: "number",
-    storageKeys: {
-      seenCursorKey: ACTIVITY_LAST_SEEN_KEY,
-    },
-    routeMatchers: [{ path: "/activity", prefix: true }],
-    selectLatest(summary) {
-      const activity = summary?.activity || {};
-      const toneRaw = String(activity?.tone || "info").toLowerCase();
-      const tone = toneRaw === "error" || toneRaw === "warn" ? toneRaw : "info";
-      return {
-        cursor: parseTs(activity?.lastActivityTs ?? 0),
-        meta: {
-          unreadCount: toCount(activity?.unreadCount, 0),
-          tone,
-        },
-      };
-    },
-    computeValue(args) {
-      return computeActivityBadgeValue(args);
-    },
-    computeTone({ latestMeta }) {
-      const toneRaw = String(latestMeta?.tone || "info").toLowerCase();
-      return toneRaw === "error" || toneRaw === "warn" ? toneRaw : "info";
     },
   },
   {

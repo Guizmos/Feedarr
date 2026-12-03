@@ -87,10 +87,11 @@ public sealed class BadgeSignalScopeExtensionTests
 
         var evt = await CaptureOneSignalAsync(signal, () =>
         {
-            activity.Add(null, "error", "sync", "sync failed");
+            activity.Add(null, "error", "source", "source failed");
         });
 
         Assert.Equal("activity", evt);
+        Assert.Equal(1, signal.LogsRevision);
     }
 
     private static BadgeSignal CreateSignal()

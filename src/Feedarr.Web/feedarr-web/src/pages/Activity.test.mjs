@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { createDomEnvironment } from "../test/domEnvironment.mjs";
 const require = createRequire(import.meta.url);
 const compiled = await build({
-  stdin: { contents: `import React, {useEffect} from 'react'; import Card from './src/pages/settings/SettingsLogging.jsx'; import useMaintenanceSettings from './src/pages/settings/hooks/useMaintenanceSettings.js'; export function LoggingSettings() { const state = useMaintenanceSettings(); useEffect(() => { void state.loadMaintenanceSettings(); }, [state.loadMaintenanceSettings]); return React.createElement(React.Fragment, null, React.createElement('button', {type:'button',disabled: !state.isDirty,onClick:()=>state.saveMaintenanceSettings().catch(()=>{})}, 'Enregistrer'), React.createElement(Card, {settings: state.logging})); } export {default as Logs} from './src/pages/Activity.jsx'; export {default as History} from './src/pages/History.jsx'; export {SubbarProvider} from './src/layout/SubbarContext.jsx'; export {useSubbar} from './src/layout/useSubbar.js';`, resolveDir: fileURLToPath(new URL("../../", import.meta.url)), loader: "jsx" },
+  stdin: { contents: `import React, {useEffect} from 'react'; import Card from './src/pages/settings/SettingsLogging.jsx'; import useMaintenanceSettings from './src/pages/settings/hooks/useMaintenanceSettings.js'; export function LoggingSettings() { const state = useMaintenanceSettings(); useEffect(() => { void state.loadMaintenanceSettings(); }, [state.loadMaintenanceSettings]); return React.createElement(React.Fragment, null, React.createElement('button', {type:'button',disabled: !state.isDirty,onClick:()=>state.saveMaintenanceSettings().catch(()=>{})}, 'Enregistrer'), React.createElement(Card, {settings: state.logging})); } export {default as Logs} from './src/pages/Activity.jsx'; export {default as History} from './src/pages/History.jsx'; export {BadgeStoreProvider, useBadgeStoreContext} from './src/badges/useBadgeStore.js'; export {SubbarProvider} from './src/layout/SubbarContext.jsx'; export {useSubbar} from './src/layout/useSubbar.js';`, resolveDir: fileURLToPath(new URL("../../", import.meta.url)), loader: "jsx" },
   loader: { ".css": "empty" }, jsx: "automatic", bundle: true, platform: "node", format: "esm", write: false, define: { "import.meta.env": JSON.stringify({ BASE_URL: "/" }) },
   plugins: [{ name: "react", setup(b) { b.onResolve({ filter: /^(?:react(?:$|[-/])|lucide-react$)/ }, args => ({ path: pathToFileURL(require.resolve(args.path)).href, external: true })); } }],
 });
@@ -433,4 +433,135 @@ test("Logs options share permanent and diagnostic state with Settings through on
     env.restore();
   }
   assert.equal(timers.size, 0);
+});
+
+test("Logs acknowledges only successful visible loads, including newly discovered events", async () => {
+  const env = createDomEnvironment();
+  const generation = "c".repeat(32);
+  const responses = [];
+  let latest = 2;
+  let store;
+  function Probe() { store = pages.useBadgeStoreContext(); return null; }
+  globalThis.fetch = async (url) => {
+    const target = new URL(url, "https://feedarr.test");
+    if (target.pathname === "/api/badges/summary") {
+      const cursor = Number(target.searchParams.get("activitySinceId"));
+      return Response.json({ activity: { generation, latestId: latest, sequence: latest, throughId: cursor, unreadCount: latest - cursor, tone: "error" } });
+    }
+    if (target.pathname === "/api/activity/logs") {
+      return new Promise(resolve => responses.push(resolve));
+    }
+    if (target.pathname === "/api/sources") return Response.json([]);
+    return Response.json({});
+  };
+  const page = id => Response.json({ items: [], total: 0, page: 1, pageSize: 15, activityGeneration: generation, activityThroughId: id });
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(document.getElementById("root"));
+  const render = show => root.render(React.createElement(pages.BadgeStoreProvider, null,
+    React.createElement(pages.SubbarProvider, null, React.createElement(Probe), show && React.createElement(pages.Logs))));
+  const resolvePage = async (i, response) => act(async () => responses[i](response));
+
+  try {
+    await act(async () => render(true));
+    assert.equal(responses.length, 1);
+    assert.equal(store.activity, 2);
+    await act(async () => render(false));
+    await resolvePage(0, page(2));
+    assert.equal(store.activity, 2);
+    assert.equal(store.captureLogsSeen().id, 0);
+
+    await act(async () => render(true));
+    await resolvePage(1, new Response("", { status: 500 }));
+    assert.equal(store.captureLogsSeen().id, 0);
+    await act(async () => render(false));
+
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    await act(async () => render(true));
+    await resolvePage(2, page(2));
+    assert.equal(store.captureLogsSeen().id, 0);
+
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    await act(async () => document.dispatchEvent(new window.Event("visibilitychange")));
+    await resolvePage(3, page(2));
+    assert.equal(store.captureLogsSeen().id, 2);
+    assert.equal(store.activity, 0);
+
+    latest = 3;
+    await act(async () => store.refresh());
+    assert.equal(responses.length, 5);
+    assert.equal(store.captureLogsSeen().id, 2);
+    await resolvePage(4, page(3));
+    assert.equal(store.captureLogsSeen().id, 3);
+    assert.equal(store.activity, 0);
+
+    await act(async () => render(false));
+    latest = 4;
+    await act(async () => store.refresh());
+    assert.equal(store.activity, 1);
+    const shared = { ...store.captureLogsSeen(), id: 4 };
+    await act(async () => {
+      const key = "feedarr:lastSeen:logs:v2";
+      const newValue = JSON.stringify(shared);
+      localStorage.setItem(key, newValue);
+      window.dispatchEvent(new window.StorageEvent("storage", { key, newValue }));
+    });
+    assert.equal(store.captureLogsSeen().id, 4);
+    assert.equal(store.activity, 0);
+  } finally { await act(async () => root.unmount()); env.restore(); }
+});
+
+test("the badge store drains an SSE invalidation received during a summary and refreshes on visibility", async () => {
+  const env = createDomEnvironment();
+  const originalEventSource = globalThis.EventSource;
+  let source;
+  globalThis.EventSource = class extends EventTarget {
+    constructor() { super(); source = this; }
+    close() {}
+  };
+  const generation = "d".repeat(32);
+  const responses = [];
+  let store;
+  function Probe() { store = pages.useBadgeStoreContext(); return null; }
+  globalThis.fetch = async (url) => {
+    const target = new URL(url, "https://feedarr.test");
+    if (target.pathname === "/api/badges/summary") return new Promise(resolve => responses.push(resolve));
+    return Response.json({});
+  };
+  const summary = count => Response.json({
+    activity: { generation, latestId: count, sequence: Math.max(1, count), throughId: 0, unreadCount: count, tone: count ? "error" : "info" },
+    system: { tone: "warn" },
+    releases: { totalCount: 2, latestTs: 20, newSinceTsCount: 2, tone: "info" },
+  });
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(document.getElementById("root"));
+
+  try {
+    await act(async () => root.render(React.createElement(pages.BadgeStoreProvider, null, React.createElement(Probe))));
+    assert.equal(responses.length, 1);
+    await act(async () => source.dispatchEvent(new Event("badges-changed")));
+    assert.equal(responses.length, 1);
+    await act(async () => responses[0](summary(1)));
+    assert.equal(store.activity, 0);
+    assert.equal(responses.length, 2);
+    await act(async () => responses[1](summary(0)));
+    assert.equal(store.activity, 0);
+    assert.equal(store.activityTone, "info");
+    assert.equal(store.system, "warn");
+    assert.equal(store.releases, 2);
+
+    Object.defineProperty(document, "hidden", { configurable: true, value: true });
+    await act(async () => document.dispatchEvent(new window.Event("visibilitychange")));
+    assert.equal(responses.length, 2);
+    Object.defineProperty(document, "hidden", { configurable: true, value: false });
+    await act(async () => document.dispatchEvent(new window.Event("visibilitychange")));
+    assert.equal(responses.length, 3);
+    await act(async () => responses[2](summary(1)));
+    assert.equal(store.activity, 1);
+    assert.equal(store.activityTone, "error");
+  } finally {
+    await act(async () => root.unmount());
+    if (originalEventSource === undefined) delete globalThis.EventSource;
+    else globalThis.EventSource = originalEventSource;
+    env.restore();
+  }
 });

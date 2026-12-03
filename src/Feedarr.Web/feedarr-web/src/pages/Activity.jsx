@@ -1,3 +1,4 @@
+import { useOptionalBadgeStore } from "../badges/useBadgeStore.js";
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { useSubbarSetter } from "../layout/useSubbar.js";
 import SubAction from "../ui/SubAction.jsx";
@@ -127,6 +128,28 @@ export default function Activity() {
   const changeEventType = useCallback(event => { setEventType(event.target.value); setPage(1); }, []);
   const changeLevel = useCallback(event => { setLevel(event.target.value); setPage(1); }, []);
 
+  const { acknowledgeLogs, captureLogsSeen, logsGeneration, latestLogId, refresh: refreshBadges, sseConnected } = useOptionalBadgeStore() ?? {};
+  const reloadLogs = useCallback(() => setRefreshKey(value => value + 1), []);
+  const lastReloadHint = useRef("");
+
+  useEffect(() => {
+    if (!acknowledgeLogs) return undefined;
+    function onVisibilityChange() {
+      if (document.visibilityState === "visible") reloadLogs();
+    }
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", onVisibilityChange);
+  }, [acknowledgeLogs, reloadLogs]);
+
+  useEffect(() => {
+    if (!logsGeneration || !result.activityGeneration || document.visibilityState !== "visible") return;
+    if (logsGeneration === result.activityGeneration && latestLogId <= result.activityThroughId) return;
+    const hint = `${logsGeneration}:${latestLogId}`;
+    if (lastReloadHint.current === hint) return;
+    lastReloadHint.current = hint;
+    reloadLogs();
+  }, [latestLogId, logsGeneration, reloadLogs, result.activityGeneration, result.activityThroughId]);
+
   const previousSearch = useRef(search);
   useEffect(() => {
     try { window.sessionStorage.setItem("feedarr.logs.page", String(page)); window.sessionStorage.setItem("feedarr.logs.pageSize", String(pageSize)); } catch { /* Storage may be disabled. */ }
@@ -139,18 +162,22 @@ export default function Activity() {
   }, [search]);
   useEffect(() => {
     const controller = new AbortController();
+    const requestedLogsSeen = captureLogsSeen?.();
     setLoading(true); setErr("");
     const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize), scope: "logs" });
     if (eventType) params.set("eventType", eventType);
     if (level) params.set("level", level);
     if (query) params.set("search", query);
     apiGet(`/api/activity/logs?${params}`, { signal: controller.signal }).then(data => {
-      if (!controller.signal.aborted) setResult(data);
+      if (!controller.signal.aborted) {
+        setResult(data);
+        acknowledgeLogs?.(data, requestedLogsSeen);
+      }
     }).catch(error => {
       if (!controller.signal.aborted) setErr(error.message || tr("Logs indisponibles", "Logs unavailable"));
     }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [page, pageSize, eventType, level, query, refreshKey]);
+  }, [acknowledgeLogs, captureLogsSeen, page, pageSize, eventType, level, query, refreshKey]);
   useEffect(() => {
     const controller = new AbortController();
     apiGet("/api/sources", { signal: controller.signal }).then(rows => {
@@ -179,6 +206,7 @@ export default function Activity() {
     try {
       await apiPost("/api/activity/purge?scope=logs", {});
       closeDetails(); setPurgeOpen(false); setPage(1); refresh();
+      if (!sseConnected) void refreshBadges?.();
     } catch (error) { setErr(error.message || tr("Échec de la purge", "Could not clear logs")); }
     finally { setPurgeLoading(false); }
   }

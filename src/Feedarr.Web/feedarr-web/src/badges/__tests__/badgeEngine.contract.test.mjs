@@ -35,7 +35,6 @@ function createStorage(seed = {}) {
 function latestTemplate() {
   return {
     releases: { cursor: 1700000010, meta: { totalCount: 42, newSinceTsCount: 2 } },
-    activity: { cursor: 1700001000, meta: { unreadCount: 3, tone: "warn" } },
     updates: {
       cursor: "v1.2.3",
       meta: {
@@ -54,13 +53,11 @@ test("computeBadgeSnapshot returns 0/false when latest cursor equals seen cursor
   const latest = latestTemplate();
   const seen = {
     releases: { cursor: 1700000010, meta: { value: 42 } },
-    activity: { cursor: 1700001000, meta: {} },
     updates: { cursor: "v1.2.3", meta: { value: 100 } },
   };
 
   const computed = computeBadgeSnapshot(badgeRegistry, latest, seen);
   assert.equal(computed.releases.value, 0);
-  assert.equal(computed.activity.value, 0);
   assert.equal(computed.updates.value, false);
 });
 
@@ -68,13 +65,11 @@ test("computeBadgeSnapshot returns non-zero / true when latest cursor is newer",
   const latest = latestTemplate();
   const seen = {
     releases: { cursor: 1700000000, meta: { value: 40 } },
-    activity: { cursor: 1700000000, meta: {} },
     updates: { cursor: "v1.2.2", meta: { value: 100 } },
   };
 
   const computed = computeBadgeSnapshot(badgeRegistry, latest, seen);
   assert.equal(computed.releases.value, 2);
-  assert.equal(computed.activity.value, 3);
   assert.equal(computed.updates.value, true);
 });
 
@@ -104,12 +99,11 @@ test("hydrateSeenState + persistSeenEntry roundtrip localStorage", () => {
   assert.equal(dumped["feedarr:lastSeenReleaseTag:ts"], "2222");
 });
 
-test("route enter marks seen only when latest cursor is available", () => {
+test("Logs route never acquits from the generic route listener", () => {
   const path = normalizePath("/feedarr/activity/", "/feedarr/");
   const noLatest = selectRouteSeenKeys({
     normalizedPath: path,
     latestByKey: {
-      activity: { cursor: 0, meta: {} },
       releases: { cursor: 0, meta: {} },
       updates: { cursor: "", meta: {} },
     },
@@ -124,7 +118,7 @@ test("route enter marks seen only when latest cursor is available", () => {
       updates: { cursor: "", meta: {} },
     },
   });
-  assert.deepEqual(withLatest, ["activity"]);
+  assert.deepEqual(withLatest, []);
 });
 
 test("normalizePath handles basename and trailing slash (prod-safe)", () => {
@@ -137,29 +131,24 @@ test("normalizePath handles basename and trailing slash (prod-safe)", () => {
 test("mergeSeenState is monotonic for numeric cursors and update tag seenAt", () => {
   const current = {
     releases: { cursor: 1700000100, meta: { value: 50 } },
-    activity: { cursor: 1700000300, meta: {} },
     updates: { cursor: "v1.2.3", meta: { value: 200 } },
   };
 
   const olderPatch = {
     releases: { cursor: 1700000000, meta: { value: 49 } },
-    activity: { cursor: 1700000200, meta: {} },
     updates: { cursor: "v1.2.2", meta: { value: 100 } },
   };
   const mergedOlder = mergeSeenState(badgeRegistry, current, olderPatch);
   assert.equal(mergedOlder.releases.cursor, 1700000100);
-  assert.equal(mergedOlder.activity.cursor, 1700000300);
   assert.equal(mergedOlder.updates.cursor, "v1.2.3");
 
   const newerPatch = {
     releases: { cursor: 1700000400, meta: { value: 51 } },
-    activity: { cursor: 1700000401, meta: {} },
     updates: { cursor: "v1.2.4", meta: { value: 300 } },
   };
   const mergedNewer = mergeSeenState(badgeRegistry, current, newerPatch);
   assert.equal(mergedNewer.releases.cursor, 1700000400);
   assert.equal(mergedNewer.releases.meta.value, 51);
-  assert.equal(mergedNewer.activity.cursor, 1700000401);
   assert.equal(mergedNewer.updates.cursor, "v1.2.4");
 });
 
@@ -176,12 +165,10 @@ test("no reappear after seen on internal nav without new backend data", () => {
   const latest = latestTemplate();
   const unseen = {
     releases: { cursor: 0, meta: { value: 0 } },
-    activity: { cursor: 0, meta: {} },
     updates: { cursor: "", meta: { value: 0 } },
   };
   const seen = {
     releases: { cursor: latest.releases.cursor, meta: { value: latest.releases.meta.totalCount } },
-    activity: { cursor: latest.activity.cursor, meta: {} },
     updates: { cursor: latest.updates.cursor, meta: { value: 999 } },
   };
 
@@ -190,15 +177,12 @@ test("no reappear after seen on internal nav without new backend data", () => {
   const afterInternalNav = computeBadgeSnapshot(badgeRegistry, latest, seen);
 
   assert.equal(before.releases.value > 0, true);
-  assert.equal(before.activity.value > 0, true);
   assert.equal(before.updates.value, true);
 
   assert.equal(after.releases.value, 0);
-  assert.equal(after.activity.value, 0);
   assert.equal(after.updates.value, false);
 
   assert.equal(afterInternalNav.releases.value, 0);
-  assert.equal(afterInternalNav.activity.value, 0);
   assert.equal(afterInternalNav.updates.value, false);
 });
 

@@ -17,7 +17,9 @@ public sealed class BadgeSignalCoalescingTests
             logger);
 
         for (var i = 0; i < 50; i++)
-            signal.Notify("activity");
+            signal.NotifyLogsChanged();
+
+        Assert.Equal(50, signal.LogsRevision);
 
         await WaitUntilAsync(() => logger.FlushCount >= 1, TimeSpan.FromSeconds(2));
         await Task.Delay(380);

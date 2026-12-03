@@ -46,14 +46,23 @@ public sealed class BadgesController : ControllerBase
     public IActionResult Summary(
         [FromQuery] long? activitySinceTs = null,
         [FromQuery] long? releasesSinceTs = null,
-        [FromQuery] int? activityLimit = null)
+        [FromQuery] int? activityLimit = null,
+        [FromQuery] long? activitySinceId = null,
+        [FromQuery] string? activityGeneration = null,
+        [FromQuery] bool includeActivity = true)
     {
         var safeActivitySinceTs = Math.Max(0L, activitySinceTs ?? 0L);
         var safeReleasesSinceTs = Math.Max(0L, releasesSinceTs ?? 0L);
         var safeActivityLimit = Math.Clamp(activityLimit ?? 200, 1, 500);
-        var cacheKey = $"badges:summary:v1:{safeActivitySinceTs}:{safeReleasesSinceTs}:{safeActivityLimit}";
+        if (activityGeneration is not null && !Guid.TryParseExact(activityGeneration, "N", out _))
+            return BadRequest();
 
-        if (_cache.TryGetValue<object>(cacheKey, out var cached) && cached is not null)
+        using var diagnostics = Services.Diagnostics.DiagnosticLogBuffer.Suppress();
+        var logsRevision = includeActivity ? _signal.LogsRevision : 0;
+        var cacheKey = $"badges:summary:v3:{logsRevision}:{safeActivitySinceTs}:{safeReleasesSinceTs}:{safeActivityLimit}:{activitySinceId}:{activityGeneration}:{includeActivity}";
+
+        if (_cache.TryGetValue<object>(cacheKey, out var cached) && cached is not null &&
+            (!includeActivity || logsRevision == _signal.LogsRevision))
         {
             _log.LogDebug(
                 "BadgesSummary cache hit activitySinceTs={ActivitySinceTs} releasesSinceTs={ReleasesSinceTs} limit={Limit}",
@@ -64,14 +73,15 @@ public sealed class BadgesController : ControllerBase
         }
 
         var ui = _settings.GetUi(UiSettings.BuildDefaults());
-        var activity = _activity.GetBadgeSummary(
+        var activity = includeActivity ? _activity.GetBadgeSummary(
             safeActivitySinceTs,
-            safeActivityLimit,
             includeInfo: ui.BadgeInfo,
             includeWarn: ui.BadgeWarn,
             includeError: ui.BadgeError,
             includeDebug: ui.BadgeDebug,
-            includeTrace: ui.BadgeTrace);
+            includeTrace: ui.BadgeTrace,
+            sinceId: activitySinceId,
+            generation: activityGeneration) : null;
 
         var releasesStats = _releases.GetBadgeSummaryStats(safeReleasesSinceTs);
 
@@ -97,10 +107,14 @@ public sealed class BadgesController : ControllerBase
         string? systemTone = backupState.SyncBlocked ? "warn" : null;
 
         var payload = new BadgeSummaryResponse(
-            Activity: new BadgeActivityPayload(
+            Activity: activity is null ? null : new BadgeActivityPayload(
                 UnreadCount: activity.UnreadCount,
                 LastActivityTs: activity.LastActivityTs,
-                Tone: activity.Tone),
+                Tone: activity.Tone,
+                Generation: activity.Generation,
+                LatestId: activity.LatestId,
+                ThroughId: activity.ThroughId,
+                Sequence: activity.Sequence),
             Releases: new BadgeReleasesPayload(
                 TotalCount: releasesStats.ReleasesCount,
                 LatestTs: releasesStats.ReleasesLatestTs,
@@ -115,7 +129,10 @@ public sealed class BadgesController : ControllerBase
                 MissingExternalCount: missingExternalCount,
                 HasAdvancedMaintenanceEnabled: maintenance.MaintenanceAdvancedOptionsEnabled));
 
-        _cache.Set(cacheKey, payload, SummaryCacheDuration);
+        if (includeActivity)
+            _signal.PublishIfLogsCurrent(logsRevision, () => _cache.Set(cacheKey, payload, SummaryCacheDuration));
+        else
+            _cache.Set(cacheKey, payload, SummaryCacheDuration);
         _log.LogDebug(
             "BadgesSummary cache miss activitySinceTs={ActivitySinceTs} releasesSinceTs={ReleasesSinceTs} limit={Limit}",
             safeActivitySinceTs,
@@ -136,12 +153,13 @@ public sealed class BadgesController : ControllerBase
         cts.CancelAfter(SseTimeout);
         var linked = cts.Token;
 
+        var notifications = _signal.Subscribe(linked);
         await Response.WriteAsync("event: ready\ndata: ok\n\n", linked);
         await Response.Body.FlushAsync(linked);
 
         try
         {
-            await foreach (var type in _signal.Subscribe(linked))
+            await foreach (var type in notifications)
             {
                 // Legacy event name kept for old clients.
                 await Response.WriteAsync($"event: badge\ndata: {type}\n\n", linked);

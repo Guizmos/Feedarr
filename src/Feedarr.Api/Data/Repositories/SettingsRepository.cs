@@ -2,6 +2,7 @@ using System.Text.Json;
 using Dapper;
 using Feedarr.Api.Data;
 using Feedarr.Api.Models.Settings;
+using Feedarr.Api.Services;
 using Feedarr.Api.Services.Security;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -24,6 +25,7 @@ public sealed class SettingsRepository
     private readonly Db _db;
     private readonly IApiKeyProtectionService _keyProtection;
     private readonly ILogger<SettingsRepository> _logger;
+    private readonly BadgeSignal? _badgeSignal;
 
     private static readonly string[] ExternalApiKeySettingKeys =
     {
@@ -48,11 +50,13 @@ public sealed class SettingsRepository
     public SettingsRepository(
         Db db,
         IApiKeyProtectionService keyProtection,
-        ILogger<SettingsRepository> logger)
+        ILogger<SettingsRepository> logger,
+        BadgeSignal? badgeSignal = null)
     {
         _db = db;
         _keyProtection = keyProtection;
         _logger = logger;
+        _badgeSignal = badgeSignal;
     }
 
     public LoggingSettings GetLogging()
@@ -121,9 +125,10 @@ public sealed class SettingsRepository
     // --------------------
     // UI
     // --------------------
-    public UiSettings GetUi(UiSettings defaults)
+    public UiSettings GetUi(UiSettings defaults) => ReadUi(GetRaw("ui"), defaults);
+
+    private static UiSettings ReadUi(string? json, UiSettings defaults)
     {
-        var json = GetRaw("ui");
         if (string.IsNullOrWhiteSpace(json)) return defaults;
 
         try
@@ -183,8 +188,27 @@ public sealed class SettingsRepository
         }
     }
 
+    internal static (bool Info, bool Warn, bool Error, bool Debug, bool Trace) LogsBadgePreferences(UiSettings ui)
+        => (ui.BadgeInfo, ui.BadgeWarn, ui.BadgeError, ui.BadgeDebug, ui.BadgeTrace);
+
     public void SaveUi(UiSettings settings)
-        => Upsert("ui", JsonSerializer.Serialize(settings, JsonOpts));
+    {
+        var json = JsonSerializer.Serialize(settings, JsonOpts);
+        if (_badgeSignal is null)
+        {
+            Upsert("ui", json);
+            return;
+        }
+
+        using var conn = _db.Open();
+        using var tx = conn.BeginTransaction(deferred: false);
+        var previous = ReadUi(conn.ExecuteScalar<string?>(
+            "SELECT value_json FROM app_settings WHERE key = 'ui';", transaction: tx), UiSettings.BuildDefaults());
+        Upsert(conn, "ui", json, tx);
+        tx.Commit();
+        if (LogsBadgePreferences(previous) != LogsBadgePreferences(settings))
+            _badgeSignal.NotifyLogsChanged();
+    }
 
     public UiSettings GetUiSettings(UiSettings? defaults = null)
         => GetUi(defaults ?? UiSettings.BuildDefaults());
@@ -670,8 +694,13 @@ public sealed class SettingsRepository
     private void Upsert(string key, string valueJson)
     {
         using var conn = _db.Open();
-        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        Upsert(conn, key, valueJson);
+    }
 
+    private static void Upsert(System.Data.IDbConnection conn, string key, string valueJson,
+        System.Data.IDbTransaction? transaction = null)
+    {
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         conn.Execute(
             """
             INSERT INTO app_settings(key, value_json, updated_at_ts)
@@ -680,7 +709,7 @@ public sealed class SettingsRepository
               value_json = excluded.value_json,
               updated_at_ts = excluded.updated_at_ts;
             """,
-            new { k = key, v = valueJson, ts = now }
+            new { k = key, v = valueJson, ts = now }, transaction
         );
     }
 

@@ -1,3 +1,4 @@
+import { LOGS_SEEN_KEY, parseLogsSeen, useLogsBadge } from "./useLogsBadge.js";
 import React, {
   createContext,
   useCallback,
@@ -8,7 +9,10 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { apiGet, resolveApiUrl } from "../api/client.js";
+import { apiGet } from "../api/client.js";
+import useBadgeSse from "../hooks/useBadgeSse.js";
+import { createBadgeRefreshQueue } from "./badgeRefreshQueue.js";
+import { normalizeReleasesTone, normalizeSystemTone } from "./badgeMappers.js";
 import usePolling from "../hooks/usePolling.js";
 import {
   badgeRegistry,
@@ -29,6 +33,13 @@ import {
   UPDATE_LAST_CHECK_TS_KEY,
 } from "./badgeStorage.js";
 
+let badgeUiRequest;
+
+function loadBadgeUiSettings() {
+  badgeUiRequest ??= apiGet("/api/settings/ui").finally(() => { badgeUiRequest = undefined; });
+  return badgeUiRequest;
+}
+
 // Presentation preferences have no effect on refresh, seen state or update detection.
 export function useBadgeDisplaySettings(enabled = true) {
   const [settings, setSettings] = useState(normalizeBadgeDisplaySettings);
@@ -42,7 +53,7 @@ export function useBadgeDisplaySettings(enabled = true) {
       setSettings(normalizeBadgeDisplaySettings(event.detail));
     };
     window.addEventListener(BADGE_DISPLAY_SETTINGS_SAVED, onSaved);
-    apiGet("/api/settings/ui").then((loaded) => {
+    loadBadgeUiSettings().then((loaded) => {
       if (active && !savedWhileLoading) setSettings(normalizeBadgeDisplaySettings(loaded));
     }).catch(() => {});
     return () => {
@@ -294,67 +305,6 @@ export async function runSummaryRefreshWithFallback({ state, runSummary, runLega
   }
 }
 
-export function createBadgeSseRefreshScheduler(
-  refresh,
-  {
-    minIntervalMs = 1000,
-    now = () => Date.now(),
-    setTimer = (cb, ms) => setTimeout(cb, ms),
-    clearTimer = (id) => clearTimeout(id),
-  } = {}
-) {
-  const intervalMs = Math.max(250, Number(minIntervalMs) || 1000);
-  let timerId = null;
-  let hasRun = false;
-  let lastRunAt = 0;
-  let pending = false;
-  let disposed = false;
-
-  const invoke = () => {
-    if (disposed) return;
-    pending = false;
-    hasRun = true;
-    lastRunAt = now();
-    Promise.resolve()
-      .then(() => refresh())
-      .catch(() => {});
-  };
-
-  const schedule = () => {
-    if (disposed || !pending || timerId != null) return;
-
-    const elapsed = hasRun ? now() - lastRunAt : Number.POSITIVE_INFINITY;
-    const waitMs = elapsed >= intervalMs ? 0 : intervalMs - elapsed;
-
-    if (waitMs <= 0) {
-      invoke();
-      return;
-    }
-
-    timerId = setTimer(() => {
-      timerId = null;
-      if (!pending || disposed) return;
-      invoke();
-    }, waitMs);
-  };
-
-  return {
-    trigger() {
-      if (disposed) return;
-      pending = true;
-      schedule();
-    },
-    dispose() {
-      disposed = true;
-      pending = false;
-      if (timerId != null) {
-        clearTimer(timerId);
-        timerId = null;
-      }
-    },
-  };
-}
-
 function createInitialLatestState() {
   const byKey = {};
   for (const definition of badgeRegistry) {
@@ -377,7 +327,6 @@ function createInitialState() {
   return {
     latest: createInitialLatestState(),
     seen: hydrateSeenState(),
-    sseConnected: false,
     updatesStatus: {
       loading: !readSessionUpdate(),
       checking: false,
@@ -405,9 +354,6 @@ function reducer(state, action) {
           ...action.latestPatch,
         },
       };
-    case "SET_SSE_CONNECTED":
-      if (state.sseConnected === action.value) return state;
-      return { ...state, sseConnected: !!action.value };
     case "SET_UPDATES_STATUS":
       return {
         ...state,
@@ -427,52 +373,6 @@ function reducer(state, action) {
     default:
       return state;
   }
-}
-
-function extractActivityInfoFromLegacy({
-  activityPayload,
-  lastSeenActivityTs,
-  activityMode,
-  badgeLevels,
-}) {
-  const rows = Array.isArray(activityPayload?.value)
-    ? activityPayload.value
-    : Array.isArray(activityPayload)
-      ? activityPayload
-      : [];
-
-  const levelOf = (item) => String(item?.level || item?.Level || "").toLowerCase();
-  const isCandidate = (item) => {
-    const level = levelOf(item);
-    if (badgeLevels) {
-      if (level === "info") return badgeLevels.info;
-      if (level === "warn" || level === "warning") return badgeLevels.warn;
-      if (level === "error") return badgeLevels.error;
-      if (level === "debug") return badgeLevels.debug;
-      if (level === "trace") return badgeLevels.trace;
-      return false;
-    }
-    if (activityMode === "errorOnly") return level === "error";
-    return level && level !== "info";
-  };
-
-  const withTs = rows
-    .map((item) => ({
-      item,
-      ts: parseTs(item?.createdAt ?? item?.createdAtTs ?? item?.created_at_ts ?? item?.timestamp ?? 0),
-    }))
-    .filter((entry) => Number.isFinite(entry.ts) && entry.ts > 0);
-
-  const latestActivityTs = withTs.reduce((max, entry) => (entry.ts > max ? entry.ts : max), 0);
-  const activityCount = withTs.filter((entry) => entry.ts > lastSeenActivityTs && isCandidate(entry.item)).length;
-  const candidateLevels = rows.filter(isCandidate).map((item) => levelOf(item));
-  const activityTone = candidateLevels.some((level) => level === "error")
-    ? "error"
-    : candidateLevels.some((level) => level === "warn" || level === "warning")
-      ? "warn"
-      : "info";
-
-  return { latestActivityTs, activityCount, activityTone };
 }
 
 function resolveSystemToneFromLegacy(systemPayload) {
@@ -500,18 +400,29 @@ function selectSeenStorageKeys() {
 export function useBadgeStore({
   pollMs = 60000,
   activityLimit = 200,
-  activityMode = "nonInfo",
 } = {}) {
   const [state, dispatch] = useReducer(reducer, undefined, createInitialState);
 
   const seenRef = useRef(state.seen);
   const latestRef = useRef(state.latest);
-  const refreshInFlightRef = useRef(false);
+  const runRefreshRef = useRef(null);
   const updateRequestRef = useRef(0);
   const forcedUpdateRef = useRef(false);
   const refreshRef = useRef(null);
   const summaryModeRef = useRef({ legacyOnly: false });
   const broadcastChannelRef = useRef(null);
+
+  const refresh = useMemo(() => createBadgeRefreshQueue(isCurrent => runRefreshRef.current?.(isCurrent)), []);
+  const refreshLogs = useCallback(() => refresh(), [refresh]);
+  const broadcastLogsSeen = useCallback((entry) => {
+    broadcastChannelRef.current?.postMessage({ type: "logs-seen", entry });
+  }, []);
+  const { badge: logsBadge, capture: captureLogsSeen, queryFor: logsQuery,
+    applySummary: applyLogsSummary, applyLegacy: applyLegacyLogs,
+    acknowledge: acknowledgeLogs, syncSeen: syncLogsSeen } = useLogsBadge({
+    requestRefresh: refreshLogs,
+    broadcast: broadcastLogsSeen,
+  });
 
   seenRef.current = state.seen;
   latestRef.current = state.latest;
@@ -637,68 +548,54 @@ export function useBadgeStore({
     return candidateKeys;
   }, [markSeen]);
 
-  const refreshSummary = useCallback(async () => {
-    const safeActivitySinceTs = Math.max(0, toNumberOrFallback(seenRef.current?.activity?.cursor, 0));
+  const refreshSummary = useCallback(async isCurrent => {
+    const requestedLogsSeen = captureLogsSeen();
     const safeReleasesSinceTs = Math.max(0, toNumberOrFallback(seenRef.current?.releases?.cursor, 0));
     const safeActivityLimit = Math.max(1, Math.min(500, Number(activityLimit) || 200));
 
     const query = new URLSearchParams({
-      activitySinceTs: String(safeActivitySinceTs),
+      ...logsQuery(requestedLogsSeen),
       releasesSinceTs: String(safeReleasesSinceTs),
       activityLimit: String(safeActivityLimit),
     });
 
     const summary = await apiGet(`/api/badges/summary?${query.toString()}`);
-    const activityDefinition = getBadgeDefinition("activity");
     const releasesDefinition = getBadgeDefinition("releases");
     const latestPatch = {};
-    if (activityDefinition) latestPatch.activity = activityDefinition.selectLatest(summary, null);
+    if (isCurrent()) applyLogsSummary(summary?.activity, requestedLogsSeen);
     if (releasesDefinition) latestPatch.releases = releasesDefinition.selectLatest(summary, null);
 
     await resolveUpdateLatest();
 
     updateLatest(latestPatch);
 
+    const systemTone = normalizeSystemTone(summary?.system?.tone);
     dispatch({
       type: "MERGE_EXTRAS",
       patch: {
+        ...(systemTone !== undefined ? { systemTone } : {}),
         sources: toCount(summary?.system?.sourcesCount, state.extras.sources),
         settingsMissing: toCount(summary?.settings?.missingExternalCount, state.extras.settingsMissing),
         tasks: Array.isArray(summary?.system?.tasks) ? summary.system.tasks : state.extras.tasks,
       },
     });
-  }, [activityLimit, resolveUpdateLatest, state.extras.settingsMissing, state.extras.sources, state.extras.tasks, updateLatest]);
+  }, [activityLimit, applyLogsSummary, captureLogsSeen, logsQuery, resolveUpdateLatest, state.extras.settingsMissing, state.extras.sources, state.extras.tasks, updateLatest]);
 
-  const refreshLegacy = useCallback(async () => {
+  const refreshLegacy = useCallback(async isCurrent => {
+    const requestedLogsSeen = captureLogsSeen();
     const safeReleasesSinceTs = Math.max(0, toNumberOrFallback(seenRef.current?.releases?.cursor, 0));
     const systemUrl = `/api/system/status?releasesSinceTs=${encodeURIComponent(String(safeReleasesSinceTs))}`;
 
     const [activityRes, systemRes, externalRes, uiRes] = await Promise.allSettled([
-      apiGet(`/api/activity?limit=${activityLimit}`),
+      apiGet(`/api/activity?limit=${activityLimit}&scope=logs`),
       apiGet(systemUrl),
       apiGet("/api/settings/external"),
-      apiGet("/api/settings/ui"),
+      loadBadgeUiSettings(),
     ]);
 
-    const ui = uiRes.status === "fulfilled" ? uiRes.value : null;
-    const badgeLevels = ui
-      ? {
-          info: !!ui.badgeInfo,
-          warn: !!ui.badgeWarn,
-          error: !!ui.badgeError,
-          debug: !!ui.badgeDebug,
-          trace: !!ui.badgeTrace,
-        }
-      : null;
-
-    const activityInfo = activityRes.status === "fulfilled"
-      ? extractActivityInfoFromLegacy({
-          activityPayload: activityRes.value,
-          lastSeenActivityTs: Math.max(0, toNumberOrFallback(seenRef.current?.activity?.cursor, 0)),
-          activityMode,
-          badgeLevels,
-        })
-      : { latestActivityTs: 0, activityCount: 0, activityTone: "info" };
+    if (isCurrent() && activityRes.status === "fulfilled") {
+      applyLegacyLogs(activityRes.value, uiRes.status === "fulfilled" ? uiRes.value : null, requestedLogsSeen);
+    }
 
     const systemPayload = systemRes.status === "fulfilled" ? systemRes.value : null;
     const releasesCount = toCount(systemPayload?.releasesCount ?? systemPayload?.ReleasesCount, 0);
@@ -713,13 +610,6 @@ export function useBadgeStore({
     await resolveUpdateLatest();
 
     updateLatest({
-      activity: {
-        cursor: activityInfo.latestActivityTs,
-        meta: {
-          unreadCount: activityInfo.activityCount,
-          tone: activityInfo.activityTone,
-        },
-      },
       releases: {
         cursor: releasesLatestTs,
         meta: {
@@ -749,87 +639,53 @@ export function useBadgeStore({
     dispatch({
       type: "MERGE_EXTRAS",
       patch: {
-        systemTone,
+        ...(systemTone ? { systemTone } : {}),
         sources: sourcesCount,
         settingsMissing,
         tasks,
       },
     });
-  }, [activityLimit, activityMode, resolveUpdateLatest, state.extras.settingsMissing, state.extras.sources, state.extras.tasks, updateLatest]);
+  }, [activityLimit, applyLegacyLogs, captureLogsSeen, resolveUpdateLatest, state.extras.settingsMissing, state.extras.sources, state.extras.tasks, updateLatest]);
 
-  const refresh = useCallback(async () => {
-    if (refreshInFlightRef.current) return;
-    refreshInFlightRef.current = true;
-    try {
-      await runSummaryRefreshWithFallback({
-        state: summaryModeRef.current,
-        runSummary: refreshSummary,
-        runLegacy: refreshLegacy,
-      });
-    } catch {
-      // keep previous state on backend failures
-    } finally {
-      refreshInFlightRef.current = false;
-    }
-  }, [refreshLegacy, refreshSummary]);
+  const runRefresh = useCallback(isCurrent => runSummaryRefreshWithFallback({
+    state: summaryModeRef.current,
+    runSummary: () => refreshSummary(isCurrent),
+    runLegacy: () => refreshLegacy(isCurrent),
+  }), [refreshLegacy, refreshSummary]);
+  runRefreshRef.current = runRefresh;
+  useEffect(() => {
+    runRefreshRef.current = runRefresh;
+    return () => { runRefreshRef.current = null; };
+  }, [runRefresh]);
 
   const checkForUpdates = useCallback(async ({ force = false, silent = false } = {}) => {
     return resolveUpdateLatest({ force, silent });
   }, [resolveUpdateLatest]);
 
   refreshRef.current = refresh;
+  const { sseConnected } = useBadgeSse(refreshRef);
 
   const effectivePollMs = useMemo(() => {
     const base = Math.max(60000, Number(pollMs) || 60000);
-    if (state.sseConnected) return Math.max(base, 300000);
+    if (sseConnected) return Math.max(base, 300000);
     return base;
-  }, [pollMs, state.sseConnected]);
+  }, [pollMs, sseConnected]);
 
   useEffect(() => {
     debugBadges("mount useBadgeStore");
     return () => debugBadges("unmount useBadgeStore");
   }, []);
 
-  usePolling(refresh, effectivePollMs);
+  usePolling(() => refresh(false), effectivePollMs, true, refreshLogs);
 
   useEffect(() => {
-    if (typeof window === "undefined" || typeof EventSource === "undefined") return undefined;
-
-    const url = resolveApiUrl("/api/badges/stream");
-    const es = new EventSource(url, { withCredentials: true });
-    const scheduler = createBadgeSseRefreshScheduler(
-      () => refreshRef.current?.(),
-      { minIntervalMs: 1000 }
-    );
-
-    const onReady = () => {
-      dispatch({ type: "SET_SSE_CONNECTED", value: true });
-      refreshRef.current?.();
+    if (sseConnected || typeof window === "undefined") return undefined;
+    const onPreferencesSaved = event => {
+      if (event.detail?.logsChanged) refreshLogs();
     };
-    const onBadgeChanged = () => scheduler.trigger();
-    const onError = () => {
-      dispatch({ type: "SET_SSE_CONNECTED", value: false });
-      es.close();
-    };
-    const onOpen = () => dispatch({ type: "SET_SSE_CONNECTED", value: true });
-
-    es.addEventListener("ready", onReady);
-    es.addEventListener("badge", onBadgeChanged);
-    es.addEventListener("badges-changed", onBadgeChanged);
-    es.addEventListener("error", onError);
-    es.addEventListener("open", onOpen);
-
-    return () => {
-      dispatch({ type: "SET_SSE_CONNECTED", value: false });
-      scheduler.dispose();
-      es.removeEventListener("ready", onReady);
-      es.removeEventListener("badge", onBadgeChanged);
-      es.removeEventListener("badges-changed", onBadgeChanged);
-      es.removeEventListener("error", onError);
-      es.removeEventListener("open", onOpen);
-      es.close();
-    };
-  }, []);
+    window.addEventListener(BADGE_DISPLAY_SETTINGS_SAVED, onPreferencesSaved);
+    return () => window.removeEventListener(BADGE_DISPLAY_SETTINGS_SAVED, onPreferencesSaved);
+  }, [refreshLogs, sseConnected]);
 
   useEffect(() => {
     if (typeof window === "undefined") return undefined;
@@ -849,6 +705,11 @@ export function useBadgeStore({
         return;
       }
 
+      if (event.key === LOGS_SEEN_KEY) {
+        syncLogsSeen(parseLogsSeen(event.newValue));
+        return;
+      }
+
       const definition = seenStorageKeys.get(event.key);
       if (!definition) return;
       const incoming = readSeenEntryFromStorage(definition, window.localStorage);
@@ -862,6 +723,10 @@ export function useBadgeStore({
       broadcastChannelRef.current = channel;
       channel.onmessage = (event) => {
         const data = event?.data;
+        if (data?.type === "logs-seen") {
+          syncLogsSeen(parseLogsSeen(JSON.stringify(data.entry)));
+          return;
+        }
         if (!data || data.type !== "seen-merge" || !data.entries) return;
         applySeenPatch(data.entries);
       };
@@ -874,15 +739,23 @@ export function useBadgeStore({
         broadcastChannelRef.current = null;
       }
     };
-  }, [applySeenPatch, updateLatest]);
+  }, [applySeenPatch, syncLogsSeen, updateLatest]);
 
   const computed = useMemo(() => {
     return computeBadgeSnapshot(badgeRegistry, state.latest, state.seen);
   }, [state.latest, state.seen]);
 
   const releasesBadge = computed?.releases?.value ?? 0;
-  const activityBadge = computed?.activity?.value ?? 0;
-  const activityTone = computed?.activity?.tone || "info";
+  const releasesLatest = state.latest?.releases;
+  const releasesSeen = state.seen?.releases;
+  const releasesTone = releasesLatest?.cursor > (releasesSeen?.cursor ?? 0) || releasesBadge > 0
+    ? normalizeReleasesTone({
+        backendToneRaw: releasesLatest?.meta?.tone,
+        hasExactUnseenCount: Number.isFinite(releasesLatest?.meta?.newSinceTsCount),
+        releasesDelta: releasesBadge,
+        hasNewByTs: releasesLatest?.cursor > (releasesSeen?.cursor ?? 0),
+      })
+    : "info";
   const hasUnseenUpdate = !!computed?.updates?.value;
   const updatesMeta = normalizeUpdatePayload(state.latest?.updates?.meta || {});
 
@@ -892,16 +765,19 @@ export function useBadgeStore({
     markSeenByRoute,
     acknowledgeUpdate: () => markSeen("updates"),
 
-    activity: activityBadge,
-    activityTone,
-    releases: releasesBadge,
+    activity: logsBadge.count,
+    activityTone: logsBadge.tone,
+    logsGeneration: logsBadge.generation,
+    latestLogId: logsBadge.latestId,
+    captureLogsSeen,
+    acknowledgeLogs,
+    releases: typeof releasesBadge === "number" ? releasesBadge : 0,
+    releasesTone,
     system: state.extras.systemTone,
     sources: state.extras.sources,
     settingsMissing: state.extras.settingsMissing,
     tasks: state.extras.tasks,
 
-    latestActivityTs: toNumberOrFallback(state.latest?.activity?.cursor, 0),
-    lastSeenActivityTs: toNumberOrFallback(state.seen?.activity?.cursor, 0),
     latestReleasesTs: toNumberOrFallback(state.latest?.releases?.cursor, 0),
     latestReleasesCount: toCount(state.latest?.releases?.meta?.totalCount, 0),
     lastSeenReleasesTs: toNumberOrFallback(state.seen?.releases?.cursor, 0),
@@ -911,7 +787,7 @@ export function useBadgeStore({
     isUpdateAvailable: !!updatesMeta.isUpdateAvailable,
     hasUnseenUpdate,
 
-    sseConnected: state.sseConnected,
+    sseConnected,
 
     updates: {
       loading: state.updatesStatus.loading,
@@ -941,8 +817,12 @@ export function BadgeStoreProvider({ children, ...options }) {
   return React.createElement(BadgeStoreContext.Provider, { value: store }, children);
 }
 
+export function useOptionalBadgeStore() {
+  return useContext(BadgeStoreContext);
+}
+
 export function useBadgeStoreContext() {
-  const context = useContext(BadgeStoreContext);
+  const context = useOptionalBadgeStore();
   if (!context) {
     throw new Error("useBadgeStoreContext must be used within BadgeStoreProvider");
   }

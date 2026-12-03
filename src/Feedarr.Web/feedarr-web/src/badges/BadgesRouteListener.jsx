@@ -13,7 +13,7 @@ const DEFAULT_BASENAME =
 export default function BadgesRouteListener() {
   const location = useLocation();
   const badges = useBadgeStoreContext();
-  const { markSeenByRoute, latestActivityTs, latestReleasesTs, latestUpdateTag } = badges;
+  const { markSeenByRoute, latestReleasesTs, latestUpdateTag } = badges;
 
   const normalizedPath = useMemo(() => {
     return normalizePath(location.pathname, DEFAULT_BASENAME);
@@ -24,7 +24,6 @@ export default function BadgesRouteListener() {
   }, [
     markSeenByRoute,
     normalizedPath,
-    latestActivityTs,
     latestReleasesTs,
     latestUpdateTag,
   ]);

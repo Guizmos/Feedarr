@@ -164,6 +164,7 @@ public sealed partial class ReleaseRepository
         if (count > 0 && audit)
             HistoryActivity(conn, tx, "Unused entities reclaimed", count);
         tx.Commit();
+        if (count > 0 && audit) _badgeSignal?.NotifyLogsChanged();
         return count;
     }
 
@@ -292,6 +293,7 @@ public sealed partial class ReleaseRepository
         delete(); // existing IPosterFileStore; no writer can publish a new DB reference before commit
         if (audit) HistoryActivity(conn, tx, "Unreferenced legacy poster reclaimed", 1);
         tx.Commit();
+        if (audit) _badgeSignal?.NotifyLogsChanged();
         return true;
     }
 }

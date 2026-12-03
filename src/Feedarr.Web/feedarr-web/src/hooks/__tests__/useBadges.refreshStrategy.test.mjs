@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createBadgeSseRefreshScheduler } from "../useBadgeSse.js";
-import { runSummaryRefreshWithFallback } from "../useBadges.js";
+import { runSummaryRefreshWithFallback } from "../../badges/useBadgeStore.js";
 
 function createFakeClock() {
   let nowMs = 0;
