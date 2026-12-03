@@ -195,12 +195,16 @@ export default function System() {
           {showUpdates && (
             <SystemUpdates
               status={status}
-              loading={updates?.updatesLoading}
+              loading={updates?.updatesLoading || updates?.updatesChecking}
               error={updates?.updatesError}
               updatesEnabled={updates?.updatesEnabled}
               currentVersion={updates?.currentVersion}
               isUpdateAvailable={updates?.isUpdateAvailable}
-              latestRelease={updates?.latestRelease}
+              channel={updates?.channel}
+              latestVersion={updates?.latestVersion}
+              latestPublishedAt={updates?.latestPublishedAt}
+              checkedAt={updates?.checkedAt}
+              changelogChannel={updates?.changelogChannel}
               releases={updates?.releases}
               checkIntervalHours={updates?.checkIntervalHours}
             />

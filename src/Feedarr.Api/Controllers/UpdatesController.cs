@@ -15,6 +15,7 @@ public sealed class UpdatesController : ControllerBase
     }
 
     [HttpGet("latest")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public async Task<IActionResult> Latest([FromQuery] bool force = false, CancellationToken ct = default)
     {
         var result = await _releaseInfoService.GetLatestAsync(force, ct);

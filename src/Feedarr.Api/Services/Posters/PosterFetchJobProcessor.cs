@@ -19,6 +19,7 @@ public sealed class PosterFetchJobProcessor : IPosterFetchJobProcessor
     private readonly ReleaseRepository _releases;
     private readonly RetroFetchLogService _retroLogs;
     private readonly PosterFetchOptions _opt;
+    private readonly TimeProvider _clock;
 
     public PosterFetchJobProcessor(
         ILogger<PosterFetchJobProcessor> log,
@@ -26,7 +27,8 @@ public sealed class PosterFetchJobProcessor : IPosterFetchJobProcessor
         PosterFetchService posters,
         ReleaseRepository releases,
         RetroFetchLogService retroLogs,
-        IOptions<PosterFetchOptions> opt)
+        IOptions<PosterFetchOptions> opt,
+        TimeProvider? clock = null)
     {
         _log = log;
         _queue = queue;
@@ -34,15 +36,21 @@ public sealed class PosterFetchJobProcessor : IPosterFetchJobProcessor
         _releases = releases;
         _retroLogs = retroLogs;
         _opt = opt.Value;
+        _clock = clock ?? TimeProvider.System;
     }
 
     public async Task<PosterFetchProcessResult> ProcessJobAsync(PosterFetchJob job, int workerId, CancellationToken stoppingToken)
     {
         if (stoppingToken.IsCancellationRequested) return new PosterFetchProcessResult(false);
         using var diagnostic = MatchingAttemptDiagnostics.Begin(job.ItemId);
-        using var budgetCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-        budgetCts.CancelAfter(TimeSpan.FromSeconds(Math.Max(1, _opt.MaxItemDurationSeconds)));
-        var jobToken = budgetCts.Token;
+        var budget = TimeSpan.FromSeconds(Math.Max(1, _opt.MaxItemDurationSeconds));
+        var started = _clock.GetTimestamp();
+        using var budgetCts = new CancellationTokenSource(budget, _clock);
+        using var jobCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, budgetCts.Token);
+        var jobToken = jobCts.Token;
+
+        // A ready continuation can run before the deadline timer's callback.
+        bool BudgetExpired() => budgetCts.IsCancellationRequested || _clock.GetElapsedTime(started) >= budget;
 
         _log.LogInformation(
             "Poster worker {WorkerId} job start {ItemId} year={Year} category={Category} force={Force} attempt={Attempt}",
@@ -64,7 +72,7 @@ public sealed class PosterFetchJobProcessor : IPosterFetchJobProcessor
         var requestTimeout = TimeSpan.FromSeconds(Math.Max(1, _opt.RequestTimeoutSeconds));
 
         if (stoppingToken.IsCancellationRequested) return new PosterFetchProcessResult(false);
-        if (jobToken.IsCancellationRequested) return TimeBudgetExceeded(job, workerId);
+        if (BudgetExpired()) return TimeBudgetExceeded(job, workerId);
 
         if (!job.ForceRefresh && ShouldSkipByTtl(release))
         {
@@ -76,7 +84,7 @@ public sealed class PosterFetchJobProcessor : IPosterFetchJobProcessor
         while (attempt < maxAttempts)
         {
             if (stoppingToken.IsCancellationRequested) return new PosterFetchProcessResult(false);
-            if (jobToken.IsCancellationRequested) return TimeBudgetExceeded(job, workerId);
+            if (BudgetExpired()) return TimeBudgetExceeded(job, workerId);
             using var attemptDiagnostic = MatchingAttemptDiagnostics.Begin(job.ItemId);
             attempt++;
             string? lastFailureOverride = null;
@@ -85,15 +93,20 @@ public sealed class PosterFetchJobProcessor : IPosterFetchJobProcessor
             {
                 // Each attempt keeps its own cap, but all stages/retries share the
                 // job deadline. Never detach work with WaitAsync on an uncancelled task.
-                using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(jobToken);
-                linkedCts.CancelAfter(requestTimeout);
+                using var attemptCts = new CancellationTokenSource(requestTimeout, _clock);
+                using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(jobToken, attemptCts.Token);
 
                 var res = await _posters.FetchPosterAsync(
                     job.ItemId,
                     linkedCts.Token,
                     logSingle: false,
                     skipIfExists: !job.ForceRefresh).ConfigureAwait(false);
-                if (!res.PublicationCommitted) linkedCts.Token.ThrowIfCancellationRequested();
+                if (!res.PublicationCommitted)
+                {
+                    stoppingToken.ThrowIfCancellationRequested();
+                    if (BudgetExpired()) return TimeBudgetExceeded(job, workerId);
+                    linkedCts.Token.ThrowIfCancellationRequested();
+                }
 
                 if (res.Ok)
                 {
@@ -121,7 +134,7 @@ public sealed class PosterFetchJobProcessor : IPosterFetchJobProcessor
                 _log.LogWarning("Poster worker {WorkerId} job cancelled {ItemId}", workerId, job.ItemId);
                 return new PosterFetchProcessResult(false);
             }
-            catch (OperationCanceledException) when (budgetCts.IsCancellationRequested)
+            catch (OperationCanceledException) when (BudgetExpired())
             {
                 return TimeBudgetExceeded(job, workerId);
             }
@@ -142,7 +155,7 @@ public sealed class PosterFetchJobProcessor : IPosterFetchJobProcessor
             }
 
             if (stoppingToken.IsCancellationRequested) return new PosterFetchProcessResult(false);
-            if (jobToken.IsCancellationRequested) return TimeBudgetExceeded(job, workerId);
+            if (BudgetExpired()) return TimeBudgetExceeded(job, workerId);
 
             if (attempt >= maxAttempts)
             {
@@ -162,7 +175,7 @@ public sealed class PosterFetchJobProcessor : IPosterFetchJobProcessor
             _queue.RecordRetry();
             try
             {
-                await Task.Delay(delay, jobToken).ConfigureAwait(false);
+                await Task.Delay(delay, _clock, jobToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {

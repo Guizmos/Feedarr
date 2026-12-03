@@ -1,10 +1,11 @@
 import { useCallback } from "react";
 import { apiGet } from "../api/client.js";
+import { normalizeUpdatePayload } from "../badges/badgeRegistry.js";
 import {
-  UPDATE_CACHE_KEY,
+  getUpdateIntervalMs,
   UPDATE_LAST_CHECK_TS_KEY,
   UPDATE_LAST_SEEN_TAG_KEY,
-  readCachedUpdate,
+  readSessionUpdate,
   persistCachedUpdate,
 } from "../badges/badgeStorage.js";
 
@@ -18,13 +19,12 @@ import {
  */
 export default function useUpdateBadge() {
   const resolve = useCallback(async () => {
-    let updatePayload = readCachedUpdate();
+    let updatePayload = readSessionUpdate();
     try {
       const lastUpdateCheckTs = typeof window === "undefined"
         ? 0
         : Number(window.localStorage.getItem(UPDATE_LAST_CHECK_TS_KEY) || 0);
-      const updateIntervalHours = Number(updatePayload?.checkIntervalHours ?? 6);
-      const updateIntervalMs = Math.max(1, Number.isFinite(updateIntervalHours) ? updateIntervalHours : 6) * 60 * 60 * 1000;
+      const updateIntervalMs = getUpdateIntervalMs(updatePayload);
       const shouldCheckUpdates = !updatePayload || (Date.now() - lastUpdateCheckTs) >= updateIntervalMs;
       if (shouldCheckUpdates) {
         const fetched = await apiGet("/api/updates/latest");
@@ -37,7 +37,7 @@ export default function useUpdateBadge() {
       // Keep previous cached update payload on failures.
     }
 
-    const latestUpdateTag = String(updatePayload?.latestRelease?.tagName || "");
+    const latestUpdateTag = normalizeUpdatePayload(updatePayload).updateId;
     const isUpdateAvailable = !!updatePayload?.isUpdateAvailable;
     const lastSeenUpdateTag = typeof window === "undefined"
       ? ""

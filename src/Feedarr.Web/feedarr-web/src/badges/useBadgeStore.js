@@ -16,10 +16,18 @@ import {
   computeReleasesBadgeValue,
   getBadgeDefinition,
   normalizeBadgeDisplaySettings,
+  normalizeUpdatePayload,
   parseTs,
   selectRouteSeenKeys,
 } from "./badgeRegistry.js";
 import { normalizePath } from "./pathUtils.js";
+import {
+  getUpdateIntervalMs,
+  persistCachedUpdate,
+  readSessionUpdate,
+  UPDATE_CACHE_KEY,
+  UPDATE_LAST_CHECK_TS_KEY,
+} from "./badgeStorage.js";
 
 // Presentation preferences have no effect on refresh, seen state or update detection.
 export function useBadgeDisplaySettings(enabled = true) {
@@ -46,8 +54,6 @@ export function useBadgeDisplaySettings(enabled = true) {
   return settings;
 }
 
-const UPDATE_CACHE_KEY = "feedarr:update:latest";
-const UPDATE_LAST_CHECK_TS_KEY = "feedarr:update:lastCheckTs";
 const IS_DEV =
   typeof import.meta !== "undefined"
   && typeof import.meta.env !== "undefined"
@@ -74,54 +80,6 @@ function toCount(value, fallback = 0) {
 
 function hasWindowStorage() {
   return typeof window !== "undefined" && typeof window.localStorage !== "undefined";
-}
-
-function normalizeUpdatePayload(payload) {
-  return {
-    error: String(payload?.error || ""),
-    isUpdateAvailable: !!payload?.isUpdateAvailable,
-    latestRelease: payload?.latestRelease || null,
-    releases: Array.isArray(payload?.releases) ? payload.releases : [],
-    enabled: payload?.enabled !== false,
-    checkIntervalHours: toNumberOrFallback(payload?.checkIntervalHours, 6),
-    currentVersion: String(payload?.currentVersion || "0.0.0"),
-  };
-}
-
-function getUpdateIntervalMs(payload) {
-  const normalized = normalizeUpdatePayload(payload);
-  if (normalized.error) return 2 * 60 * 1000;
-  return Math.max(1, normalized.checkIntervalHours) * 60 * 60 * 1000;
-}
-
-function readCachedUpdate() {
-  if (!hasWindowStorage()) return null;
-  const raw = window.localStorage.getItem(UPDATE_CACHE_KEY);
-  if (!raw) return null;
-  try {
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object") return null;
-
-    const hasLegacyShape = !!parsed.latestRelease && !Object.prototype.hasOwnProperty.call(parsed, "releases");
-    const hasInvalidReleases = Object.prototype.hasOwnProperty.call(parsed, "releases") && !Array.isArray(parsed.releases);
-    const hasLegacyEmptyResult = parsed.enabled !== false && !parsed.latestRelease
-      && !Object.prototype.hasOwnProperty.call(parsed, "error");
-    if (hasLegacyShape || hasInvalidReleases || hasLegacyEmptyResult) {
-      window.localStorage.removeItem(UPDATE_CACHE_KEY);
-      window.localStorage.removeItem(UPDATE_LAST_CHECK_TS_KEY);
-      return null;
-    }
-
-    return parsed;
-  } catch {
-    return null;
-  }
-}
-
-function persistCachedUpdate(payload) {
-  if (!hasWindowStorage()) return;
-  window.localStorage.setItem(UPDATE_CACHE_KEY, JSON.stringify(payload || {}));
-  window.localStorage.setItem(UPDATE_LAST_CHECK_TS_KEY, String(Date.now()));
 }
 
 function createDefaultSeenEntry(definition) {
@@ -406,7 +364,7 @@ function createInitialLatestState() {
     };
   }
 
-  const cachedUpdate = readCachedUpdate();
+  const cachedUpdate = readSessionUpdate();
   const updatesDefinition = getBadgeDefinition("updates");
   if (updatesDefinition) {
     byKey.updates = updatesDefinition.selectLatest(null, cachedUpdate);
@@ -421,7 +379,7 @@ function createInitialState() {
     seen: hydrateSeenState(),
     sseConnected: false,
     updatesStatus: {
-      loading: !readCachedUpdate(),
+      loading: !readSessionUpdate(),
       checking: false,
       error: "",
     },
@@ -549,6 +507,8 @@ export function useBadgeStore({
   const seenRef = useRef(state.seen);
   const latestRef = useRef(state.latest);
   const refreshInFlightRef = useRef(false);
+  const updateRequestRef = useRef(0);
+  const forcedUpdateRef = useRef(false);
   const refreshRef = useRef(null);
   const summaryModeRef = useRef({ legacyOnly: false });
   const broadcastChannelRef = useRef(null);
@@ -589,51 +549,46 @@ export function useBadgeStore({
   }, []);
 
   const resolveUpdateLatest = useCallback(async ({ force = false, silent = true } = {}) => {
+    if (!force && forcedUpdateRef.current) return;
+    if (force) forcedUpdateRef.current = true;
+    const requestId = ++updateRequestRef.current;
+    const isCurrent = () => requestId === updateRequestRef.current;
     if (!silent) {
       dispatch({ type: "SET_UPDATES_STATUS", patch: { checking: true, error: "" } });
     }
 
-    let payload = readCachedUpdate();
+    let payload = readSessionUpdate();
     try {
       const lastCheckTs = hasWindowStorage()
         ? toNumberOrFallback(window.localStorage.getItem(UPDATE_LAST_CHECK_TS_KEY), 0)
         : 0;
-      const intervalMs = getUpdateIntervalMs(payload);
-      const shouldCheck = force || !payload || (Date.now() - lastCheckTs) >= intervalMs;
-
-      if (shouldCheck) {
+      if (force || !payload || (Date.now() - lastCheckTs) >= getUpdateIntervalMs(payload)) {
         const suffix = force ? "?force=true" : "";
         const fetched = await apiGet(`/api/updates/latest${suffix}`);
-        if (fetched && typeof fetched === "object") {
-          dispatch({ type: "SET_UPDATES_STATUS", patch: { error: String(fetched.error || "") } });
-          payload = fetched;
-          persistCachedUpdate(fetched);
-          if (typeof window !== "undefined") {
-            window.dispatchEvent(new CustomEvent("feedarr:update-refreshed", { detail: { data: fetched } }));
-          }
+        if (!isCurrent()) return;
+        if (!fetched || typeof fetched !== "object") throw new Error("Réponse de mise à jour invalide");
+        dispatch({ type: "SET_UPDATES_STATUS", patch: { error: "" } });
+        payload = fetched;
+        persistCachedUpdate(fetched);
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(new CustomEvent("feedarr:update-refreshed", { detail: { data: fetched } }));
         }
       }
     } catch (error) {
+      if (!isCurrent()) return;
       dispatch({
         type: "SET_UPDATES_STATUS",
-        patch: { error: error?.message || "Impossible de verifier les mises a jour" },
+        patch: { error: error?.message || "Impossible de vérifier les mises à jour" },
       });
     } finally {
-      dispatch({
-        type: "SET_UPDATES_STATUS",
-        patch: {
-          loading: false,
-          checking: false,
-        },
-      });
+      if (isCurrent()) {
+        forcedUpdateRef.current = false;
+        dispatch({ type: "SET_UPDATES_STATUS", patch: { loading: false, checking: false } });
+      }
     }
 
     const definition = getBadgeDefinition("updates");
-    const selected = definition
-      ? definition.selectLatest(null, payload)
-      : { cursor: "", meta: normalizeUpdatePayload(payload) };
-    updateLatest({ updates: selected });
-    return selected.meta;
+    updateLatest({ updates: definition.selectLatest(null, payload) });
   }, [updateLatest]);
 
   const markSeen = useCallback((badgeKey) => {
@@ -696,14 +651,11 @@ export function useBadgeStore({
     const summary = await apiGet(`/api/badges/summary?${query.toString()}`);
     const activityDefinition = getBadgeDefinition("activity");
     const releasesDefinition = getBadgeDefinition("releases");
-    const updatesDefinition = getBadgeDefinition("updates");
-
     const latestPatch = {};
     if (activityDefinition) latestPatch.activity = activityDefinition.selectLatest(summary, null);
     if (releasesDefinition) latestPatch.releases = releasesDefinition.selectLatest(summary, null);
 
-    const updateMeta = await resolveUpdateLatest({ force: false, silent: true });
-    if (updatesDefinition) latestPatch.updates = updatesDefinition.selectLatest(summary, updateMeta);
+    await resolveUpdateLatest();
 
     updateLatest(latestPatch);
 
@@ -758,8 +710,7 @@ export function useBadgeStore({
       ? NaN
       : toCount(releasesNewSinceTsRaw, 0);
 
-    const updateMeta = await resolveUpdateLatest({ force: false, silent: true });
-    const updatesDefinition = getBadgeDefinition("updates");
+    await resolveUpdateLatest();
 
     updateLatest({
       activity: {
@@ -776,7 +727,6 @@ export function useBadgeStore({
           newSinceTsCount: releasesNewSinceTsCount,
         },
       },
-      ...(updatesDefinition ? { updates: updatesDefinition.selectLatest(null, updateMeta) } : {}),
     });
 
     const external = externalRes.status === "fulfilled" ? externalRes.value : null;
@@ -891,11 +841,11 @@ export function useBadgeStore({
 
       if (event.key === UPDATE_CACHE_KEY) {
         const updatesDefinition = getBadgeDefinition("updates");
-        const cached = readCachedUpdate();
-        if (updatesDefinition) {
+        const cached = readSessionUpdate();
+        if (cached && updatesDefinition && !forcedUpdateRef.current) {
           updateLatest({ updates: updatesDefinition.selectLatest(null, cached) });
+          dispatch({ type: "SET_UPDATES_STATUS", patch: { loading: false, error: "" } });
         }
-        dispatch({ type: "SET_UPDATES_STATUS", patch: { loading: false } });
         return;
       }
 
@@ -970,7 +920,11 @@ export function useBadgeStore({
       updatesEnabled: updatesMeta.enabled !== false,
       currentVersion: updatesMeta.currentVersion,
       isUpdateAvailable: !!updatesMeta.isUpdateAvailable,
-      latestRelease: updatesMeta.latestRelease,
+      channel: updatesMeta.channel,
+      latestVersion: updatesMeta.latestVersion,
+      latestPublishedAt: updatesMeta.latestPublishedAt,
+      checkedAt: updatesMeta.checkedAt,
+      changelogChannel: updatesMeta.changelogChannel,
       releases: updatesMeta.releases,
       hasUnseenUpdate,
       checkIntervalHours: updatesMeta.checkIntervalHours,

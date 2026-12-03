@@ -77,6 +77,10 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          build-args: FEEDARR_VERSION=${{ needs.guard.outputs.version }}
+          build-args: |
+            FEEDARR_VERSION=${{ needs.guard.outputs.version }}
+            FEEDARR_CHANNEL=stable
+            FEEDARR_REVISION=${{ github.sha }}
+            FEEDARR_BUILD_ID=${{ github.run_id }}.${{ github.run_attempt }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

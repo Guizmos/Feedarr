@@ -29,21 +29,21 @@ try {
 const render = props => renderToStaticMarkup(React.createElement(SystemUpdates, { updatesEnabled: true, releases: [], ...props }));
 
 test("release retrieval errors are explicit and keep cached changelog", () => {
-  const html = render({ error: "Connexion GitHub impossible", latestRelease: { tagName: "v2.5.17" }, releases: [{ tagName: "v2.5.17", body: "Changelog conservé" }] });
-  assert.match(html, /Erreur de récupération/);
+  const html = render({ error: "Connexion GitHub impossible", latestVersion: "v2.5.17", releases: [{ tagName: "v2.5.17", body: "Changelog conservé" }] });
+  assert.match(html, /Impossible de vérifier/);
   assert.match(html, /Connexion GitHub impossible/);
   assert.match(html, /Changelog conservé/);
   assert.doesNotMatch(html, /Inconnu/);
 });
 
 test("empty release list differs from a loading or error state", () => {
-  assert.match(render({}), /Aucune release disponible/);
-  assert.match(render({ loading: true }), /Chargement/);
+  assert.match(render({}), /Impossible de vérifier/);
+  assert.match(render({ loading: true }), /Vérification en cours/);
 });
 
 test("successful release displays version, publication date and changelog", () => {
   const release = { tagName: "v2.5.17", publishedAt: "2026-10-27T18:12:38Z", body: "Correctifs release" };
-  const html = render({ latestRelease: release, releases: [release] });
+  const html = render({ latestVersion: release.tagName, latestPublishedAt: release.publishedAt, releases: [release] });
   assert.match(html, /v2.5.17/);
   assert.match(html, /2026/);
   assert.match(html, /Correctifs release/);
@@ -56,4 +56,23 @@ test("About retains unique information from the removed System overview without 
   assert.match(html, /2023/);
   assert.equal((html.match(/settings-card settings-card--full/g) || []).length, 2);
   assert.doesNotMatch(html, /system-overview-cards/);
+});
+
+test("About shows the Docker channel and check time separately from the stable changelog", () => {
+  const html = render({
+    channel: "beta",
+    latestVersion: "2.5.18-beta.1",
+    checkedAt: "2025-11-02T18:12:38Z",
+    isUpdateAvailable: true,
+    changelogChannel: "stable",
+    releases: [{ tagName: "v2.5.17", body: "Notes stables" }],
+  });
+  assert.match(html, /Canal de publication/);
+  assert.match(html, />beta</);
+  assert.match(html, /v2.5.18-beta.1/);
+  assert.match(html, /Dernière vérification/);
+  assert.match(html, /2025/);
+  assert.match(html, /Mise à jour disponible/);
+  assert.match(html, /Changelog stable/);
+  assert.match(html, /Notes stables/);
 });

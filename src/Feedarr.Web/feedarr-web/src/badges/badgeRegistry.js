@@ -169,19 +169,8 @@ export const badgeRegistry = [
     },
     routeMatchers: [{ path: "/system/updates", prefix: true }],
     selectLatest(_summary, updatePayload) {
-      const latestTag = String(updatePayload?.latestRelease?.tagName || "");
-      return {
-        cursor: latestTag,
-        meta: {
-          error: String(updatePayload?.error || ""),
-          isUpdateAvailable: !!updatePayload?.isUpdateAvailable,
-          latestRelease: updatePayload?.latestRelease || null,
-          releases: Array.isArray(updatePayload?.releases) ? updatePayload.releases : [],
-          enabled: updatePayload?.enabled !== false,
-          checkIntervalHours: toNumberOrFallback(updatePayload?.checkIntervalHours, 6),
-          currentVersion: String(updatePayload?.currentVersion || "0.0.0"),
-        },
-      };
+      const meta = normalizeUpdatePayload(updatePayload);
+      return { cursor: meta.updateId, meta };
     },
     computeValue(args) {
       return computeUpdatesBadgeValue(args);
@@ -190,6 +179,24 @@ export const badgeRegistry = [
 ];
 
 const badgeRegistryByKey = new Map(badgeRegistry.map((badge) => [badge.key, badge]));
+
+export function normalizeUpdatePayload(payload) {
+  return {
+    error: String(payload?.error || ""),
+    isUpdateAvailable: !!payload?.isUpdateAvailable,
+    channel: payload?.channel || "",
+    latestVersion: payload?.latestVersion ?? (!payload?.channel ? payload?.latestRelease?.tagName : null),
+    latestPublishedAt: payload?.latestPublishedAt ?? (!payload?.channel ? payload?.latestRelease?.publishedAt : null),
+    updateId: String(payload?.updateId ?? (!payload?.channel ? payload?.latestRelease?.tagName : "") ?? ""),
+    checkedAt: payload?.checkedAt || null,
+    changelogChannel: payload?.changelogChannel || "stable",
+    latestRelease: payload?.latestRelease || null,
+    releases: Array.isArray(payload?.releases) ? payload.releases : [],
+    enabled: payload?.enabled !== false,
+    checkIntervalHours: toNumberOrFallback(payload?.checkIntervalHours, 1),
+    currentVersion: String(payload?.currentVersion || "0.0.0"),
+  };
+}
 
 export function getBadgeDefinition(key) {
   return badgeRegistryByKey.get(key) || null;

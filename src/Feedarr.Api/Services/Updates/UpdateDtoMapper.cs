@@ -21,6 +21,12 @@ public static class UpdateDtoMapper
         return new UpdateCheckDto
         {
             Error = result.Error,
+            Channel = result.Channel,
+            LatestVersion = result.LatestVersion,
+            UpdateId = result.UpdateId,
+            LatestPublishedAt = result.LatestPublishedAt,
+            CheckedAt = result.CheckedAt,
+            ChangelogChannel = result.ChangelogChannel,
             Enabled = result.Enabled,
             CurrentVersion = result.CurrentVersion,
             IsUpdateAvailable = result.IsUpdateAvailable,
