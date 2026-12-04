@@ -7,6 +7,7 @@ import {
 } from "../badgeRegistry.js";
 import {
   computeBadgeSnapshot,
+  legacySystemTonePatch,
   hydrateSeenState,
   mergeSeenEntry,
   mergeSeenState,
@@ -212,4 +213,42 @@ test("the same displayed Docker version can have a new update badge", () => {
   assert.equal(first.meta.latestVersion, next.meta.latestVersion);
   assert.equal(computeBadgeSnapshot(badgeRegistry, { updates: first }, seen).updates.value, false);
   assert.equal(computeBadgeSnapshot(badgeRegistry, { updates: next }, seen).updates.value, true);
+});
+
+test("legacy system badge clears after recovery", () => {
+  for (const previous of ["error", "warn"]) {
+    const extras = { systemTone: previous };
+    const patch = legacySystemTonePatch({
+      status: "fulfilled",
+      value: { status: "ok", errors: 0, warnings: 0 },
+    });
+    assert.equal({ ...extras, ...patch }.systemTone, null);
+  }
+});
+
+test("legacy system badge preserves alerts on failed or invalid responses", () => {
+  for (const response of [
+    { status: "rejected" },
+    { status: "fulfilled", value: null },
+    { status: "fulfilled", value: {} },
+  ]) {
+    assert.deepEqual(legacySystemTonePatch(response), {});
+  }
+});
+
+test("legacy system badge still reports warning and error", () => {
+  assert.deepEqual(
+    legacySystemTonePatch({
+      status: "fulfilled",
+      value: { status: "warning" },
+    }),
+    { systemTone: "warn" }
+  );
+  assert.deepEqual(
+    legacySystemTonePatch({
+      status: "fulfilled",
+      value: { ok: false },
+    }),
+    { systemTone: "error" }
+  );
 });

@@ -386,6 +386,27 @@ function resolveSystemToneFromLegacy(systemPayload) {
   return null;
 }
 
+
+export function legacySystemTonePatch(systemRes) {
+  if (systemRes?.status !== "fulfilled") return {};
+
+  const payload = systemRes.value;
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return {};
+  }
+
+  const status = String(payload.status ?? payload.Status ?? "").toLowerCase();
+  const recognizedStatus = ["ok", "healthy", "error", "warn", "warning"].includes(status);
+  const hasHealth = recognizedStatus
+    || typeof payload.ok === "boolean"
+    || typeof payload.errors === "number"
+    || typeof payload.Errors === "number"
+    || typeof payload.warnings === "number"
+    || typeof payload.Warnings === "number";
+
+  return hasHealth ? { systemTone: resolveSystemToneFromLegacy(payload) } : {};
+}
+
 function selectSeenStorageKeys() {
   const keyToDefinition = new Map();
   for (const definition of badgeRegistry) {
@@ -628,7 +649,6 @@ export function useBadgeStore({
         ].filter(Boolean).length
       : state.extras.settingsMissing;
 
-    const systemTone = resolveSystemToneFromLegacy(systemPayload);
     const sourcesCount = toCount(systemPayload?.sourcesCount ?? systemPayload?.SourcesCount, state.extras.sources);
     const tasks = Array.isArray(systemPayload?.tasks)
       ? systemPayload.tasks
@@ -639,7 +659,7 @@ export function useBadgeStore({
     dispatch({
       type: "MERGE_EXTRAS",
       patch: {
-        ...(systemTone ? { systemTone } : {}),
+        ...legacySystemTonePatch(systemRes),
         sources: sourcesCount,
         settingsMissing,
         tasks,
