@@ -5993,7 +5993,7 @@ body.modal-open .content{
 .settings-card{
   background: var(--panel);
   border: 1px solid var(--panel-border);
-  border-radius: var(--radius);
+  border-radius: calc(var(--radius) + 4px);
   padding: 12px;
   scroll-margin-top: 84px;
 }

@@ -12,6 +12,7 @@
 .statistics-metrics dd { margin: 7px 0 0; font-size: 22px; font-weight: 700; line-height: 1.15; font-variant-numeric: tabular-nums; letter-spacing: -.025em; }
 .statistics-hero { background: linear-gradient(115deg, color-mix(in srgb, var(--accent) 7%, transparent), transparent 70%), var(--panel); }
 .statistics-panel .statistics-group-card {
+  box-shadow: var(--panel-shadow);
   background: color-mix(in srgb, var(--page-bg) 60%, var(--panel));
   border: 1px solid var(--panel-border);
   border-radius: calc(var(--radius) + 4px);
@@ -183,4 +184,16 @@
 .statistics-indexer-label-ruler .banner-pill--indexer { max-width: none; white-space: nowrap; }
 @media (max-width: 760px) {
   .statistics-panel--indexers .statistics-indexer-charts { --indexer-chart-value-width: 60px; }
+}
+
+
+/* Harmonize poster overview metric sizes */
+.statistics-summary-grid .statistics-hero .statistics-metrics dd {
+  font-size: 38px;
+}
+
+@media (max-width: 760px) {
+  .statistics-summary-grid .statistics-hero .statistics-metrics dd {
+    font-size: 32px;
+  }
 }
