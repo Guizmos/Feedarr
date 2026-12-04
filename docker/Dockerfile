@@ -42,19 +42,18 @@ RUN apt-get update \
   && apt-get install -y --no-install-recommends gosu ca-certificates wget \
   && rm -rf /var/lib/apt/lists/*
 
-# API binaries
-COPY --from=api-build /out ./
-
-# React build → wwwroot (served as static files by ASP.NET Core)
-COPY --from=web-build /app/dist ./wwwroot/
-
 RUN groupadd --gid 10001 feedarr \
     && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin feedarr \
     && mkdir -p /app/data \
-    && chown -R feedarr:feedarr /app
+    && chown feedarr:feedarr /app /app/data
 
-COPY docker/entrypoint.sh /entrypoint.sh
-RUN chmod +x /entrypoint.sh
+# Set ownership when copying to avoid storing the application twice in image layers.
+COPY --from=api-build --chown=feedarr:feedarr /out ./
+
+# React build → wwwroot (served as static files by ASP.NET Core)
+COPY --from=web-build --chown=feedarr:feedarr /app/dist ./wwwroot/
+
+COPY --chmod=0755 docker/entrypoint.sh /entrypoint.sh
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
   CMD wget -qO- http://localhost:8080/health || exit 1
