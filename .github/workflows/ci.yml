@@ -5,7 +5,8 @@ on:
   pull_request:
     branches: [ dev, beta, main ]
   push:
-    branches: [ dev, beta, main ]
+    # Beta runs this workflow through its publication gate on the exact push SHA.
+    branches: [ dev, main ]
 
 permissions:
   contents: read
