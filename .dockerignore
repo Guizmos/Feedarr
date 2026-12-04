@@ -21,6 +21,7 @@ README.md
 scripts/
 
 # Local diagnostics, credentials and developer launchers never enter build context
+artifacts
 .tmp
 .tmp-build
 .tmp-test-obj

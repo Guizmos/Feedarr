@@ -38,8 +38,8 @@ internal static class CredentialValidator
         {
             var salt = Convert.FromBase64String(saltBase64);
             var expected = Convert.FromBase64String(hashBase64);
-            using var pbkdf2 = new Rfc2898DeriveBytes(password, salt, 100_000, HashAlgorithmName.SHA256);
-            var actual = pbkdf2.GetBytes(expected.Length);
+            if (expected.Length == 0) return false;
+            var actual = DerivePassword(password, salt, expected.Length);
             return CryptographicOperations.FixedTimeEquals(actual, expected);
         }
         catch
@@ -51,9 +51,22 @@ internal static class CredentialValidator
     internal static (string hash, string salt) HashPassword(string password)
     {
         var salt = RandomNumberGenerator.GetBytes(16);
-        using var pbkdf2 = new Rfc2898DeriveBytes(password, salt, 100_000, HashAlgorithmName.SHA256);
-        var hash = pbkdf2.GetBytes(32);
+        var hash = DerivePassword(password, salt, 32);
         return (Convert.ToBase64String(hash), Convert.ToBase64String(salt));
+    }
+
+    private static byte[] DerivePassword(string password, byte[] salt, int length)
+    {
+        // Retain the legacy UTF-8 replacement behavior for malformed UTF-16.
+        var passwordBytes = Encoding.UTF8.GetBytes(password);
+        try
+        {
+            return Rfc2898DeriveBytes.Pbkdf2(passwordBytes, salt, 100_000, HashAlgorithmName.SHA256, length);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(passwordBytes);
+        }
     }
 
     internal static bool TryValidatePasswordStrength(string password, out string error, out object requirements)

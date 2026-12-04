@@ -1,3 +1,4 @@
+using System.Threading.Channels;
 using Dapper;
 using Feedarr.Api.Models.Settings;
 using Feedarr.Api.Services;
@@ -256,6 +257,9 @@ public sealed partial class RetentionServiceTests
         await worker.StartAsync(default);
         try
         {
+            // .NET 10 starts ExecuteAsync in the background. Wait for its initial timer
+            // before advancing the clock, so the five minutes are measured from startup.
+            await clock.WaitForTimerAsync(TimeSpan.FromMinutes(5));
             clock.Advance(TimeSpan.FromMinutes(4));
             Assert.Null(c.Releases.ReadHistoryMaintenance<HistoryMaintenanceReport>("report"));
             clock.Advance(TimeSpan.FromMinutes(1));
@@ -263,6 +267,7 @@ public sealed partial class RetentionServiceTests
             var first = c.Releases.ReadHistoryMaintenance<HistoryMaintenanceReport>("report")!;
             Assert.Equal(first.StartedAt + TimeSpan.FromHours(1), first.NextRunAt);
             Assert.Equal(first.NextRunAt, MaintenanceWorker(c, clock).InitialRunAt());
+            await clock.WaitForTimerAsync(TimeSpan.FromHours(1));
             clock.Advance(TimeSpan.FromMinutes(59));
             Assert.Equal(first.StartedAt, c.Releases.ReadHistoryMaintenance<HistoryMaintenanceReport>("report")!.StartedAt);
             clock.Advance(TimeSpan.FromMinutes(1));
@@ -285,6 +290,7 @@ public sealed partial class RetentionServiceTests
     {
         private DateTimeOffset _now = DateTimeOffset.UtcNow;
         private readonly List<ClockTimer> _timers = [];
+        private readonly Channel<TimeSpan> _createdTimers = Channel.CreateUnbounded<TimeSpan>();
         public override DateTimeOffset GetUtcNow() => _now;
         public override long TimestampFrequency => TimeSpan.TicksPerSecond;
         public override long GetTimestamp() => _now.Ticks;
@@ -293,8 +299,18 @@ public sealed partial class RetentionServiceTests
             var timer = new ClockTimer(this, callback, state);
             lock (_timers) _timers.Add(timer);
             timer.Change(dueTime, period);
+            _createdTimers.Writer.TryWrite(dueTime);
             return timer;
         }
+        internal async Task WaitForTimerAsync(TimeSpan expected)
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            while (await _createdTimers.Reader.ReadAsync(timeout.Token) != expected)
+            {
+                // A maintenance cycle can also allocate its own budget timer.
+            }
+        }
+
         internal void Advance(TimeSpan amount)
         {
             List<ClockTimer> due;
