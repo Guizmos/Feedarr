@@ -14,6 +14,8 @@ export default function Modal({
   titleClassName = "",
   modalClassName = "",
   modalStyle,
+  footer,
+  trapFocus = false,
 }) {
   useEffect(() => {
     if (!open) return;
@@ -74,12 +76,25 @@ export default function Modal({
   if (!open) return null;
   if (typeof document === "undefined") return null;
 
+  function containTab(event) {
+    if (!trapFocus || event.key !== "Tab") return;
+    const items = [...event.currentTarget.querySelectorAll(
+      'button:not(:disabled), select:not(:disabled), input:not(:disabled), a[href], [tabindex="0"]'
+    )].filter(element => element.getClientRects().length);
+    if (!items.length) return;
+    const edge = event.shiftKey ? items[0] : items.at(-1);
+    if (document.activeElement !== edge) return;
+    event.preventDefault();
+    (event.shiftKey ? items.at(-1) : items[0]).focus();
+  }
+
   return createPortal(
     <div className="modal-overlay" onClick={closeDisabled ? undefined : onClose}>
       <div
         className={`modal${modalClassName ? ` ${modalClassName}` : ""}`}
         style={{ width, ...modalStyle }}
         onClick={(e) => e.stopPropagation()}
+        onKeyDown={trapFocus ? containTab : undefined}
         role="dialog"
         aria-modal="true"
         aria-label={ariaLabel}
@@ -95,6 +110,7 @@ export default function Modal({
             {children}
           </ModalErrorBoundary>
         </div>
+        {footer && <div className="modal-footer">{footer}</div>}
       </div>
     </div>,
     document.body

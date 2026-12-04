@@ -3,6 +3,7 @@ using System.Threading.Channels;
 using Feedarr.Api.Models;
 using Feedarr.Api.Options;
 using Feedarr.Api.Services.Posters;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using OptionsFactory = Microsoft.Extensions.Options.Options;
 
@@ -181,7 +182,8 @@ public sealed class PosterJobDeadlineTests
         var file = Path.Combine(rig.Posters.PostersDirPath, before.PosterFile!);
         var bytes = await File.ReadAllBytesAsync(file);
         slow = true;
-        var processor = Processor(rig, new PosterFetchQueue(NullLogger<PosterFetchQueue>.Instance), clock, 10, 1, 3);
+        var logger = new RecordingLogger<PosterFetchJobProcessor>();
+        var processor = Processor(rig, new PosterFetchQueue(NullLogger<PosterFetchQueue>.Instance), clock, 10, 1, 3, logger);
         using var stop = new CancellationTokenSource();
         // Established identities no longer trigger network work. Cancel a pending job
         // while checking that the existing poster and metadata remain intact.
@@ -199,6 +201,10 @@ public sealed class PosterJobDeadlineTests
         Assert.Equal(bytes, await File.ReadAllBytesAsync(file));
         Assert.Equal(before.ExtOverview, rig.GetReleaseForPoster(id)!.ExtOverview);
         Assert.Empty(Directory.EnumerateFiles(rig.Posters.PostersDirPath, "*.tmp", SearchOption.AllDirectories));
+        Assert.Contains(logger.Entries, entry => serviceCancellation
+            ? entry.Level == LogLevel.Debug && entry.Message.Contains("job cancelled")
+            : entry.Level == LogLevel.Warning && entry.Message.Contains("time budget exceeded"));
+        Assert.DoesNotContain(logger.Entries, entry => entry.Level >= LogLevel.Error);
         Assert.Equal(serviceCancellation ? "v2:collection:cancellation:cancelled" : "time budget exceeded",
             rig.GetReleaseForPoster(pending)!.PosterLastError);
     }
@@ -220,7 +226,8 @@ public sealed class PosterJobDeadlineTests
         });
         var queue = new PosterFetchQueue(NullLogger<PosterFetchQueue>.Instance);
         var id = Release(rig);
-        var processor = Processor(rig, queue, clock, request: 1, total: 5, attempts: 2);
+        var logger = new RecordingLogger<PosterFetchJobProcessor>();
+        var processor = Processor(rig, queue, clock, request: 1, total: 5, attempts: 2, logger: logger);
         var processing = processor.ProcessJobAsync(Job(id), 1, default);
         var deadline = await clock.TakeTimerAsync();
         var attempt = await clock.TakeTimerAsync();
@@ -234,6 +241,28 @@ public sealed class PosterJobDeadlineTests
         Assert.True(result.Succeeded);
         Assert.Equal(1, queue.GetSnapshot().JobsRetried);
         Assert.Null(rig.GetReleaseForPoster(id)!.PosterLastError);
+        Assert.Contains(logger.Entries, entry => entry.Level == LogLevel.Debug && entry.Message.Contains("attempt timed out"));
+        Assert.Contains(logger.Entries, entry => entry.Level == LogLevel.Information && entry.Message.Contains("job success"));
+        Assert.DoesNotContain(logger.Entries, entry => entry.Level >= LogLevel.Warning);
+    }
+
+    [Fact]
+    public async Task PermanentUpstreamFailureIsReportedOnceAsError()
+    {
+        using var rig = new PosterMatchingContractTestRig(PosterContractScenario.MovieTmdbHit,
+            completeTmdbMetadata: true, tmdbResponse: (request, _) => Task.FromResult<HttpResponseMessage?>(
+                request.RequestUri!.Host == "image.tmdb.org" ? new HttpResponseMessage(HttpStatusCode.Unauthorized) : null));
+        var queue = new PosterFetchQueue(NullLogger<PosterFetchQueue>.Instance);
+        var logger = new RecordingLogger<PosterFetchJobProcessor>();
+        var processor = Processor(rig, queue, new JobClock(), 1, 5, 2, logger);
+
+        var result = await processor.ProcessJobAsync(Job(Release(rig)), 1, default).WaitAsync(Watchdog);
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(0, queue.GetSnapshot().JobsRetried);
+        var error = Assert.Single(logger.Entries, entry => entry.Level == LogLevel.Error);
+        Assert.Contains("ended without a poster", error.Message);
+        Assert.Contains("status=422", error.Message);
     }
 
     private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -297,7 +326,7 @@ public sealed class PosterJobDeadlineTests
 
     private static long Release(PosterMatchingContractTestRig rig) => rig.IngestRelease("The.Matrix.1999.1080p.BluRay.x264-GRP", UnifiedCategory.Film);
     private static PosterFetchJob Job(long id) => new(id, "The Matrix", 1999, UnifiedCategory.Film, true, 0, null, null);
-    private static PosterFetchJobProcessor Processor(PosterMatchingContractTestRig rig, PosterFetchQueue queue, TimeProvider clock, int request, int total, int attempts) =>
-        new(NullLogger<PosterFetchJobProcessor>.Instance, queue, rig.Posters, rig.Repository, null!,
+    private static PosterFetchJobProcessor Processor(PosterMatchingContractTestRig rig, PosterFetchQueue queue, TimeProvider clock, int request, int total, int attempts, ILogger<PosterFetchJobProcessor>? logger = null) =>
+        new(logger ?? NullLogger<PosterFetchJobProcessor>.Instance, queue, rig.Posters, rig.Repository, null!,
             OptionsFactory.Create(new PosterFetchOptions { RequestTimeoutSeconds = request, MaxItemDurationSeconds = total, MaxAttempts = attempts, RetryDelaysSeconds = [1] }), clock);
 }

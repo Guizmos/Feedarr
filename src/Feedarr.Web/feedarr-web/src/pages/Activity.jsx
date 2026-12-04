@@ -13,9 +13,9 @@ import { getIndexerClass } from "./library/utils/helpers.js";
 import { getActiveUiLanguage } from "../app/locale.js";
 import { tr } from "../app/uiText.js";
 import { copyLogDetails, formatLogDisplay, normalizeLogLevel, parseLogData } from "./activity/logDetails.js";
-import SettingsLogging from "./settings/SettingsLogging.jsx";
+import LogsOptionsModal from "./activity/LogsOptionsModal.jsx";
 import useLoggingSettings, {
-  formatDiagnosticTime, logLevelLabel, refreshLoggingSettings, saveMinimumLogLevel,
+  formatDiagnosticTime, logLevelLabel, refreshLoggingSettings,
 } from "./settings/hooks/useLoggingSettings.js";
 import "../styles/logs.css";
 
@@ -30,26 +30,22 @@ function LogsHeader({ refresh, loading, clearDisabled, onClear, eventType, onEve
   const setContent = useSubbarSetter();
   const status = useLoggingSettings();
   const [open, setOpen] = useState(false);
-  const [draft, setDraft] = useState(null);
-  const [error, setError] = useState("");
   const optionsButton = useRef(null);
   const permanent = status.data?.minimumLevel;
-  const level = draft ?? permanent;
-  const dirty = !!permanent && level !== permanent;
 
   useEffect(() => { void refreshLoggingSettings(); }, []);
   const close = useCallback(() => {
     setOpen(false);
-    optionsButton.current?.focus();
+    requestAnimationFrame(() => {
+      const button = optionsButton.current;
+      (button?.isConnected ? button : document.querySelector('.subaction[aria-haspopup="dialog"]'))?.focus();
+    });
   }, []);
 
   const openOptions = useCallback(event => {
     optionsButton.current = event.currentTarget;
-    setDraft(null);
-    setError("");
-    if (status.error) void refreshLoggingSettings();
     setOpen(true);
-  }, [status.error]);
+  }, []);
 
   useEffect(() => {
     setContent(<>
@@ -68,17 +64,6 @@ function LogsHeader({ refresh, loading, clearDisabled, onClear, eventType, onEve
     return () => setContent(null);
   }, [setContent, refresh, loading, openOptions, open, onClear, clearDisabled, eventType, onEventTypeChange, levelFilter, onLevelFilterChange]);
 
-  async function save() {
-    setError("");
-    try {
-      await saveMinimumLogLevel(level);
-      setDraft(null);
-    } catch (failure) {
-      setError(failure.message || tr("Enregistrement impossible.", "Could not save logging settings."));
-    }
-  }
-
-  const optionsTitle = tr("Options des logs", "Log options");
   return <>
     <div className="pagehead logs-pagehead">
       <div>
@@ -92,10 +77,7 @@ function LogsHeader({ refresh, loading, clearDisabled, onClear, eventType, onEve
         </div>
       </div>
     </div>
-    <Modal open={open} title={optionsTitle} ariaLabel={optionsTitle} onClose={close} closeDisabled={status.busy} width={600}
-      modalClassName="logs-options-modal">
-      <SettingsLogging settings={{ status, level, dirty, error, onChange: value => { setDraft(value); setError(""); } }} onApply={save} />
-    </Modal>
+    {open && <LogsOptionsModal onClose={close} busy={status.busy} />}
   </>;
 }
 
@@ -278,7 +260,17 @@ export default function Activity() {
       </div>}
     </Modal>
     <Modal open={purgeOpen} title={tr("Effacer les logs", "Clear logs")} onClose={() => setPurgeOpen(false)} closeDisabled={purgeLoading} width={520}>
-      <p>{tr("Confirmer la purge des logs. Cette action est définitive ; l’historique sera conservé.", "Confirm log purge. This is permanent; history will be preserved.")}</p><div className="logs-detail-actions"><button className="btn" type="button" onClick={() => setPurgeOpen(false)} disabled={purgeLoading}>{tr("Annuler", "Cancel")}</button><button className="btn btn-accent" type="button" onClick={purgeLogs} disabled={purgeLoading}>{purgeLoading ? tr("Suppression…", "Deleting…") : tr("Confirmer", "Confirm")}</button></div>
+      <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+        <div className="muted">{tr("Confirmer la purge des logs. Cette action est définitive ; l’historique sera conservé.", "Confirm log purge. This is permanent; history will be preserved.")}</div>
+        <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+          <button className="btn" type="button" onClick={() => setPurgeOpen(false)} disabled={purgeLoading}>
+            {tr("Annuler", "Cancel")}
+          </button>
+          <button className="btn btn-accent" type="button" onClick={purgeLogs} disabled={purgeLoading}>
+            {purgeLoading ? tr("Suppression…", "Deleting…") : tr("Confirmer", "Confirm")}
+          </button>
+        </div>
+      </div>
     </Modal>
   </div></ErrorBoundary>;
 }

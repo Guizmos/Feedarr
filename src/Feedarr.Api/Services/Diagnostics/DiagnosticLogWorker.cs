@@ -1,4 +1,5 @@
 using Feedarr.Api.Data.Repositories;
+using Microsoft.Data.Sqlite;
 namespace Feedarr.Api.Services.Diagnostics;
 
 public sealed class DiagnosticLogWorker(DiagnosticLogBuffer buffer, ActivityRepository activity, TimeProvider clock) : BackgroundService
@@ -18,7 +19,12 @@ public sealed class DiagnosticLogWorker(DiagnosticLogBuffer buffer, ActivityRepo
                 if (batch.Count == 0 && now < nextPurge) continue;
                 nextPurge = now + 60;
                 try { using var suppression = DiagnosticLogBuffer.Suppress(); activity.WriteDiagnostics(batch, now); }
-                catch { buffer.StorageFailure(batch.Count); } // Best effort, never recursively log SQLite failures.
+                catch (Exception ex)
+                {
+                    buffer.StorageFailure(batch.Count);
+                    if (ex is SqliteException or IOException or UnauthorizedAccessException)
+                        activity.ReportWriteFailure(ex);
+                }
             } while (await timer.WaitForNextTickAsync(stoppingToken));
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }

@@ -52,7 +52,7 @@ public sealed class PosterFetchJobProcessor : IPosterFetchJobProcessor
         // A ready continuation can run before the deadline timer's callback.
         bool BudgetExpired() => budgetCts.IsCancellationRequested || _clock.GetElapsedTime(started) >= budget;
 
-        _log.LogInformation(
+        _log.LogDebug(
             "Poster worker {WorkerId} job start {ItemId} year={Year} category={Category} force={Force} attempt={Attempt}",
             workerId,
             job.ItemId,
@@ -64,7 +64,7 @@ public sealed class PosterFetchJobProcessor : IPosterFetchJobProcessor
         var release = _releases.GetForPoster(job.ItemId);
         if (release is null)
         {
-            _log.LogWarning("Poster worker {WorkerId} job skipped (release missing) {ItemId}", workerId, job.ItemId);
+            _log.LogInformation("Poster worker {WorkerId} job skipped (release missing) {ItemId}", workerId, job.ItemId);
             return new PosterFetchProcessResult(true);
         }
 
@@ -88,6 +88,8 @@ public sealed class PosterFetchJobProcessor : IPosterFetchJobProcessor
             using var attemptDiagnostic = MatchingAttemptDiagnostics.Begin(job.ItemId);
             attempt++;
             string? lastFailureOverride = null;
+            var failureStatus = 0;
+            LogLevel? failureLevel = null;
 
             try
             {
@@ -118,20 +120,20 @@ public sealed class PosterFetchJobProcessor : IPosterFetchJobProcessor
                     return new PosterFetchProcessResult(true);
                 }
 
+                failureStatus = res.StatusCode;
+                failureLevel = res.FailureLogLevel;
                 if (!res.Retryable || !ShouldRetry(res.StatusCode))
                 {
-                    _log.LogWarning(
-                        "Poster worker {WorkerId} job failed (no retry) {ItemId} status={Status}",
-                        workerId,
-                        job.ItemId,
-                        res.StatusCode);
+                    _log.Log(failureLevel ?? ResultLevel(failureStatus),
+                        "Poster worker {WorkerId} job ended without a poster {ItemId} status={Status}",
+                        workerId, job.ItemId, failureStatus);
                     LogRetroFailure(job, lastFailureOverride);
                     return new PosterFetchProcessResult(false);
                 }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
-                _log.LogWarning("Poster worker {WorkerId} job cancelled {ItemId}", workerId, job.ItemId);
+                _log.LogDebug("Poster worker {WorkerId} job cancelled {ItemId}", workerId, job.ItemId);
                 return new PosterFetchProcessResult(false);
             }
             catch (OperationCanceledException) when (BudgetExpired())
@@ -140,13 +142,14 @@ public sealed class PosterFetchJobProcessor : IPosterFetchJobProcessor
             }
             catch (OperationCanceledException)
             {
-                _log.LogWarning("Poster worker {WorkerId} job timed out {ItemId} attempt={Attempt}", workerId, job.ItemId, attempt);
+                failureStatus = 408;
+                _log.LogDebug("Poster worker {WorkerId} job attempt timed out {ItemId} attempt={Attempt}", workerId, job.ItemId, attempt);
                 PosterAudit.UpdateAttemptFailure(_releases, job.ItemId, null, null, null, null, "timeout");
                 lastFailureOverride = "timeout";
             }
             catch (Exception ex)
             {
-                _log.LogError("Poster worker {WorkerId} job error {ItemId} attempt={Attempt} exceptionType={ExceptionType}", workerId, job.ItemId, attempt, ex.GetType().Name);
+                _log.LogDebug("Poster worker {WorkerId} job attempt failed {ItemId} attempt={Attempt} exceptionType={ExceptionType}", workerId, job.ItemId, attempt, ex.GetType().Name);
                 var error = $"exception: {ex.GetType().Name}";
                 if (error.Length > 200)
                     error = error[..200];
@@ -159,13 +162,15 @@ public sealed class PosterFetchJobProcessor : IPosterFetchJobProcessor
 
             if (attempt >= maxAttempts)
             {
-                _log.LogError("Poster worker {WorkerId} job failed after retries {ItemId}", workerId, job.ItemId);
+                _log.Log(failureLevel ?? ResultLevel(failureStatus),
+                    "Poster worker {WorkerId} job exhausted attempts {ItemId} status={Status}",
+                    workerId, job.ItemId, failureStatus);
                 LogRetroFailure(job, lastFailureOverride);
                 return new PosterFetchProcessResult(false);
             }
 
             var delay = GetBackoffDelay(attempt);
-            _log.LogInformation(
+            _log.LogDebug(
                 "Poster worker {WorkerId} job retrying {ItemId} attempt={NextAttempt} delayMs={DelayMs}",
                 workerId,
                 job.ItemId,
@@ -179,7 +184,7 @@ public sealed class PosterFetchJobProcessor : IPosterFetchJobProcessor
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
-                _log.LogWarning("Poster worker {WorkerId} job cancelled during retry delay {ItemId}", workerId, job.ItemId);
+                _log.LogDebug("Poster worker {WorkerId} job cancelled during retry delay {ItemId}", workerId, job.ItemId);
                 return new PosterFetchProcessResult(false);
             }
             catch (OperationCanceledException)
@@ -262,6 +267,13 @@ public sealed class PosterFetchJobProcessor : IPosterFetchJobProcessor
         var posterPath = Path.Combine(_posters.PostersDirPath, posterFile);
         return System.IO.File.Exists(posterPath);
     }
+
+    private static LogLevel ResultLevel(int statusCode) => statusCode switch
+    {
+        404 or 409 or 422 => LogLevel.Information, // Missing release, protected identity or matching abstention.
+        408 or 429 or 502 or 503 or 504 => LogLevel.Warning,
+        _ => LogLevel.Error
+    };
 
     private static bool ShouldRetry(int statusCode)
     {

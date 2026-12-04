@@ -1,3 +1,7 @@
+using Feedarr.Api.Models.Settings;
+using Feedarr.Api.Services.Diagnostics;
+using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.Logging.Abstractions;
 using Dapper;
 using Feedarr.Api.Data;
 using Feedarr.Api.Models.Badges;
@@ -18,10 +22,15 @@ public sealed class ActivityRepository
     private readonly Feedarr.Api.Services.RuntimeLogLevel? _levels;
     private readonly Feedarr.Api.Services.BadgeSignal _signal;
 
-    public ActivityRepository(Db db, Feedarr.Api.Services.BadgeSignal signal, Feedarr.Api.Services.RuntimeLogLevel? levels = null)
+    private readonly ILogger<ActivityRepository> _logger;
+    private long _nextWriteWarning;
+
+    public ActivityRepository(Db db, Feedarr.Api.Services.BadgeSignal signal,
+        Feedarr.Api.Services.RuntimeLogLevel? levels = null, ILogger<ActivityRepository>? logger = null)
     {
         _db = db;
         _levels = levels;
+        _logger = logger ?? NullLogger<ActivityRepository>.Instance;
         _signal = signal;
     }
 
@@ -45,24 +54,88 @@ public sealed class ActivityRepository
         if (changed > 0) _signal.NotifyLogsChanged();
     }
 
+    private static class DefaultCollection
+    {
+        internal static readonly LoggingCollectionPolicy Policy = new(new LoggingSettings());
+    }
+
+    // Nullable value type so conditional access skips message and payload construction on rejection.
+    internal ActivityWrite? BeginEvent(string eventId, LogLevel level, string eventType)
+    {
+        if (string.Equals(eventType, "sync", StringComparison.OrdinalIgnoreCase) ||
+            !(_levels?.ShouldCollectDirect(eventId, level) ?? DefaultCollection.Policy.ShouldCollectDirect(eventId, level)))
+            return null;
+
+        var storedLevel = level switch
+        {
+            LogLevel.Trace => "trace",
+            LogLevel.Debug => "debug",
+            LogLevel.Information => "info",
+            LogLevel.Warning => "warn",
+            LogLevel.Error => "error",
+            LogLevel.Critical => "critical",
+            _ => throw new ArgumentOutOfRangeException(nameof(level))
+        };
+        return new ActivityWrite(this, storedLevel, eventType);
+    }
+
+    internal readonly struct ActivityWrite(ActivityRepository repository, string level, string eventType)
+    {
+        internal void Write(long? sourceId, string message, string? dataJson = null)
+            => repository.Insert(sourceId, level, eventType, message, dataJson, history: false);
+
+        internal void WriteData<T>(long? sourceId, string message, T data)
+            => Write(sourceId, message, JsonSerializer.Serialize(data));
+    }
+
     public void Add(long? sourceId, string level, string eventType, string message, string? dataJson = null)
     {
         // Sync is the durable history contract, not a technical log-level filter.
         var history = string.Equals(eventType, "sync", StringComparison.OrdinalIgnoreCase);
         if (_levels is not null && !history &&
             !_levels.IsEnabled(Feedarr.Api.Services.RuntimeLogLevel.Parse(level))) return;
-        using var conn = _db.Open();
-        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        Insert(sourceId, level, eventType, message, dataJson, history);
+    }
 
-        conn.Execute(
-            """
-            INSERT INTO activity_log(source_id, level, event_type, message, data_json, created_at_ts)
-            VALUES (@sid, @level, @etype, @msg, @data, @ts);
-            """,
-            new { sid = sourceId, level, etype = eventType, msg = message, data = dataJson, ts = now }
-        );
+    private void Insert(long? sourceId, string level, string eventType, string message, string? dataJson, bool history)
+    {
+        int inserted;
+        try
+        {
+            using var conn = _db.Open();
+            inserted = conn.Execute(
+                """
+                INSERT INTO activity_log(source_id, level, event_type, message, data_json, created_at_ts)
+                VALUES (@sid, @level, @etype, @msg, @data, @ts);
+                """,
+                new { sid = sourceId, level, etype = eventType, msg = message, data = dataJson, ts = DateTimeOffset.UtcNow.ToUnixTimeSeconds() });
+        }
+        catch (Exception ex) when (!history && ex is (SqliteException or IOException or UnauthorizedAccessException))
+        {
+            ReportWriteFailure(ex);
+            return;
+        }
 
-        if (!history) _signal.NotifyLogsChanged();
+        if (!history && inserted > 0) _signal.NotifyLogsChanged();
+    }
+
+    internal void ReportWriteFailure(Exception error)
+    {
+        var now = Environment.TickCount64;
+        var next = Volatile.Read(ref _nextWriteWarning);
+        if (now < next || Interlocked.CompareExchange(ref _nextWriteWarning, now + 60_000, next) != next)
+            return;
+
+        using var suppression = DiagnosticLogBuffer.Suppress();
+        try
+        {
+            _logger.LogError("Activity log storage unavailable. Log entries may be dropped. failureType={FailureType} sqliteCode={SqliteCode}",
+                error.GetType().Name, (error as SqliteException)?.SqliteErrorCode);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // A failing fallback sink must not turn a dropped log into a business failure.
+        }
     }
 
     // Only sync producers may mark proven technical events. Historical/unmarked

@@ -30,24 +30,44 @@ public sealed class DiagnosticLogBuffer(TimeProvider clock)
     public void StorageFailure(int count) => Interlocked.Add(ref dropped, count);
     private static readonly HashSet<string> numeric = new(StringComparer.Ordinal) { "Id", "ItemId", "WorkerId", "Year", "Attempt", "Count", "CategoryId", "CatId", "Entities", "Posters", "Stores", "Errors", "Deferred", "ElapsedMs", "EntitiesExamined", "LogsExamined", "Force", "DryRun", "Status" };
     private static readonly HashSet<string> text = new(StringComparer.Ordinal) { "Mode", "Status", "UnifiedKey", "Category", "Type", "ExceptionType", "CorrelationId" };
-    public void Capture<TState>(string category, LogLevel level, TState state, Exception? exception, IExternalScopeProvider scopes)
+    public void Capture<TState>(string category, LogLevel level, TState state, Exception? exception, IExternalScopeProvider scopes, RuntimeLogLevel? policy = null)
     {
         if (capturing || suppression.Value > 0) return;
         capturing = true;
         try
         {
             if (state is not IReadOnlyList<KeyValuePair<string, object?>> fields || fields.Count > 32) return;
-            var template = fields.FirstOrDefault(x => x.Key == "{OriginalFormat}").Value as string;
-            if (template is null || DiagnosticEventCatalog.Find(category, template) is not { } entry) return;
+            string? template = null;
+            for (var index = 0; index < fields.Count; index++)
+            {
+                var field = fields[index];
+                if (field.Key != "{OriginalFormat}") continue;
+                template = field.Value as string;
+                break;
+            }
+            if (template is null) return;
+            var entry = policy is null
+                ? DiagnosticEventCatalog.Find(category, template)
+                : policy.FindProjection(category, template, level);
+            if (entry is null || (policy is null && !entry.NumericFields.IsDefault)) return;
             var values = new SortedDictionary<string, object?>(StringComparer.Ordinal);
             void Take(KeyValuePair<string, object?> pair)
             {
                 if (numeric.Contains(pair.Key) && pair.Value is int or long or bool or double) values[pair.Key] = pair.Value;
                 else if (text.Contains(pair.Key) && pair.Value is string value && value.Length <= 128 && value.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-' or '.')) values[pair.Key] = value;
             }
-            foreach (var field in fields) Take(field);
-            scopes.ForEachScope((scope, _) => { if (scope is IEnumerable<KeyValuePair<string, object?>> items) { var n = 0; foreach (var pair in items) { if (++n > 32) break; if (pair.Key == "CorrelationId") Take(pair); } } }, 0);
-            if (exception is not null) values["ExceptionType"] = exception.GetType().Name;
+            if (!entry.NumericFields.IsDefault)
+            {
+                foreach (var field in fields)
+                    if (entry.NumericFields.Contains(field.Key) && field.Value is int or long)
+                        values[field.Key] = field.Value;
+            }
+            else
+            {
+                foreach (var field in fields) Take(field);
+                scopes.ForEachScope((scope, _) => { if (scope is IEnumerable<KeyValuePair<string, object?>> items) { var n = 0; foreach (var pair in items) { if (++n > 32) break; if (pair.Key == "CorrelationId") Take(pair); } } }, 0);
+                if (exception is not null) values["ExceptionType"] = exception.GetType().Name;
+            }
             var data = JsonSerializer.Serialize(new { family = entry.Family, category, eventTemplate = template, fields = values });
             if (data.Length > 4096) { Interlocked.Increment(ref dropped); return; }
             var now = clock.GetUtcNow().ToUnixTimeSeconds();
@@ -79,13 +99,11 @@ public sealed class ActivityDiagnosticLoggerProvider(DiagnosticLogBuffer buffer,
     private sealed class Logger(ActivityDiagnosticLoggerProvider owner, string category) : ILogger
     {
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
-        public bool IsEnabled(LogLevel level) => DiagnosticEventCatalog.Categories.Contains(category) && owner.levels.IsEnabled(level, category);
+        public bool IsEnabled(LogLevel level) => DiagnosticEventCatalog.Categories.Contains(category) && owner.levels.IsEnabledForProjection(level);
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
         {
-            if (!IsEnabled(logLevel)) return;
-            // Routine per-item Information events are useful only in an explicit verbose mode.
-            if (category.EndsWith("PosterFetchJobProcessor", StringComparison.Ordinal) && logLevel < LogLevel.Warning && !owner.levels.IsEnabled(LogLevel.Debug, category)) return;
-            owner.buffer.Capture(category, logLevel, state, exception, owner.scopes);
+            if (!DiagnosticEventCatalog.Categories.Contains(category)) return;
+            owner.buffer.Capture(category, logLevel, state, exception, owner.scopes, owner.levels);
         }
     }
 }

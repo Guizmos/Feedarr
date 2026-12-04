@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using Feedarr.Api.Middleware;
 using System.Net.Http.Headers;
 using System.Xml.Linq;
 using Microsoft.Extensions.Logging;
@@ -11,13 +13,16 @@ public sealed class TorznabClient
     private readonly OutboundDestinationPolicy _outboundPolicy;
     private readonly TorznabRssParser _parser;
     private readonly ILogger<TorznabClient> _log;
+    private readonly IHttpContextAccessor? _httpContext;
 
-    public TorznabClient(HttpClient http, TorznabRssParser parser, ILogger<TorznabClient> log, OutboundDestinationPolicy? outboundPolicy = null)
+    public TorznabClient(HttpClient http, TorznabRssParser parser, ILogger<TorznabClient> log, OutboundDestinationPolicy? outboundPolicy = null,
+        IHttpContextAccessor? httpContext = null)
     {
         _http = http;
         _outboundPolicy = outboundPolicy ?? new OutboundDestinationPolicy(new Feedarr.Api.Options.OutboundSecurityOptions());
         _parser = parser;
         _log = log;
+        _httpContext = httpContext;
     }
 
     private static string NormalizeAuthMode(string? mode)
@@ -68,52 +73,39 @@ public sealed class TorznabClient
         return req;
     }
 
-    private async Task EnsureSuccessOrLogAsync(HttpResponseMessage resp, CancellationToken ct)
+    private async Task<string> SendWithRetryAsync(string url, string authMode, string apiKey, string operation, CancellationToken ct, string? correlationId = null)
     {
-        if (resp.IsSuccessStatusCode) return;
-
-        var body = "";
-        try { body = await resp.Content.ReadAsStringAsync(ct); } catch { /* best effort */ }
-        if (body.Length > 500) body = body[..500];
-
-        _log.LogWarning("HTTP {StatusCode} from {Url}: {Body}",
-            (int)resp.StatusCode, resp.RequestMessage?.RequestUri?.GetLeftPart(UriPartial.Path), body);
-
-        resp.EnsureSuccessStatusCode(); // throw avec le status code standard
-    }
-
-    // ✅ retry 1 fois si timeout HttpClient (TaskCanceledException sans cancellation globale)
-    // Utilise une factory pour créer un nouveau HttpRequestMessage à chaque tentative
-    // (un HttpRequestMessage ne peut être envoyé qu'une seule fois)
-    private async Task<HttpResponseMessage> SendWithRetryAsync(
-        Func<HttpRequestMessage> requestFactory, CancellationToken ct)
-    {
-        HttpResponseMessage? response = null;
-        var req = requestFactory();
         try
         {
-            response = await _http.SendAsync(req, ct).ConfigureAwait(false);            return response;
+            return await SendAsync(url, authMode, apiKey, operation, correlationId, ct).ConfigureAwait(false);
         }
         catch (TaskCanceledException) when (!ct.IsCancellationRequested)
         {
-            req.Dispose();
-            response?.Dispose();
-            await Task.Delay(500, ct).ConfigureAwait(false);            var retryReq = requestFactory();
-            try
-            {
-                return await _http.SendAsync(retryReq, ct).ConfigureAwait(false);            }
-            catch
-            {
-                retryReq.Dispose();
-                throw;
-            }
+            await Task.Delay(500, ct).ConfigureAwait(false);
+            return await SendAsync(url, authMode, apiKey, operation, correlationId, ct).ConfigureAwait(false);
         }
-        catch
+    }
+
+    private async Task<string> SendAsync(string url, string authMode, string apiKey, string operation, string? correlationId, CancellationToken ct)
+    {
+        // ResponseHeadersRead stops HttpClient's timeout at the headers. Keep the
+        // same per-attempt limit over the successful body as well.
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(_http.Timeout);
+        using var request = BuildReq(url, authMode, apiKey);
+        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
         {
-            req.Dispose();
-            response?.Dispose();
-            throw;
+            correlationId ??= _httpContext?.HttpContext?.Items[CorrelationIdMiddleware.CorrelationIdKey] as string
+                ?? Activity.Current?.TraceId.ToString();
+            _log.LogWarning("Torznab HTTP {StatusCode} operation={Operation} host={Host} correlationId={CorrelationId}",
+                (int)response.StatusCode, operation,
+                SensitiveUrlSanitizer.HostForLog(response.RequestMessage?.RequestUri?.AbsoluteUri ?? url), correlationId);
+            // The upstream reason phrase is untrusted too.
+            throw new HttpRequestException("Torznab HTTP request failed.", null, response.StatusCode);
         }
+
+        return await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
     }
 
     // =========================
@@ -127,8 +119,8 @@ public sealed class TorznabClient
 
         var url = BuildUrl(torznabUrl, authMode, apiKey, new() { ["t"] = "caps" });
 
-        using var resp = await SendWithRetryAsync(() => BuildReq(url, authMode, apiKey), ct).ConfigureAwait(false);        await EnsureSuccessOrLogAsync(resp, ct).ConfigureAwait(false);
-        return await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);    }
+        return await SendWithRetryAsync(url, authMode, apiKey, "caps", ct).ConfigureAwait(false);
+    }
 
     public async Task<List<(int id, string name, bool isSub, int? parentId)>> FetchCapsAsync(
         string torznabUrl, string authMode, string apiKey, CancellationToken ct)
@@ -173,7 +165,7 @@ public sealed class TorznabClient
     // RSS latest (recent/rss/search)
     // =========================
     public async Task<(List<TorznabItem> items, string usedMode)> FetchLatestAsync(
-        string torznabUrl, string authMode, string apiKey, int limit, CancellationToken ct, bool allowSearch = true)
+        string torznabUrl, string authMode, string apiKey, int limit, CancellationToken ct, bool allowSearch = true, string? correlationId = null)
     {
         // Prowlarr Torznab proxy ALWAYS uses apikey in query, never header
         // and only supports t=search (not t=recent or t=rss)
@@ -206,12 +198,12 @@ public sealed class TorznabClient
 
             var url = BuildUrl(torznabUrl, authMode, apiKey, query);
             if (_log.IsEnabled(LogLevel.Debug))
-                _log.LogDebug("Torznab fetch url={Url} mode={Mode}", SensitiveUrlSanitizer.Sanitize(url), mode);
+                _log.LogDebug("Torznab fetch host={Host} mode={Mode}", SensitiveUrlSanitizer.HostForLog(url), mode);
 
             try
             {
-                using var resp = await SendWithRetryAsync(() => BuildReq(url, authMode, apiKey), ct).ConfigureAwait(false);                await EnsureSuccessOrLogAsync(resp, ct).ConfigureAwait(false);
-                var xml = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);                var items = _parser.Parse(xml);
+                var xml = await SendWithRetryAsync(url, authMode, apiKey, mode, ct, correlationId).ConfigureAwait(false);
+                var items = _parser.Parse(xml);
 
                 if (items.Count > 0)
                     return (items, mode);
@@ -219,7 +211,7 @@ public sealed class TorznabClient
             catch (HttpRequestException ex) when (!SsrfBlockedException.IsBlocked(ex) && !isProwlarr && mode != "search")
             {
                 // For Jackett, if recent/rss fails, try next mode
-                _log.LogDebug("Torznab mode={Mode} failed exceptionType={ExceptionType}: {Error}, trying next", mode, ex.GetType().Name, ErrorMessageSanitizer.ToOperationalMessage(ex));
+                _log.LogDebug("Torznab mode={Mode} failed exceptionType={ExceptionType}, trying next", mode, ex.GetType().Name);
                 continue;
             }
         }
@@ -259,8 +251,9 @@ public sealed class TorznabClient
             };
             var url = BuildUrl(torznabUrl, authMode, apiKey, query);
             if (_log.IsEnabled(LogLevel.Debug))
-                _log.LogDebug("CategoryPreview url={Url} catId={CatId} q={Q}", SensitiveUrlSanitizer.Sanitize(url), catId, q);
-            using var resp = await SendWithRetryAsync(() => BuildReq(url, authMode, apiKey), ct).ConfigureAwait(false);            await EnsureSuccessOrLogAsync(resp, ct).ConfigureAwait(false);            var xml = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);            return _parser.Parse(xml);
+                _log.LogDebug("CategoryPreview host={Host} catId={CatId}", SensitiveUrlSanitizer.HostForLog(url), catId);
+            var xml = await SendWithRetryAsync(url, authMode, apiKey, "category_preview", ct).ConfigureAwait(false);
+            return _parser.Parse(xml);
         }
 
         var items = await SearchAsync("").ConfigureAwait(false);        if (items.Count == 0)
@@ -279,11 +272,12 @@ public sealed class TorznabClient
         string apiKey,
         int limit,
         IReadOnlyCollection<int> categoryIds,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? correlationId = null)
     {
         if (categoryIds is null || categoryIds.Count == 0)
         {
-            var (items, mode) = await FetchLatestAsync(torznabUrl, authMode, apiKey, limit, ct).ConfigureAwait(false);            return (items, mode, false);
+            var (items, mode) = await FetchLatestAsync(torznabUrl, authMode, apiKey, limit, ct, correlationId: correlationId).ConfigureAwait(false);            return (items, mode, false);
         }
 
         // Prowlarr Torznab proxy ALWAYS uses apikey in query
@@ -294,7 +288,7 @@ public sealed class TorznabClient
         var distinctIds = categoryIds.Where(id => id > 0).Distinct().ToArray();
         if (distinctIds.Length == 0)
         {
-            var (items, mode) = await FetchLatestAsync(torznabUrl, authMode, apiKey, limit, ct).ConfigureAwait(false);            return (items, mode, false);
+            var (items, mode) = await FetchLatestAsync(torznabUrl, authMode, apiKey, limit, ct, correlationId: correlationId).ConfigureAwait(false);            return (items, mode, false);
         }
 
         async Task<List<TorznabItem>> TrySearchAsync(string? searchQuery, string? cat)
@@ -310,9 +304,9 @@ public sealed class TorznabClient
 
             var url = BuildUrl(torznabUrl, authMode, apiKey, query);
             if (_log.IsEnabled(LogLevel.Debug))
-                _log.LogDebug("Torznab search url={Url} cat={Cat} q={Query}", SensitiveUrlSanitizer.Sanitize(url), cat ?? "-", searchQuery ?? "");
-            using var resp = await SendWithRetryAsync(() => BuildReq(url, authMode, apiKey), ct).ConfigureAwait(false);            await EnsureSuccessOrLogAsync(resp, ct).ConfigureAwait(false);
-            var xml = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);            return _parser.Parse(xml);
+                _log.LogDebug("Torznab search host={Host} cat={Cat}", SensitiveUrlSanitizer.HostForLog(url), cat ?? "-");
+            var xml = await SendWithRetryAsync(url, authMode, apiKey, "search", ct, correlationId).ConfigureAwait(false);
+            return _parser.Parse(xml);
         }
 
         static string GetMergeKey(TorznabItem it)

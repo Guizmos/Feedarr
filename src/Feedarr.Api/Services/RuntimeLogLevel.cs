@@ -1,36 +1,54 @@
 using Feedarr.Api.Models.Settings;
+using Feedarr.Api.Services.Diagnostics;
 
 namespace Feedarr.Api.Services;
 
-// Shared by Feedarr ILogger categories and persisted activity producers. No DB read per log.
-public sealed class RuntimeLogLevel
+public sealed class RuntimeLogLevel(TimeProvider? clock = null)
 {
-    private readonly TimeProvider clock;
-    private sealed record DiagnosticMode(string? Level, DateTimeOffset? ExpiresAt);
-    private DiagnosticMode mode = new(null, null);
-    public RuntimeLogLevel(TimeProvider? clock = null) => this.clock = clock ?? TimeProvider.System;
-    private bool Active(DiagnosticMode value) => value.Level is "Debug" or "Trace" && value.ExpiresAt > clock.GetUtcNow();
-    public bool DiagnosticActive => Active(Volatile.Read(ref mode));
-    public int RemainingSeconds
-    {
-        get { var value = Volatile.Read(ref mode); return Active(value) ? Math.Max(0, (int)Math.Ceiling((value.ExpiresAt!.Value - clock.GetUtcNow()).TotalSeconds)) : 0; }
-    }
+    private readonly TimeProvider clock = clock ?? TimeProvider.System;
+    private LoggingCollectionPolicy policy = new(new LoggingSettings());
+
+    internal LoggingCollectionPolicy Snapshot => Volatile.Read(ref policy);
+    internal DateTimeOffset UtcNow => clock.GetUtcNow();
+    public bool DiagnosticActive => Snapshot.IsDiagnosticActive(UtcNow);
+    public int RemainingSeconds => Snapshot.RemainingSeconds(UtcNow);
+
     public void Configure(LoggingSettings value)
-    {
-        Apply(value.MinimumLevel);
-        Volatile.Write(ref mode, new(value.DiagnosticLevel, value.DiagnosticExpiresAt));
-    }
+        => Volatile.Write(ref policy, new LoggingCollectionPolicy(value));
+
+    // The global ILogger filters still govern console output, independent of collection preferences.
     public bool IsEnabled(LogLevel level, string category)
     {
-        var value = Volatile.Read(ref mode);
-        var threshold = Volatile.Read(ref minimum);
-        if (Active(value) && Diagnostics.DiagnosticEventCatalog.Categories.Contains(category)) threshold = Math.Min((int)Parse(value.Level), threshold);
-        return level != LogLevel.None && (int)level >= threshold;
+        var current = Snapshot;
+        var threshold = current.ExpiresAt.HasValue && DiagnosticEventCatalog.ConsoleDiagnosticCategories.Contains(category) &&
+                        current.IsDiagnosticActive(UtcNow) ? current.DiagnosticMinimum : current.Minimum;
+        return level != LogLevel.None && level >= threshold;
     }
-    private int minimum = (int)LogLevel.Information;
-    public string MinimumLevel => ((LogLevel)Volatile.Read(ref minimum)).ToString();
-    public bool IsEnabled(LogLevel level) => level != LogLevel.None && (int)level >= Volatile.Read(ref minimum);
-    public void Apply(string level) => Volatile.Write(ref minimum, (int)Parse(level));
+
+    internal bool IsEnabledForProjection(LogLevel level)
+    {
+        var current = Snapshot;
+        return level != LogLevel.None && level >=
+            (current.ExpiresAt.HasValue && current.IsDiagnosticActive(UtcNow) ? current.DiagnosticMinimum : current.Minimum);
+    }
+
+    public string MinimumLevel => Snapshot.Minimum.ToString();
+    public bool IsEnabled(LogLevel level) => level != LogLevel.None && level >= Snapshot.Minimum;
+
+    public bool ShouldCollect(string eventId, LogLevel level)
+    {
+        var current = Snapshot;
+        return current.ShouldCollect(eventId, level, current.ExpiresAt.HasValue && current.IsDiagnosticActive(UtcNow));
+    }
+
+    internal bool ShouldCollectDirect(string eventId, LogLevel level) => Snapshot.ShouldCollectDirect(eventId, level);
+
+    internal DiagnosticEventCatalog.Entry? FindProjection(string category, string template, LogLevel level)
+    {
+        var current = Snapshot;
+        return current.FindProjection(category, template, level, current.ExpiresAt.HasValue && current.IsDiagnosticActive(UtcNow));
+    }
+
     public static LogLevel Parse(string? value) => value?.Trim().ToLowerInvariant() switch
     {
         "trace" => LogLevel.Trace, "debug" => LogLevel.Debug,
@@ -39,5 +57,6 @@ public sealed class RuntimeLogLevel
         "error" => LogLevel.Error, "critical" or "fatal" => LogLevel.Critical,
         _ => LogLevel.Information
     };
+
     public static bool IsConfigurable(string? value) => LoggingSettings.Levels.Contains(value, StringComparer.Ordinal);
 }

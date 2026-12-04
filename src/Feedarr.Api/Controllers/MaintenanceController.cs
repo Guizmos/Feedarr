@@ -111,7 +111,8 @@ public sealed partial class MaintenanceController : ControllerBase
             catch (Exception ex) { _log.LogWarning(ex, "Failed to read DB size after VACUUM"); }
 
             var saved = Math.Round(sizeBefore - sizeAfter, 2);
-            _activity.Add(null, "info", "maintenance", "Database optimized (VACUUM)",
+            _activity.BeginEvent("storage.database.optimized", LogLevel.Information, "maintenance")
+                ?.Write(null, "Database optimized (VACUUM)",
                 dataJson: $"{{\"sizeBefore\":{sizeBefore},\"sizeAfter\":{sizeAfter},\"savedMB\":{saved}}}");
 
             return Ok(new { ok = true, dbSizeBefore = sizeBefore, dbSizeAfter = sizeAfter, savedMB = saved });
@@ -165,7 +166,8 @@ public sealed partial class MaintenanceController : ControllerBase
         if (scope is "all" or "logs" && dto?.OlderThanDays is null or <= 0)
             csvDeleted = _retroLogs.PurgeLogFiles();
 
-        _activity.Add(null, "info", "maintenance", "Logs purged",
+        _activity.BeginEvent("maintenance.logs.purged", LogLevel.Information, "maintenance")
+            ?.Write(null, "Logs purged",
             dataJson: $"{{\"scope\":\"{scope}\",\"olderThanDays\":{dto?.OlderThanDays ?? 0},\"deleted\":{deleted},\"csvDeleted\":{csvDeleted}}}");
 
         _log.LogInformation(
@@ -507,7 +509,8 @@ public sealed partial class MaintenanceController : ControllerBase
                 var storeDirsDeleted = stores.StoresDeleted;
                 var storeFreedBytes = stores.Cleanup.ReclaimedBytes;
 
-                _activity.Add(null, "info", "maintenance", "Orphaned posters cleaned",
+                _activity.BeginEvent("maintenance.posters.cleaned", LogLevel.Information, "maintenance")
+                    ?.Write(null, "Orphaned posters cleaned",
                     dataJson: $"{{\"scanned\":{scanned},\"orphaned\":{orphaned},\"deleted\":{deleted},\"freedBytes\":{freedBytes},\"storeDirsDeleted\":{storeDirsDeleted},\"storeFreedBytes\":{storeFreedBytes}}}");
 
                 _log.LogInformation(
@@ -639,7 +642,8 @@ public sealed partial class MaintenanceController : ControllerBase
                 }
             }
 
-            _activity.Add(null, "info", "maintenance", "Poster store migration",
+            _activity.BeginEvent("maintenance.posters.migrated", LogLevel.Information, "maintenance")
+                ?.Write(null, "Poster store migration",
                 dataJson: $"{{\"migrated\":{migrated},\"skipped\":{skipped},\"failed\":{failed},\"dryRun\":{(dryRun ? "true" : "false")}}}");
 
             return Ok(new { ok = true, migrated, skipped, failed, dryRun });
@@ -720,7 +724,8 @@ public sealed partial class MaintenanceController : ControllerBase
 
             if (!dryRun && invalidated > 0)
             {
-                _activity.Add(null, "info", "maintenance", "Missing posters repaired",
+                _activity.BeginEvent("maintenance.posters.repaired", LogLevel.Information, "maintenance")
+                    ?.Write(null, "Missing posters repaired",
                     dataJson: $"{{\"checked\":{checkedCount},\"missing\":{missing},\"invalidated\":{invalidated},\"errors\":{errors},\"limit\":{safeLimit},\"offset\":{safeOffset},\"olderThanDays\":{safeOlderThanDays ?? 0}}}");
             }
 
@@ -810,7 +815,8 @@ public sealed partial class MaintenanceController : ControllerBase
 
             var updated = _releases.ReparseAllTitles();
 
-            _activity.Add(null, "info", "maintenance", "Titles re-parsed",
+            _activity.BeginEvent("maintenance.releases.reparsed", LogLevel.Information, "maintenance")
+                ?.Write(null, "Titles re-parsed",
                 dataJson: $"{{\"total\":{total},\"updated\":{updated}}}");
 
             return Ok(new { ok = true, total, updated });
@@ -851,7 +857,8 @@ public sealed partial class MaintenanceController : ControllerBase
 
             var deleted = _releases.PurgeDuplicates(result.DuplicateIds);
 
-            _activity.Add(null, "info", "maintenance", "Duplicates purged",
+            _activity.BeginEvent("maintenance.releases.deduplicated", LogLevel.Information, "maintenance")
+                ?.Write(null, "Duplicates purged",
                 dataJson: $"{{\"groupsFound\":{result.GroupsFound},\"duplicatesCount\":{result.DuplicatesCount},\"deleted\":{deleted}}}");
 
             _log.LogInformation(
@@ -887,7 +894,8 @@ public sealed partial class MaintenanceController : ControllerBase
         {
             var (processed, updated, markedRebind) = _releases.ReprocessCategories();
 
-            _activity.Add(null, "info", "maintenance", "Categories re-processed",
+            _activity.BeginEvent("maintenance.releases.recategorized", LogLevel.Information, "maintenance")
+                ?.Write(null, "Categories re-processed",
                 dataJson: $"{{\"processed\":{processed},\"updated\":{updated},\"markedRebind\":{markedRebind}}}");
 
             return Ok(new { ok = true, processed, updated, markedRebind });
@@ -920,7 +928,8 @@ public sealed partial class MaintenanceController : ControllerBase
             if (normalizedMode is "tmdb" or "tmdb-aware")
             {
                 var result = _releases.RebindEntitiesByTmdb(batchSize);
-                _activity.Add(null, "info", "maintenance", "TMDB entity rebind completed",
+                _activity.BeginEvent("maintenance.entities.rebound", LogLevel.Information, "maintenance")
+                    ?.Write(null, "TMDB entity rebind completed",
                     dataJson: $"{{\"mode\":\"tmdb\",\"scanned\":{result.Scanned},\"eligibleGroups\":{result.EligibleGroups},\"releasesRebound\":{result.ReleasesRebound},\"groupsCollapsed\":{result.GroupsCollapsed},\"skipped\":{result.Skipped},\"errors\":{result.Errors}}}");
 
                 return Ok(new
@@ -938,7 +947,8 @@ public sealed partial class MaintenanceController : ControllerBase
 
             var (processed, rebound) = _releases.RebindEntities(batchSize);
 
-            _activity.Add(null, "info", "maintenance", "Entity rebind completed",
+            _activity.BeginEvent("maintenance.entities.rebound", LogLevel.Information, "maintenance")
+                ?.Write(null, "Entity rebind completed",
                 dataJson: $"{{\"mode\":\"category\",\"processed\":{processed},\"rebound\":{rebound}}}");
 
             return Ok(new { ok = true, mode = "category", processed, rebound });

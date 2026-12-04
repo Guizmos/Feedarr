@@ -52,10 +52,12 @@ builder.Services.AddSingleton(runtimeLogLevel);
 builder.Services.AddSingleton<DiagnosticLogBuffer>();
 builder.Services.AddSingleton<ILoggerProvider, ActivityDiagnosticLoggerProvider>();
 builder.Services.AddHostedService<DiagnosticLogWorker>();
-foreach (var category in DiagnosticEventCatalog.Categories)
+foreach (var category in DiagnosticEventCatalog.ConsoleDiagnosticCategories)
     builder.Logging.AddFilter(category, level => runtimeLogLevel.IsEnabled(level, category));
 // Preserve framework/provider-specific filters; only Feedarr application categories change live.
 builder.Logging.AddFilter("Feedarr", level => runtimeLogLevel.IsEnabled(level));
+foreach (var category in DiagnosticEventCatalog.Categories)
+    builder.Logging.AddFilter<ActivityDiagnosticLoggerProvider>(category, runtimeLogLevel.IsEnabledForProjection);
 // The persisted transport policy controls private access, independently of TLS termination.
 var emitSecurityHeaders = builder.Configuration.GetValue("App:Security:EmitSecurityHeaders", true);
 // Allows self-signed / invalid TLS certs for internal services (Sonarr, Radarr, Jackett, etc.).
@@ -324,11 +326,12 @@ builder.Services.AddTransient<IndexerCircuitBreakerHandler>();
 
 // Torznab (already has its own retry logic in TorznabClient)
 builder.Services.AddSingleton<TorznabRssParser>();
+builder.Services.AddHttpContextAccessor();
 builder.Services.AddHttpClient<TorznabClient>(c =>
 {
     c.Timeout = TimeSpan.FromSeconds(45);
     c.DefaultRequestHeaders.UserAgent.ParseAdd("Feedarr/1.0");
-}).ConfigurePrimaryHttpMessageHandler(sp => new SocketsHttpHandler
+}).RemoveAllLoggers().ConfigurePrimaryHttpMessageHandler(sp => new SocketsHttpHandler
 {
     // AllowAutoRedirect=false: redirects are followed manually by ProtocolDowngradeRedirectHandler
     // so we can validate the destination IP before following (SSRF guard).

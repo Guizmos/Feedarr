@@ -277,7 +277,8 @@ public sealed class CategoryRecommendationService
         }
         catch (Exception ex) when (!SsrfBlockedException.IsBlocked(ex))
         {
-            _log.LogWarning(ex, "Caps fetch failed for {Url}", torznabUrl);
+            _log.LogWarning("Caps fetch failed host={Host} exceptionType={ExceptionType}",
+                SensitiveUrlSanitizer.HostForLog(torznabUrl), ex.GetType().Name);
             warnings.Add("Caps indisponible.");
             return new List<RawCategory>();
         }

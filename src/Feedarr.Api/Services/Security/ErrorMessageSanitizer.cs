@@ -4,6 +4,14 @@ namespace Feedarr.Api.Services.Security;
 
 public static class ErrorMessageSanitizer
 {
+    private static readonly Regex AuthorizationPattern = new(
+        @"(?i)\b(authorization)\s*[:=]\s*(?:bearer|basic)\s+[^,;\s]+",
+        RegexOptions.Compiled);
+
+    private static readonly Regex UrlUserInfoPattern = new(
+        @"(?i)(https?://)[^/\s?#<>]+@",
+        RegexOptions.Compiled);
+
     private static readonly Regex SensitiveQueryPattern = new(
         @"(?i)([?&](?:apikey|api_key|token|access_token|refresh_token|password|pass|client_secret)=)[^&\s]+",
         RegexOptions.Compiled);
@@ -30,7 +38,9 @@ public static class ErrorMessageSanitizer
         if (string.IsNullOrWhiteSpace(message))
             return fallback;
 
-        var cleaned = SensitiveQueryPattern.Replace(message, "$1[redacted]");
+        var cleaned = UrlUserInfoPattern.Replace(message, "$1");
+        cleaned = AuthorizationPattern.Replace(cleaned, "$1=[redacted]");
+        cleaned = SensitiveQueryPattern.Replace(cleaned, "$1[redacted]");
         cleaned = SensitivePairPattern.Replace(cleaned, "$1=[redacted]");
         cleaned = cleaned.Replace('\r', ' ').Replace('\n', ' ').Trim();
 

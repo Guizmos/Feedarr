@@ -140,7 +140,7 @@ public sealed class ActivityLogsTests : IDisposable
         activity.Add(1, "info", "sync", "history preserved");
         Assert.Equal(1, Page().GetProperty("total").GetInt32());
         Assert.Single(activity.List(scope: "history"));
-        var restarted = new RuntimeLogLevel(); restarted.Apply(new SettingsRepository(db).GetLogging().MinimumLevel);
+        var restarted = new RuntimeLogLevel(); restarted.Configure(new SettingsRepository(db).GetLogging());
         Assert.False(restarted.IsEnabled(LogLevel.Warning)); Assert.True(restarted.IsEnabled(LogLevel.Error));
         Assert.IsType<OkObjectResult>(controller.Put(new() { MinimumLevel = "Trace" }));
         activity.Add(null, "debug", "provider", "debug enabled");
@@ -155,9 +155,9 @@ public sealed class ActivityLogsTests : IDisposable
             .AddFilter("Microsoft", LogLevel.Warning).AddFilter("Feedarr", level => levels.IsEnabled(level)));
         var app = factory.CreateLogger("Feedarr.Api.Provider"); var framework = factory.CreateLogger("Microsoft.AspNetCore");
         Assert.False(app.IsEnabled(LogLevel.Debug));
-        levels.Apply("Debug"); Assert.True(app.IsEnabled(LogLevel.Debug)); Assert.False(app.IsEnabled(LogLevel.Trace));
+        levels.Configure(new LoggingSettings { MinimumLevel = "Debug" }); Assert.True(app.IsEnabled(LogLevel.Debug)); Assert.False(app.IsEnabled(LogLevel.Trace));
         Assert.False(framework.IsEnabled(LogLevel.Information));
-        levels.Apply("Error"); Assert.False(app.IsEnabled(LogLevel.Warning)); Assert.True(app.IsEnabled(LogLevel.Error));
+        levels.Configure(new LoggingSettings { MinimumLevel = "Error" }); Assert.False(app.IsEnabled(LogLevel.Warning)); Assert.True(app.IsEnabled(LogLevel.Error));
     }
     public void Dispose() { Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools(); Directory.Delete(root, true); }
     private sealed class EnabledLogger : ILogger
