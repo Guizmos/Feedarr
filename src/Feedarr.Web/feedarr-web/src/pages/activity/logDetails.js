@@ -1,10 +1,11 @@
+import { normalizeLogLevel as normalizeLevel } from "../../utils/logLevels.js";
+
 export function parseLogData(value) {
   if (typeof value !== "string") return value ?? null;
   try { return JSON.parse(value); } catch { return value; }
 }
 export function normalizeLogLevel(value) {
-  const level = String(value || "").trim().toLowerCase();
-  return ({ information: "info", warning: "warn", critical: "error", fatal: "error" })[level] || level || "info";
+  return normalizeLevel(value) || "info";
 }
 export function formatLogDetails(entry) {
   return JSON.stringify({ ...entry, data: parseLogData(entry?.dataJson) }, null, 2);

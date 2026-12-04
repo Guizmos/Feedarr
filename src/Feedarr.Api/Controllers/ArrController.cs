@@ -97,18 +97,6 @@ public sealed class ArrController : ControllerBase
         return null;
     }
 
-    private void TryAddActivity(long? sourceId, string level, string eventType, string message, string? dataJson = null)
-    {
-        try
-        {
-            _activity.Add(sourceId, level, eventType, message, dataJson);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Activity log write failed (eventType={EventType}, level={Level})", eventType, level);
-        }
-    }
-
     // POST /api/arr/sonarr/add
     [HttpPost("sonarr/add")]
     public async Task<ActionResult<ArrAddResponseDto>> AddToSonarr(
@@ -138,7 +126,8 @@ public sealed class ArrController : ControllerBase
             var cached = _cache.CheckSonarrExists(dto.TvdbId);
             if (cached.exists)
             {
-                _activity.Add(null, "info", "arr", $"Series already exists (tvdbId={dto.TvdbId})",
+                _activity.BeginEvent("arr.media.already_present", LogLevel.Information, "arr")
+                    ?.Write(null, $"Series already exists (tvdbId={dto.TvdbId})",
                     dataJson: JsonSerializer.Serialize(new { tvdbId = dto.TvdbId, status = "exists" }));
 
                 return Ok(new ArrAddResponseDto
@@ -219,7 +208,8 @@ public sealed class ArrController : ControllerBase
                 _cache.AddToSonarrCache(dto.TvdbId, result.SeriesId.Value, result.TitleSlug, app.BaseUrl);
             }
 
-            _activity.Add(null, "info", "arr", $"Series {result.Status}: {lookup.Title} (tvdbId={dto.TvdbId})",
+            _activity.BeginEvent("arr.media.add_completed", LogLevel.Information, "arr")
+                ?.Write(null, $"Series {result.Status}: {lookup.Title} (tvdbId={dto.TvdbId})",
                 dataJson: JsonSerializer.Serialize(new { tvdbId = dto.TvdbId, status = result.Status, seriesId = result.SeriesId ?? 0 }));
 
             return Ok(new ArrAddResponseDto
@@ -233,7 +223,8 @@ public sealed class ArrController : ControllerBase
         catch (Exception ex) when (!SsrfBlockedException.IsBlocked(ex))
         {
             var safeError = ErrorMessageSanitizer.ToOperationalMessage(ex, "sonarr add failed");
-            _activity.Add(null, "error", "arr", $"Sonarr add failed: {safeError}",
+            _activity.BeginEvent("arr.media.add_failed", LogLevel.Error, "arr")
+                ?.Write(null, $"Sonarr add failed: {safeError}",
                 dataJson: JsonSerializer.Serialize(new { tvdbId = dto.TvdbId }));
 
             return Ok(new ArrAddResponseDto
@@ -274,7 +265,8 @@ public sealed class ArrController : ControllerBase
             var cached = _cache.CheckRadarrExists(dto.TmdbId);
             if (cached.exists)
             {
-                _activity.Add(null, "info", "arr", $"Movie already exists (tmdbId={dto.TmdbId})",
+                _activity.BeginEvent("arr.media.already_present", LogLevel.Information, "arr")
+                    ?.Write(null, $"Movie already exists (tmdbId={dto.TmdbId})",
                     dataJson: JsonSerializer.Serialize(new { tmdbId = dto.TmdbId, status = "exists" }));
 
                 return Ok(new ArrAddResponseDto
@@ -350,7 +342,8 @@ public sealed class ArrController : ControllerBase
                 _cache.AddToRadarrCache(dto.TmdbId, result.MovieId.Value, app.BaseUrl);
             }
 
-            _activity.Add(null, "info", "arr", $"Movie {result.Status}: {lookup.Title} (tmdbId={dto.TmdbId})",
+            _activity.BeginEvent("arr.media.add_completed", LogLevel.Information, "arr")
+                ?.Write(null, $"Movie {result.Status}: {lookup.Title} (tmdbId={dto.TmdbId})",
                 dataJson: JsonSerializer.Serialize(new { tmdbId = dto.TmdbId, status = result.Status, movieId = result.MovieId ?? 0 }));
 
             return Ok(new ArrAddResponseDto
@@ -364,7 +357,8 @@ public sealed class ArrController : ControllerBase
         catch (Exception ex) when (!SsrfBlockedException.IsBlocked(ex))
         {
             var safeError = ErrorMessageSanitizer.ToOperationalMessage(ex, "radarr add failed");
-            _activity.Add(null, "error", "arr", $"Radarr add failed: {safeError}",
+            _activity.BeginEvent("arr.media.add_failed", LogLevel.Error, "arr")
+                ?.Write(null, $"Radarr add failed: {safeError}",
                 dataJson: JsonSerializer.Serialize(new { tmdbId = dto.TmdbId }));
 
             return Ok(new ArrAddResponseDto
@@ -472,11 +466,8 @@ public sealed class ArrController : ControllerBase
                 tvdbId
             );
 
-            TryAddActivity(
-                null,
-                "info",
-                "arr",
-                $"Request {result.Status}: {dto.Title ?? tmdbId.Value.ToString()} via {EerrRequestClient.GetAppLabel(appType)}",
+            _activity.BeginEvent("arr.request.completed", LogLevel.Information, "arr")
+                ?.Write(null, $"Request {result.Status}: {dto.Title ?? tmdbId.Value.ToString()} via {EerrRequestClient.GetAppLabel(appType)}",
                 dataJson: JsonSerializer.Serialize(new { status = result.Status, appType, releaseId = releaseId ?? 0, tmdbId = tmdbId.Value, tvdbId = tvdbId ?? 0, resolvedFromTvdb }));
 
             return Ok(new ArrAddResponseDto
@@ -491,11 +482,8 @@ public sealed class ArrController : ControllerBase
         catch (Exception ex) when (!SsrfBlockedException.IsBlocked(ex))
         {
             var safeError = ErrorMessageSanitizer.ToOperationalMessage(ex, "request add failed");
-            TryAddActivity(
-                null,
-                "error",
-                "arr",
-                $"Request add failed: {safeError}");
+            _activity.BeginEvent("arr.request.failed", LogLevel.Error, "arr")
+                ?.Write(null, $"Request add failed: {safeError}");
 
             return Ok(new ArrAddResponseDto
             {

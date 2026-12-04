@@ -16,6 +16,7 @@ public sealed class BadgeSignal
     private readonly ILogger<BadgeSignal> _log;
     private Task? _flushLoopTask;
     private bool _dirty;
+    private long _logsRevision;
     private int _pendingNotifyCount;
     private string _lastType = "activity";
 
@@ -54,17 +55,40 @@ public sealed class BadgeSignal
         return channel.Reader.ReadAllAsync(ct);
     }
 
-    public void Notify(string type)
+    public long LogsRevision => Interlocked.Read(ref _logsRevision);
+
+    public void NotifyLogsChanged()
     {
         lock (_flushLock)
         {
-            _dirty = true;
-            _pendingNotifyCount++;
-            _lastType = string.IsNullOrWhiteSpace(type) ? "activity" : type.Trim();
-
-            if (_flushLoopTask is null || _flushLoopTask.IsCompleted)
-                _flushLoopTask = RunFlushLoopAsync();
+            Interlocked.Increment(ref _logsRevision);
+            QueueNotification("activity");
         }
+    }
+
+    internal void PublishIfLogsCurrent(long revision, Action publish)
+    {
+        lock (_flushLock)
+        {
+            if (_logsRevision == revision)
+                publish();
+        }
+    }
+
+    public void Notify(string type)
+    {
+        lock (_flushLock)
+            QueueNotification(type);
+    }
+
+    private void QueueNotification(string type)
+    {
+        _dirty = true;
+        _pendingNotifyCount++;
+        _lastType = string.IsNullOrWhiteSpace(type) ? "activity" : type.Trim();
+
+        if (_flushLoopTask is null || _flushLoopTask.IsCompleted)
+            _flushLoopTask = RunFlushLoopAsync();
     }
 
     private async Task RunFlushLoopAsync()
@@ -92,11 +116,12 @@ public sealed class BadgeSignal
 
             Broadcast(eventType);
 
-            _log.LogDebug(
-                "BadgeSignal flush event={EventType} coalesced={CoalescedCount} subscribers={Subscribers}",
-                eventType,
-                coalescedCount,
-                _subs.Count);
+            using (Diagnostics.DiagnosticLogBuffer.Suppress())
+                _log.LogDebug(
+                    "BadgeSignal flush event={EventType} coalesced={CoalescedCount} subscribers={Subscribers}",
+                    eventType,
+                    coalescedCount,
+                    _subs.Count);
 
             lock (_flushLock)
             {

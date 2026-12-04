@@ -240,7 +240,11 @@ export default function useUiSettings() {
       const saved = await saveUiSettingsData(ui);
       if (typeof window !== "undefined") {
         window.dispatchEvent(new window.CustomEvent(BADGE_DISPLAY_SETTINGS_SAVED, {
-          detail: normalizeBadgeDisplaySettings(saved.ui),
+          detail: {
+            ...normalizeBadgeDisplaySettings(saved.ui),
+            logsChanged: ["badgeInfo", "badgeWarn", "badgeError", "badgeDebug", "badgeTrace"]
+              .some(key => changed.has(`ui.${key}`)),
+          },
         }));
       }
       setUi(saved.ui);

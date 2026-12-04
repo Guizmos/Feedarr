@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { createDomEnvironment } from "../test/domEnvironment.mjs";
 const require = createRequire(import.meta.url);
 const compiled = await build({
-  stdin: { contents: `import React, {useEffect} from 'react'; import Card from './src/pages/settings/SettingsLogging.jsx'; import useMaintenanceSettings from './src/pages/settings/hooks/useMaintenanceSettings.js'; export function LoggingSettings() { const state = useMaintenanceSettings(); useEffect(() => { void state.loadMaintenanceSettings(); }, [state.loadMaintenanceSettings]); return React.createElement(React.Fragment, null, React.createElement('button', {type:'button',disabled: !state.isDirty,onClick:()=>state.saveMaintenanceSettings().catch(()=>{})}, 'Enregistrer'), React.createElement(Card, {settings: state.logging})); } export {default as Logs} from './src/pages/Activity.jsx'; export {default as History} from './src/pages/History.jsx'; export {SubbarProvider} from './src/layout/SubbarContext.jsx'; export {useSubbar} from './src/layout/useSubbar.js';`, resolveDir: fileURLToPath(new URL("../../", import.meta.url)), loader: "jsx" },
+  stdin: { contents: `import React, {useEffect} from 'react'; import Card from './src/pages/settings/SettingsLogging.jsx'; import useMaintenanceSettings from './src/pages/settings/hooks/useMaintenanceSettings.js'; export function LoggingSettings() { const state = useMaintenanceSettings(); useEffect(() => { void state.loadMaintenanceSettings(); }, [state.loadMaintenanceSettings]); return React.createElement(React.Fragment, null, React.createElement('button', {type:'button',disabled: !state.isDirty,onClick:()=>state.saveMaintenanceSettings().catch(()=>{})}, 'Enregistrer'), React.createElement(Card, {settings: state.logging})); } export {default as Logs} from './src/pages/Activity.jsx'; export {default as History} from './src/pages/History.jsx'; export {BadgeStoreProvider, useBadgeStoreContext} from './src/badges/useBadgeStore.js'; export {SubbarProvider} from './src/layout/SubbarContext.jsx'; export {useSubbar} from './src/layout/useSubbar.js';`, resolveDir: fileURLToPath(new URL("../../", import.meta.url)), loader: "jsx" },
   loader: { ".css": "empty" }, jsx: "automatic", bundle: true, platform: "node", format: "esm", write: false, define: { "import.meta.env": JSON.stringify({ BASE_URL: "/" }) },
   plugins: [{ name: "react", setup(b) { b.onResolve({ filter: /^(?:react(?:$|[-/])|lucide-react$)/ }, args => ({ path: pathToFileURL(require.resolve(args.path)).href, external: true })); } }],
 });
@@ -66,7 +66,15 @@ for (const scope of ["logs", "history"]) test(`${scope}: confirmation, scoped pu
       assert.ok(document.querySelector('[role="dialog"]').textContent.includes("retro-fixture.csv"));
       await act(async () => document.querySelector('[role="dialog"] .modal-head button').click());
     }
-    await click("Effacer"); assert.equal(rows.length, 2); await click("Confirmer");
+    await click("Effacer");
+    const confirmation = document.querySelector('[role="dialog"]');
+    const actions = [...confirmation.querySelectorAll(".modal-body button")];
+    assert.deepEqual(actions.map(action => action.textContent), ["Annuler", "Confirmer"]);
+    assert.equal(actions[0].parentElement, actions[1].parentElement);
+    assert.equal(actions[0].parentElement.style.justifyContent, "flex-end");
+    assert.equal(actions[0].parentElement.style.gap, "8px");
+    assert.equal(rows.length, 2);
+    await click("Confirmer");
     await wait(() => scope === "logs" ? !document.body.textContent.includes("log sentinel") : document.body.textContent.includes("Aucune entrée d'historique"));
     assert.equal(rows.length, 1); assert.equal(rows[0].eventType, scope === "logs" ? "sync" : "poster_fetch");
     assert.equal(calls.filter(c => c.target.pathname === "/api/activity/purge").length, 1);
@@ -296,7 +304,7 @@ test("logging info tooltips support keyboard focus, Escape and touch-style click
   } finally { await act(async () => root.unmount()); env.restore(); }
 });
 
-test("Logs options share permanent and diagnostic state with Settings through one polling loop", async () => {
+test("Logs options edit versioned selections, preserve drafts and share diagnostics with Maintenance", async () => {
   const env = createDomEnvironment();
   let time = Date.now();
   const originalNow = Date.now;
@@ -306,131 +314,288 @@ test("Logs options share permanent and diagnostic state with Settings through on
   window.setInterval = callback => { timers.set(++nextTimer, callback); return nextTimer; };
   window.clearInterval = id => timers.delete(id);
   const calls = [];
-  let minimumLevel = "Warning";
-  let diagnosticLevel = null;
-  let diagnosticExpiresAt = null;
-  let failRead = false;
+  let value = { minimumLevel: "Warning", version: 1, families: {}, events: {} };
+  let failRead = true;
   let failSave = false;
-  let failDiagnostic = false;
+  const families = [{ id: "sources", fr: "Sources", en: "Sources" }, { id: "maintenance", fr: "Maintenance", en: "Maintenance" }];
+  const events = [
+    { id: "a", family: "sources", label: "Création", collectableInLogs: true },
+    { id: "b", family: "sources", label: "Suppression", collectableInLogs: true },
+    { id: "c", family: "maintenance", label: "Audit", collectableInLogs: true, required: true },
+    { id: "d", family: "sources", label: "Candidat", collectableInLogs: false },
+  ].map(item => ({ ...item, fr: { label: item.label, description: "Description" }, en: { label: item.label, description: "Description" } }));
   const status = () => {
-    const remainingSeconds = diagnosticExpiresAt ? Math.max(0, Math.ceil((Date.parse(diagnosticExpiresAt) - time) / 1000)) : 0;
-    return { minimumLevel, diagnosticLevel, diagnosticExpiresAt, diagnosticActive: remainingSeconds > 0, remainingSeconds };
+    const remainingSeconds = value.diagnosticExpiresAt ? Math.max(0, Math.ceil((Date.parse(value.diagnosticExpiresAt) - time) / 1000)) : 0;
+    return { ...value, diagnosticActive: remainingSeconds > 0, remainingSeconds };
   };
 
   globalThis.fetch = async (input, init = {}) => {
     const url = new URL(input, window.location.origin);
     const method = init.method || "GET";
-    calls.push({ path: url.pathname, method, query: url.search, body: init.body && JSON.parse(init.body) });
+    const body = init.body && JSON.parse(init.body);
+    calls.push({ path: url.pathname, method, query: url.search, body });
     if (url.pathname === "/api/activity/logs") return Response.json({ items: [], total: 0, page: 1 });
     if (url.pathname === "/api/sources") return Response.json([]);
     if (url.pathname === "/api/settings/maintenance") return Response.json({});
-    if (failRead && method === "GET") return Response.json({ title: "Read failed" }, { status: 503 });
+    if (url.pathname.endsWith("/catalog")) return Response.json({ families, events });
+    if (url.searchParams.has("includePolicy") && failRead)
+      return Response.json({ title: "Read failed" }, { status: 503 });
     if (method === "PUT") {
       if (failSave) return Response.json({ title: "Save failed" }, { status: 503 });
-      minimumLevel = JSON.parse(init.body).minimumLevel;
-      return Response.json({ minimumLevel, diagnosticLevel, diagnosticExpiresAt });
+      if (body.version !== undefined && body.version !== value.version)
+        return Response.json({ error: "logging_version_conflict", version: value.version }, { status: 409 });
+      if (body.resetToDefaults) value = { ...value, minimumLevel: "Information", families: {}, events: {} };
+      else value = { ...value, ...body };
+      value.version++;
     }
     if (method === "POST") {
-      if (failDiagnostic) return Response.json({ title: "Diagnostic failed" }, { status: 503 });
-      const { level, durationMinutes } = JSON.parse(init.body);
-      diagnosticLevel = level;
-      diagnosticExpiresAt = new Date(time + durationMinutes * 60000).toISOString();
+      value = { ...value, version: value.version + 1, diagnosticLevel: body.level,
+        diagnosticExpiresAt: new Date(time + body.durationMinutes * 60000).toISOString() };
     }
-    if (method === "DELETE") {
-      diagnosticLevel = null;
-      diagnosticExpiresAt = null;
-    }
-    return Response.json(status());
+    if (method === "DELETE") value = { ...value, version: value.version + 1, diagnosticLevel: null, diagnosticExpiresAt: null };
+    return Response.json({ ...status(), policy: { events: [{ id: "c", lockReason: "transactional_audit" }] } });
   };
 
   const { createRoot } = await import("react-dom/client");
   const root = createRoot(document.getElementById("root"));
-  const button = (text, parent = document) => [...parent.querySelectorAll("button")].find(node => node.textContent.trim() === text);
+  const modal = () => document.querySelector('[role="dialog"][aria-label="Options des logs"]');
+  const button = (text, parent = modal()) => [...parent.querySelectorAll("button")].find(node => node.textContent.trim() === text);
   const click = async node => act(async () => node.click());
-  const select = async (node, value) => act(async () => {
-    node.value = value;
+  const select = async (node, next) => act(async () => {
+    node.value = next;
     node.dispatchEvent(new window.Event("change", { bubbles: true }));
   });
-  const reads = () => calls.filter(({ path, method }) => path === "/api/settings/logging" && method === "GET").length;
+  const control = id => modal().querySelector(`#${id}`);
+  const heading = () => modal().querySelector('[aria-live="polite"]').textContent;
+  const writes = () => calls.filter(({ method }) => method === "PUT");
 
   try {
     await act(async () => root.render(React.createElement(pages.SubbarProvider, null, React.createElement(Actions),
       React.createElement(pages.Logs), React.createElement(pages.LoggingSettings))));
     const header = document.querySelector(".logs-pagehead");
-    const options = document.querySelector('.subaction[aria-label="Options"]');
-    assert.ok(options.querySelector("svg.subaction__icon"));
-    assert.equal(button("Options", header), undefined);
-    assert.ok(options.previousElementSibling.matches('.subaction[aria-label="Rafraîchir"]'));
-    assert.ok(options.nextElementSibling.matches('.subaction[aria-label="Effacer"]'));
-    assert.equal(options.nextElementSibling.nextElementSibling.className, "subsep");
-    assert.equal(options.getAttribute("aria-expanded"), "false");
-    assert.match(header.textContent, /Collecte permanente.*Avertissement/);
-    assert.equal(reads(), 1);
+    const options = () => document.querySelector('.subaction[aria-label="Options"]');
+    assert.ok(options().querySelector("svg.subaction__icon"));
+    assert.ok(options().previousElementSibling.matches('.subaction[aria-label="Rafraîchir"]'));
+    assert.ok(options().nextElementSibling.matches('.subaction[aria-label="Effacer"]'));
     assert.equal(timers.size, 1);
-    await select(document.querySelector('select[aria-label="Niveau"]'), "warn");
 
-    await click(options);
-    const modal = document.querySelector('[role="dialog"][aria-label="Options des logs"]');
-    assert.ok(modal?.classList.contains("logs-options-modal"));
-    assert.equal(options.getAttribute("aria-expanded"), "true");
-    assert.ok(modal.contains(document.activeElement));
-    const permanent = modal.querySelector("#logs-options-minimum-log-level");
-    assert.equal(permanent.value, "Warning");
-    const styledSelects = [...modal.querySelectorAll(".indexer-actions > select.logging-select")];
-    assert.deepEqual(styledSelects.map(node => node.id), [
-      "logs-options-minimum-log-level", "logs-options-diagnostic-log-level", "logs-options-diagnostic-log-duration",
-    ]);
-    assert.equal(reads(), 1);
-    await select(permanent, "Error");
-    failSave = true;
-    await click(button("Appliquer", modal));
-    assert.match(modal.querySelector('[role="alert"]').textContent, /Save failed/);
-    assert.equal(permanent.value, "Error");
-    assert.equal(document.getElementById("minimum-log-level").value, "Warning");
-    failSave = false;
-    await click(button("Appliquer", modal));
-    assert.equal(minimumLevel, "Error");
-    assert.equal(document.getElementById("minimum-log-level").value, "Error");
-    assert.match(header.textContent, /Collecte permanente.*Erreur/);
-    assert.ok(document.querySelector('select[aria-label="Niveau"]').value === "warn");
-
-    await select(modal.querySelector("#logs-options-diagnostic-log-level"), "Trace");
-    await select(modal.querySelector("#logs-options-diagnostic-log-duration"), "30");
-    failDiagnostic = true;
-    await click(button("Démarrer", modal));
-    assert.match(modal.querySelector('[role="alert"]').textContent, /Diagnostic failed/);
-    failDiagnostic = false;
-    await click(button("Démarrer", modal));
-    assert.deepEqual(calls.at(-1), { path: "/api/settings/logging/diagnostic", method: "POST", query: "", body: { level: "Trace", durationMinutes: 30 } });
-    assert.match(header.textContent, /Diagnostic.*Trace.*30:00/);
-    assert.equal(document.querySelector("#logging [role=timer]").textContent, "30:00");
-    await act(async () => { time += 1000; timers.forEach(tick => tick()); });
-    assert.equal(modal.querySelector('[role="timer"]').textContent, "29:59");
-
-    await click(button("Arrêter", modal));
-    assert.equal(calls.at(-1).method, "DELETE");
-    assert.equal(header.querySelector('[role="timer"]'), null);
-    await click(button("Démarrer", modal));
-    await act(async () => { time += 30 * 60000; timers.forEach(tick => tick()); });
-    assert.equal(header.querySelector('[role="timer"]'), null);
-    assert.ok(button("Démarrer", modal));
-    assert.equal(minimumLevel, "Error");
-    assert.equal(reads(), 2);
-
-    failRead = true;
-    await act(async () => { time += 16000; timers.forEach(tick => tick()); });
-    assert.match(modal.querySelector('[role="alert"]').textContent, /Read failed/);
-    assert.match(header.textContent, /Collecte permanente.*Erreur/);
+    await click(options());
+    assert.match(modal().querySelector('[role="alert"]').textContent, /Read failed/);
     failRead = false;
-    await click(button("Réessayer", modal));
-    assert.equal(modal.querySelector('[role="alert"]'), null);
+    await click(button("Réessayer"));
+    assert.match(heading(), /2\/2/);
+    assert.ok(modal().contains(document.activeElement));
+    assert.equal(modal().querySelectorAll('select').length, 1);
+    assert.equal(modal().querySelectorAll('[aria-expanded="false"]').length, 2);
+    assert.equal(control("logs-event-d"), null);
+
+    await click(modal().querySelector('[aria-controls="logs-event-family-maintenance"]'));
+    assert.equal(control("logs-event-c").getAttribute("aria-checked"), "true");
+    assert.equal(control("logs-event-c").disabled, true);
+    assert.match(modal().textContent, /audit transactionnel/);
+    const disclosure = modal().querySelector('[aria-controls="logs-event-family-sources"]');
+    assert.ok(disclosure.querySelector(".lucide-chevron-right"));
+    await click(disclosure);
+    assert.equal(disclosure.getAttribute("aria-expanded"), "true");
+    assert.equal(control("logs-event-a").getAttribute("role"), "switch");
+    await click(control("logs-event-a"));
+    assert.match(heading(), /1\/2/);
+    const family = modal().querySelector('[role="checkbox"][aria-label="Sources"]');
+    assert.equal(family.getAttribute("aria-checked"), "mixed");
+    assert.equal(family.classList.contains("is-mixed"), true);
+    await click(family);
+    assert.equal(disclosure.getAttribute("aria-expanded"), "true");
+    assert.match(heading(), /2\/2/);
+    await click(button("Tout désélectionner"));
+    assert.match(heading(), /0\/2/);
+    assert.equal(control("logs-event-c").getAttribute("aria-checked"), "true");
+    await click(button("Tout sélectionner"));
+    assert.match(heading(), /2\/2/);
+    await click(button("Annuler"));
+    assert.equal(writes().length, 0);
+
+    await click(options());
+    await click(button("Tout désélectionner"));
+    await select(control("logs-options-minimum-log-level"), "Trace");
+    failSave = true;
+    await click(button("Appliquer"));
+    assert.match(modal().querySelector('[role="alert"]').textContent, /Save failed/);
+    assert.match(heading(), /0\/2/);
+    assert.equal(control("logs-options-minimum-log-level").value, "Trace");
+    failSave = false;
+    value = { ...value, version: value.version + 1, events: { b: false } };
+    await click(button("Appliquer"));
+    assert.ok(button("Appliquer").disabled);
+    assert.match(modal().querySelector('[role="alert"]').textContent, /ont changé/);
+    await click(button("Recharger et conserver le brouillon"));
+    assert.match(heading(), /0\/2/);
+    await click(button("Appliquer"));
+    assert.equal(modal(), null);
+    assert.deepEqual(writes().at(-1).body, { version: 2, minimumLevel: "Trace", events: {}, families: { sources: false } });
+    assert.match(header.textContent, /Collecte permanente.*Trace/);
+    assert.equal(document.getElementById("minimum-log-level").value, "Trace");
+
+    await click(options());
+    await click(button("Valeurs par défaut"));
+    assert.equal(writes().length, 3);
+    await click(button("Confirmer"));
+    assert.match(heading(), /2\/2/);
+    assert.equal(control("logs-options-minimum-log-level").value, "Information");
+    await click(button("Appliquer"));
+    assert.deepEqual(writes().at(-1).body, { version: 3, resetToDefaults: true });
+
+    const maintenance = document.getElementById("logging");
+    await select(maintenance.querySelector("#diagnostic-log-level"), "Trace");
+    await select(maintenance.querySelector("#diagnostic-log-duration"), "30");
+    await click(button("Démarrer", maintenance));
+    assert.match(header.textContent, /Diagnostic.*Trace.*30:00/);
+    await click(options());
+    assert.equal(modal().querySelector('[role="timer"]'), null);
+    await act(async () => { time += 1000; timers.forEach(tick => tick()); });
+    assert.equal(header.querySelector('[role="timer"]').textContent, "29:59");
+    await click(button("Arrêter", maintenance));
+    assert.equal(header.querySelector('[role="timer"]'), null);
+
     await act(async () => window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape" })));
-    assert.equal(document.querySelector('[role="dialog"]'), null);
-    assert.equal(document.activeElement, options);
+    await act(async () => new Promise(resolve => requestAnimationFrame(resolve)));
+    assert.equal(modal(), null);
+    assert.equal(document.activeElement, options());
   } finally {
     await act(async () => root.unmount());
     Date.now = originalNow;
     env.restore();
   }
   assert.equal(timers.size, 0);
+});
+
+
+test("Logs acknowledges only successful visible loads, including newly discovered events", async () => {
+  const env = createDomEnvironment();
+  const generation = "c".repeat(32);
+  const responses = [];
+  let latest = 2;
+  let store;
+  function Probe() { store = pages.useBadgeStoreContext(); return null; }
+  globalThis.fetch = async (url) => {
+    const target = new URL(url, "https://feedarr.test");
+    if (target.pathname === "/api/badges/summary") {
+      const cursor = Number(target.searchParams.get("activitySinceId"));
+      return Response.json({ activity: { generation, latestId: latest, sequence: latest, throughId: cursor, unreadCount: latest - cursor, tone: "error" } });
+    }
+    if (target.pathname === "/api/activity/logs") {
+      return new Promise(resolve => responses.push(resolve));
+    }
+    if (target.pathname === "/api/sources") return Response.json([]);
+    return Response.json({});
+  };
+  const page = id => Response.json({ items: [], total: 0, page: 1, pageSize: 15, activityGeneration: generation, activityThroughId: id });
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(document.getElementById("root"));
+  const render = show => root.render(React.createElement(pages.BadgeStoreProvider, null,
+    React.createElement(pages.SubbarProvider, null, React.createElement(Probe), show && React.createElement(pages.Logs))));
+  const resolvePage = async (i, response) => act(async () => responses[i](response));
+
+  try {
+    await act(async () => render(true));
+    assert.equal(responses.length, 1);
+    assert.equal(store.activity, 2);
+    await act(async () => render(false));
+    await resolvePage(0, page(2));
+    assert.equal(store.activity, 2);
+    assert.equal(store.captureLogsSeen().id, 0);
+
+    await act(async () => render(true));
+    await resolvePage(1, new Response("", { status: 500 }));
+    assert.equal(store.captureLogsSeen().id, 0);
+    await act(async () => render(false));
+
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    await act(async () => render(true));
+    await resolvePage(2, page(2));
+    assert.equal(store.captureLogsSeen().id, 0);
+
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    await act(async () => document.dispatchEvent(new window.Event("visibilitychange")));
+    await resolvePage(3, page(2));
+    assert.equal(store.captureLogsSeen().id, 2);
+    assert.equal(store.activity, 0);
+
+    latest = 3;
+    await act(async () => store.refresh());
+    assert.equal(responses.length, 5);
+    assert.equal(store.captureLogsSeen().id, 2);
+    await resolvePage(4, page(3));
+    assert.equal(store.captureLogsSeen().id, 3);
+    assert.equal(store.activity, 0);
+
+    await act(async () => render(false));
+    latest = 4;
+    await act(async () => store.refresh());
+    assert.equal(store.activity, 1);
+    const shared = { ...store.captureLogsSeen(), id: 4 };
+    await act(async () => {
+      const key = "feedarr:lastSeen:logs:v2";
+      const newValue = JSON.stringify(shared);
+      localStorage.setItem(key, newValue);
+      window.dispatchEvent(new window.StorageEvent("storage", { key, newValue }));
+    });
+    assert.equal(store.captureLogsSeen().id, 4);
+    assert.equal(store.activity, 0);
+  } finally { await act(async () => root.unmount()); env.restore(); }
+});
+
+test("the badge store drains an SSE invalidation received during a summary and refreshes on visibility", async () => {
+  const env = createDomEnvironment();
+  const originalEventSource = globalThis.EventSource;
+  let source;
+  globalThis.EventSource = class extends EventTarget {
+    constructor() { super(); source = this; }
+    close() {}
+  };
+  const generation = "d".repeat(32);
+  const responses = [];
+  let store;
+  function Probe() { store = pages.useBadgeStoreContext(); return null; }
+  globalThis.fetch = async (url) => {
+    const target = new URL(url, "https://feedarr.test");
+    if (target.pathname === "/api/badges/summary") return new Promise(resolve => responses.push(resolve));
+    return Response.json({});
+  };
+  const summary = count => Response.json({
+    activity: { generation, latestId: count, sequence: Math.max(1, count), throughId: 0, unreadCount: count, tone: count ? "error" : "info" },
+    system: { tone: "warn" },
+    releases: { totalCount: 2, latestTs: 20, newSinceTsCount: 2, tone: "info" },
+  });
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(document.getElementById("root"));
+
+  try {
+    await act(async () => root.render(React.createElement(pages.BadgeStoreProvider, null, React.createElement(Probe))));
+    assert.equal(responses.length, 1);
+    await act(async () => source.dispatchEvent(new Event("badges-changed")));
+    assert.equal(responses.length, 1);
+    await act(async () => responses[0](summary(1)));
+    assert.equal(store.activity, 0);
+    assert.equal(responses.length, 2);
+    await act(async () => responses[1](summary(0)));
+    assert.equal(store.activity, 0);
+    assert.equal(store.activityTone, "info");
+    assert.equal(store.system, "warn");
+    assert.equal(store.releases, 2);
+
+    Object.defineProperty(document, "hidden", { configurable: true, value: true });
+    await act(async () => document.dispatchEvent(new window.Event("visibilitychange")));
+    assert.equal(responses.length, 2);
+    Object.defineProperty(document, "hidden", { configurable: true, value: false });
+    await act(async () => document.dispatchEvent(new window.Event("visibilitychange")));
+    assert.equal(responses.length, 3);
+    await act(async () => responses[2](summary(1)));
+    assert.equal(store.activity, 1);
+    assert.equal(store.activityTone, "error");
+  } finally {
+    await act(async () => root.unmount());
+    if (originalEventSource === undefined) delete globalThis.EventSource;
+    else globalThis.EventSource = originalEventSource;
+    env.restore();
+  }
 });

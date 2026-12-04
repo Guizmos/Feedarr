@@ -1,3 +1,7 @@
+using Feedarr.Api.Models.Settings;
+using Feedarr.Api.Services.Diagnostics;
+using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.Logging.Abstractions;
 using Dapper;
 using Feedarr.Api.Data;
 using Feedarr.Api.Models.Badges;
@@ -8,14 +12,25 @@ namespace Feedarr.Api.Data.Repositories;
 
 public sealed class ActivityRepository
 {
+    private const string LogsScope = "(event_type IS NULL OR lower(event_type) <> 'sync')";
+    private const string NormalizedLevel = "lower(trim(level))";
+    private static readonly string[] InfoLevels = ["info", "information"];
+    private static readonly string[] WarnLevels = ["warn", "warning"];
+    private static readonly string[] ErrorLevels = ["error", "critical", "fatal"];
+
     private readonly Db _db;
     private readonly Feedarr.Api.Services.RuntimeLogLevel? _levels;
     private readonly Feedarr.Api.Services.BadgeSignal _signal;
 
-    public ActivityRepository(Db db, Feedarr.Api.Services.BadgeSignal signal, Feedarr.Api.Services.RuntimeLogLevel? levels = null)
+    private readonly ILogger<ActivityRepository> _logger;
+    private long _nextWriteWarning;
+
+    public ActivityRepository(Db db, Feedarr.Api.Services.BadgeSignal signal,
+        Feedarr.Api.Services.RuntimeLogLevel? levels = null, ILogger<ActivityRepository>? logger = null)
     {
         _db = db;
         _levels = levels;
+        _logger = logger ?? NullLogger<ActivityRepository>.Instance;
         _signal = signal;
     }
 
@@ -27,34 +42,100 @@ public sealed class ActivityRepository
         conn.DefaultTimeout = 1;
         conn.Execute("PRAGMA busy_timeout=100;");
         using var tx = conn.BeginTransaction();
-        conn.Execute("DELETE FROM activity_log WHERE id IN (SELECT id FROM activity_log WHERE event_type='diagnostic' AND created_at_ts < @cutoff ORDER BY created_at_ts,id LIMIT 250)", new { cutoff = now - 7 * 86400 }, tx);
+        var changed = conn.Execute("DELETE FROM activity_log WHERE id IN (SELECT id FROM activity_log WHERE event_type='diagnostic' AND created_at_ts < @cutoff ORDER BY created_at_ts,id LIMIT 250)", new { cutoff = now - 7 * 86400 }, tx);
         var count = conn.ExecuteScalar<int>("SELECT count(*) FROM activity_log WHERE event_type='diagnostic'", transaction: tx);
         var remove = Math.Min(250, Math.Max(0, count + batch.Count - 10000));
-        if (remove > 0) conn.Execute("DELETE FROM activity_log WHERE id IN (SELECT id FROM activity_log WHERE event_type='diagnostic' ORDER BY created_at_ts,id LIMIT @remove)", new { remove }, tx);
+        if (remove > 0) changed += conn.Execute("DELETE FROM activity_log WHERE id IN (SELECT id FROM activity_log WHERE event_type='diagnostic' ORDER BY created_at_ts,id LIMIT @remove)", new { remove }, tx);
         if (count - remove + batch.Count <= 10000)
             foreach (var item in batch)
                 if (item.Timestamp >= now - 7 * 86400)
-                    conn.Execute("INSERT INTO activity_log(level,event_type,message,data_json,created_at_ts) VALUES(@Level,'diagnostic',@Message,@Data,@Timestamp)", item, tx);
+                    changed += conn.Execute("INSERT INTO activity_log(level,event_type,message,data_json,created_at_ts) VALUES(@Level,'diagnostic',@Message,@Data,@Timestamp)", item, tx);
         tx.Commit();
+        if (changed > 0) _signal.NotifyLogsChanged();
+    }
+
+    private static class DefaultCollection
+    {
+        internal static readonly LoggingCollectionPolicy Policy = new(new LoggingSettings());
+    }
+
+    // Nullable value type so conditional access skips message and payload construction on rejection.
+    internal ActivityWrite? BeginEvent(string eventId, LogLevel level, string eventType)
+    {
+        if (string.Equals(eventType, "sync", StringComparison.OrdinalIgnoreCase) ||
+            !(_levels?.ShouldCollectDirect(eventId, level) ?? DefaultCollection.Policy.ShouldCollectDirect(eventId, level)))
+            return null;
+
+        var storedLevel = level switch
+        {
+            LogLevel.Trace => "trace",
+            LogLevel.Debug => "debug",
+            LogLevel.Information => "info",
+            LogLevel.Warning => "warn",
+            LogLevel.Error => "error",
+            LogLevel.Critical => "critical",
+            _ => throw new ArgumentOutOfRangeException(nameof(level))
+        };
+        return new ActivityWrite(this, storedLevel, eventType);
+    }
+
+    internal readonly struct ActivityWrite(ActivityRepository repository, string level, string eventType)
+    {
+        internal void Write(long? sourceId, string message, string? dataJson = null)
+            => repository.Insert(sourceId, level, eventType, message, dataJson, history: false);
+
+        internal void WriteData<T>(long? sourceId, string message, T data)
+            => Write(sourceId, message, JsonSerializer.Serialize(data));
     }
 
     public void Add(long? sourceId, string level, string eventType, string message, string? dataJson = null)
     {
         // Sync is the durable history contract, not a technical log-level filter.
-        if (_levels is not null && !string.Equals(eventType, "sync", StringComparison.OrdinalIgnoreCase) &&
+        var history = string.Equals(eventType, "sync", StringComparison.OrdinalIgnoreCase);
+        if (_levels is not null && !history &&
             !_levels.IsEnabled(Feedarr.Api.Services.RuntimeLogLevel.Parse(level))) return;
-        using var conn = _db.Open();
-        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        Insert(sourceId, level, eventType, message, dataJson, history);
+    }
 
-        conn.Execute(
-            """
-            INSERT INTO activity_log(source_id, level, event_type, message, data_json, created_at_ts)
-            VALUES (@sid, @level, @etype, @msg, @data, @ts);
-            """,
-            new { sid = sourceId, level, etype = eventType, msg = message, data = dataJson, ts = now }
-        );
+    private void Insert(long? sourceId, string level, string eventType, string message, string? dataJson, bool history)
+    {
+        int inserted;
+        try
+        {
+            using var conn = _db.Open();
+            inserted = conn.Execute(
+                """
+                INSERT INTO activity_log(source_id, level, event_type, message, data_json, created_at_ts)
+                VALUES (@sid, @level, @etype, @msg, @data, @ts);
+                """,
+                new { sid = sourceId, level, etype = eventType, msg = message, data = dataJson, ts = DateTimeOffset.UtcNow.ToUnixTimeSeconds() });
+        }
+        catch (Exception ex) when (!history && ex is (SqliteException or IOException or UnauthorizedAccessException))
+        {
+            ReportWriteFailure(ex);
+            return;
+        }
 
-        _signal.Notify("activity");
+        if (!history && inserted > 0) _signal.NotifyLogsChanged();
+    }
+
+    internal void ReportWriteFailure(Exception error)
+    {
+        var now = Environment.TickCount64;
+        var next = Volatile.Read(ref _nextWriteWarning);
+        if (now < next || Interlocked.CompareExchange(ref _nextWriteWarning, now + 60_000, next) != next)
+            return;
+
+        using var suppression = DiagnosticLogBuffer.Suppress();
+        try
+        {
+            _logger.LogError("Activity log storage unavailable. Log entries may be dropped. failureType={FailureType} sqliteCode={SqliteCode}",
+                error.GetType().Name, (error as SqliteException)?.SqliteErrorCode);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // A failing fallback sink must not turn a dropped log into a business failure.
+        }
     }
 
     // Only sync producers may mark proven technical events. Historical/unmarked
@@ -79,7 +160,7 @@ public sealed class ActivityRepository
         args.Add("lim", limit);
 
         if (string.Equals(scope, "logs", StringComparison.OrdinalIgnoreCase))
-            where.Add("(event_type IS NULL OR lower(event_type) <> 'sync')");
+            where.Add(LogsScope);
         else if (string.Equals(scope, "history", StringComparison.OrdinalIgnoreCase))
             where.Add("lower(event_type) = 'sync'");
 
@@ -125,7 +206,7 @@ public sealed class ActivityRepository
     public object ListLogsPage(int page = 1, int pageSize = 15, string? eventType = null, string? level = null, string? search = null)
     {
         pageSize = Math.Clamp(pageSize, 1, 200);
-        var where = new List<string> { "(event_type IS NULL OR lower(event_type) <> 'sync')" };
+        var where = new List<string> { LogsScope };
         var args = new DynamicParameters();
         if (!string.IsNullOrWhiteSpace(eventType))
         {
@@ -133,14 +214,15 @@ public sealed class ActivityRepository
         }
         if (!string.IsNullOrWhiteSpace(level))
         {
-            var aliases = Feedarr.Api.Services.RuntimeLogLevel.Parse(level) switch
+            var key = level.Trim().ToLowerInvariant();
+            var aliases = key switch
             {
-                Microsoft.Extensions.Logging.LogLevel.Information => new[] { "info", "information" },
-                Microsoft.Extensions.Logging.LogLevel.Warning => new[] { "warn", "warning" },
-                Microsoft.Extensions.Logging.LogLevel.Error => new[] { "error", "critical", "fatal" },
-                _ => new[] { level.Trim().ToLowerInvariant() }
+                _ when InfoLevels.Contains(key) => InfoLevels,
+                _ when WarnLevels.Contains(key) => WarnLevels,
+                _ when ErrorLevels.Contains(key) => ErrorLevels,
+                _ => new[] { key }
             };
-            where.Add("lower(level) IN @levels"); args.Add("levels", aliases);
+            where.Add($"{NormalizedLevel} IN @levels"); args.Add("levels", aliases);
         }
         if (!string.IsNullOrWhiteSpace(search))
         {
@@ -162,59 +244,43 @@ public sealed class ActivityRepository
             FROM activity_log WHERE {condition}
             ORDER BY created_at_ts DESC, id DESC LIMIT @limit OFFSET @offset
             """, args, transaction).ToList();
+        var watermark = ReadActivityWatermark(conn, transaction);
         transaction.Commit();
-        return new { items = rows.Select(MapToDynamic).ToList(), total, page = currentPage, pageSize };
+        return new { items = rows.Select(MapToDynamic).ToList(), total, page = currentPage, pageSize, activityGeneration = watermark.Generation, activityThroughId = watermark.Sequence };
     }
 
-    public void PurgeAll()
-    {
-        using var conn = _db.Open();
-        conn.Execute("DELETE FROM activity_log;");
-        _signal.Notify("activity");
-    }
+    public void PurgeAll() => PurgeEntries("all", null);
 
-    public void PurgeHistory()
-    {
-        using var conn = _db.Open();
-        conn.Execute(
-            "DELETE FROM activity_log WHERE lower(event_type) = lower(@etype);",
-            new { etype = "sync" }
-        );
-        _signal.Notify("activity");
-    }
+    public void PurgeHistory() => PurgeEntries("history", null);
 
-    public void PurgeLogs()
-    {
-        using var conn = _db.Open();
-        conn.Execute(
-            "DELETE FROM activity_log WHERE event_type IS NULL OR lower(event_type) <> lower(@etype);",
-            new { etype = "sync" }
-        );
-        _signal.Notify("activity");
-    }
+    public void PurgeLogs() => PurgeEntries("logs", null);
 
     public int PurgeOlderThan(int days, string? scope)
+        => PurgeEntries(scope?.Trim().ToLowerInvariant(), DateTimeOffset.UtcNow.AddDays(-Math.Max(1, days)).ToUnixTimeSeconds());
+
+    private int PurgeEntries(string? scope, long? cutoff)
     {
         using var conn = _db.Open();
-        var cutoff = DateTimeOffset.UtcNow.AddDays(-Math.Max(1, days)).ToUnixTimeSeconds();
-        var normalized = string.IsNullOrWhiteSpace(scope) ? "all" : scope.Trim().ToLowerInvariant();
+        var dateFilter = cutoff.HasValue ? "created_at_ts < @cutoff" : "1=1";
+        var args = new { cutoff };
+        if (scope == "history")
+            return conn.Execute($"DELETE FROM activity_log WHERE {dateFilter} AND lower(event_type) = 'sync';", args);
 
-        var where = "created_at_ts < @cutoff";
-        switch (normalized)
+        if (scope == "logs")
         {
-            case "history":
-                where += " AND lower(event_type) = lower(@etype)";
-                break;
-            case "logs":
-                where += " AND (event_type IS NULL OR lower(event_type) <> lower(@etype))";
-                break;
+            var logs = conn.Execute($"DELETE FROM activity_log WHERE {dateFilter} AND {LogsScope};", args);
+            if (logs > 0) _signal.NotifyLogsChanged();
+            return logs;
         }
 
-        var deleted = conn.Execute(
-            $"DELETE FROM activity_log WHERE {where};",
-            new { cutoff, etype = "sync" }
-        );
-        _signal.Notify("activity");
+        using var tx = conn.BeginTransaction();
+        var affectsLogs = conn.ExecuteScalar<bool>(
+            $"SELECT EXISTS(SELECT 1 FROM activity_log WHERE {dateFilter} AND {LogsScope});", args, tx);
+        var deleted = cutoff.HasValue
+            ? conn.Execute($"DELETE FROM activity_log WHERE {dateFilter};", args, tx)
+            : conn.Execute("DELETE FROM activity_log;", transaction: tx);
+        tx.Commit();
+        if (affectsLogs) _signal.NotifyLogsChanged();
         return deleted;
     }
 
@@ -226,85 +292,64 @@ public sealed class ActivityRepository
 
     public BadgeActivitySummary GetBadgeSummary(
         long sinceTs,
-        int limit,
         bool includeInfo,
         bool includeWarn,
         bool includeError,
         bool includeDebug = false,
-        bool includeTrace = false)
+        bool includeTrace = false,
+        long? sinceId = null,
+        string? generation = null)
     {
+        var levels = new List<string>();
+        if (includeInfo) levels.AddRange(InfoLevels);
+        if (includeWarn) levels.AddRange(WarnLevels);
+        if (includeError) levels.AddRange(ErrorLevels);
+        if (includeDebug) levels.Add("debug");
+        if (includeTrace) levels.Add("trace");
+
         using var conn = _db.Open();
-        var safeSinceTs = Math.Max(0L, sinceTs);
-        var safeLimit = Math.Clamp(limit <= 0 ? 200 : limit, 1, 500);
+        using var transaction = conn.BeginTransaction(deferred: true);
+        var watermark = ReadActivityWatermark(conn, transaction);
+        var throughId = Math.Max(0, sinceId ?? 0);
+        if (sinceId.HasValue)
+        {
+            if ((!string.IsNullOrEmpty(generation) && generation != watermark.Generation) || throughId > watermark.Sequence)
+                throughId = watermark.Sequence;
+            else if (string.IsNullOrEmpty(generation) && sinceTs > 0)
+                throughId = conn.ExecuteScalar<long>(
+                    $"SELECT COALESCE(MIN(id) - 1, @sequence) FROM activity_log WHERE {LogsScope} AND created_at_ts >= @sinceTs;",
+                    new { sinceTs, sequence = watermark.Sequence }, transaction);
+        }
 
-        var row = conn.QueryFirstOrDefault(
-            """
-            WITH latest AS (
-              SELECT
-                created_at_ts as createdAtTs,
-                LOWER(COALESCE(level, '')) as lvl
-              FROM activity_log
-              ORDER BY created_at_ts DESC
-              LIMIT @lim
-            )
+        var unreadBoundary = sinceId.HasValue ? "id > @throughId" : "created_at_ts > @sinceTs";
+        var summary = conn.QuerySingle<(long LastTs, long LatestId, int UnreadCount, int Severity)>(
+            $"""
             SELECT
-              COALESCE(MAX(createdAtTs), 0) as lastTs,
-              SUM(
-                CASE
-                  WHEN createdAtTs > @sinceTs
-                   AND (
-                     (@includeInfo = 1 AND lvl = 'info')
-                     OR (@includeWarn = 1 AND (lvl = 'warn' OR lvl = 'warning'))
-                     OR (@includeError = 1 AND lvl = 'error')
-                     OR (@includeDebug = 1 AND lvl = 'debug')
-                     OR (@includeTrace = 1 AND lvl = 'trace')
-                   )
-                  THEN 1
-                  ELSE 0
-                END
-              ) as unreadCount,
-              SUM(
-                CASE
-                  WHEN createdAtTs > @sinceTs
-                   AND @includeError = 1
-                   AND lvl = 'error'
-                  THEN 1
-                  ELSE 0
-                END
-              ) as unreadError,
-              SUM(
-                CASE
-                  WHEN createdAtTs > @sinceTs
-                   AND @includeWarn = 1
-                   AND (lvl = 'warn' OR lvl = 'warning')
-                  THEN 1
-                  ELSE 0
-                END
-              ) as unreadWarn
-            FROM latest;
+              COALESCE((SELECT MAX(created_at_ts) FROM activity_log WHERE {LogsScope}), 0),
+              COALESCE((SELECT MAX(id) FROM activity_log WHERE {LogsScope}), 0),
+              COUNT(*),
+              COALESCE(MAX(CASE
+                WHEN {NormalizedLevel} IN @errors THEN 2
+                WHEN {NormalizedLevel} IN @warnings THEN 1
+                ELSE 0
+              END), 0)
+            FROM activity_log
+            WHERE {unreadBoundary} AND {LogsScope} AND {NormalizedLevel} IN @levels;
             """,
-            new
-            {
-                lim = safeLimit,
-                sinceTs = safeSinceTs,
-                includeInfo = includeInfo ? 1 : 0,
-                includeWarn = includeWarn ? 1 : 0,
-                includeError = includeError ? 1 : 0,
-                includeDebug = includeDebug ? 1 : 0,
-                includeTrace = includeTrace ? 1 : 0
-            });
+            new { sinceTs = Math.Max(0L, sinceTs), throughId, levels, errors = ErrorLevels, warnings = WarnLevels }, transaction);
+        transaction.Commit();
 
-        if (row is null)
-            return new BadgeActivitySummary(0, 0, "info");
-
-        var lastTs = Convert.ToInt64(row.lastTs ?? 0L);
-        var unreadCount = Convert.ToInt32(row.unreadCount ?? 0);
-        var unreadError = Convert.ToInt32(row.unreadError ?? 0);
-        var unreadWarn = Convert.ToInt32(row.unreadWarn ?? 0);
-        var tone = unreadError > 0 ? "error" : unreadWarn > 0 ? "warn" : "info";
-
-        return new BadgeActivitySummary(lastTs, unreadCount, tone);
+        var tone = summary.Severity switch { 2 => "error", 1 => "warn", _ => "info" };
+        return new BadgeActivitySummary(summary.LastTs, summary.UnreadCount, tone, watermark.Generation, summary.LatestId, throughId, watermark.Sequence);
     }
+
+    private static (string Generation, long Sequence) ReadActivityWatermark(
+        System.Data.IDbConnection conn, System.Data.IDbTransaction transaction)
+        => conn.QuerySingle<(string, long)>(
+            """
+            SELECT generation, COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'activity_log'), 0)
+            FROM activity_log_generation;
+            """, transaction: transaction);
 
     public void Purge()
     {

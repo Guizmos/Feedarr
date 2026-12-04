@@ -29,6 +29,71 @@ public sealed class ActivityLogsTests : IDisposable
         => JsonSerializer.SerializeToElement(activity.ListLogsPage(page, size, type, level, query));
 
     [Fact]
+    public void IdCursorKeepsSameSecondEventsAndUsesUnfilteredPageWatermark()
+    {
+        using var conn = db.Open();
+        void Insert(string level, string type, long ts) => conn.Execute(
+            "INSERT INTO activity_log(level,event_type,message,created_at_ts) VALUES(@level,@type,'test',@ts)",
+            new { level, type, ts });
+
+        Insert("error", "source", 99);
+        Insert("warning", "source", 100);
+        Insert("error", "sync", 100);
+        var page = Page(type: "poster_fetch", query: "no display matches");
+        Assert.Equal(0, page.GetProperty("total").GetInt32());
+        var through = page.GetProperty("activityThroughId").GetInt64();
+        var generation = page.GetProperty("activityGeneration").GetString();
+        Assert.Equal(3, through);
+
+        Insert("error", "source", 100);
+        var migration = activity.GetBadgeSummary(100, false, true, true, sinceId: 0);
+        Assert.Equal(generation, migration.Generation);
+        Assert.Equal(1, migration.ThroughId);
+        Assert.Equal(2, migration.UnreadCount);
+        var next = activity.GetBadgeSummary(0, false, true, true, sinceId: through, generation: generation);
+        Assert.Equal(1, next.UnreadCount);
+        Assert.Equal("error", next.Tone);
+        Assert.Equal(4, next.LatestId);
+    }
+
+    [Fact]
+    public void IdCursorSurvivesPurgeAndRebasesAfterDatabaseReplacementOrSequenceRewind()
+    {
+        using var conn = db.Open();
+        void Insert() => conn.Execute(
+            "INSERT INTO activity_log(level,event_type,message,created_at_ts) VALUES('error','source','test',100)");
+        Insert();
+        var original = activity.GetBadgeSummary(0, false, true, true, sinceId: 0);
+        activity.PurgeLogs();
+        var afterPurge = activity.GetBadgeSummary(0, false, true, true, sinceId: original.LatestId, generation: original.Generation);
+        Assert.Equal(original.Generation, afterPurge.Generation);
+        Assert.Equal(original.LatestId, afterPurge.ThroughId);
+        Assert.Equal(0, afterPurge.LatestId);
+        Assert.Equal(0, afterPurge.UnreadCount);
+
+        Insert();
+        var afterInsert = activity.GetBadgeSummary(0, false, true, true, sinceId: original.LatestId, generation: original.Generation);
+        Assert.Equal(1, afterInsert.UnreadCount);
+        Assert.True(afterInsert.LatestId > original.LatestId);
+
+        conn.Execute("UPDATE activity_log_generation SET generation = lower(hex(randomblob(16)))");
+        var replaced = activity.GetBadgeSummary(0, false, true, true, sinceId: original.LatestId, generation: original.Generation);
+        Assert.NotEqual(original.Generation, replaced.Generation);
+        Assert.Equal(afterInsert.LatestId, replaced.ThroughId);
+        Assert.Equal(0, replaced.UnreadCount);
+
+        activity.PurgeLogs();
+        conn.Execute("UPDATE sqlite_sequence SET seq = 0 WHERE name = 'activity_log'");
+        Insert();
+        var rewind = activity.GetBadgeSummary(0, false, true, true, sinceId: replaced.ThroughId, generation: replaced.Generation);
+        Assert.Equal(1, rewind.ThroughId);
+        Assert.Equal(0, rewind.UnreadCount);
+        Insert();
+        var resumed = activity.GetBadgeSummary(0, false, true, true, sinceId: rewind.ThroughId, generation: rewind.Generation);
+        Assert.Equal(1, resumed.UnreadCount);
+    }
+
+    [Fact]
     public void PaginationIsStableScopedAndClampsAfterPurge()
     {
         using (var c = db.Open())
@@ -75,7 +140,7 @@ public sealed class ActivityLogsTests : IDisposable
         activity.Add(1, "info", "sync", "history preserved");
         Assert.Equal(1, Page().GetProperty("total").GetInt32());
         Assert.Single(activity.List(scope: "history"));
-        var restarted = new RuntimeLogLevel(); restarted.Apply(new SettingsRepository(db).GetLogging().MinimumLevel);
+        var restarted = new RuntimeLogLevel(); restarted.Configure(new SettingsRepository(db).GetLogging());
         Assert.False(restarted.IsEnabled(LogLevel.Warning)); Assert.True(restarted.IsEnabled(LogLevel.Error));
         Assert.IsType<OkObjectResult>(controller.Put(new() { MinimumLevel = "Trace" }));
         activity.Add(null, "debug", "provider", "debug enabled");
@@ -90,9 +155,9 @@ public sealed class ActivityLogsTests : IDisposable
             .AddFilter("Microsoft", LogLevel.Warning).AddFilter("Feedarr", level => levels.IsEnabled(level)));
         var app = factory.CreateLogger("Feedarr.Api.Provider"); var framework = factory.CreateLogger("Microsoft.AspNetCore");
         Assert.False(app.IsEnabled(LogLevel.Debug));
-        levels.Apply("Debug"); Assert.True(app.IsEnabled(LogLevel.Debug)); Assert.False(app.IsEnabled(LogLevel.Trace));
+        levels.Configure(new LoggingSettings { MinimumLevel = "Debug" }); Assert.True(app.IsEnabled(LogLevel.Debug)); Assert.False(app.IsEnabled(LogLevel.Trace));
         Assert.False(framework.IsEnabled(LogLevel.Information));
-        levels.Apply("Error"); Assert.False(app.IsEnabled(LogLevel.Warning)); Assert.True(app.IsEnabled(LogLevel.Error));
+        levels.Configure(new LoggingSettings { MinimumLevel = "Error" }); Assert.False(app.IsEnabled(LogLevel.Warning)); Assert.True(app.IsEnabled(LogLevel.Error));
     }
     public void Dispose() { Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools(); Directory.Delete(root, true); }
     private sealed class EnabledLogger : ILogger

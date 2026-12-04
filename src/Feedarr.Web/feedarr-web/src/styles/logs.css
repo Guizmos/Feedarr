@@ -137,8 +137,10 @@
 .logs-results, .logs-table, .logs-json, .logs-detail-modal .modal-body {
   scrollbar-width: thin;
   scrollbar-color: var(--scrollbar-thumb, var(--muted)) transparent;
-  overscroll-behavior: contain;
 }
+/* Keep horizontal containment on the table while vertical gestures reach .content. */
+.logs-table { overscroll-behavior-x: contain; }
+.logs-json, .logs-detail-modal .modal-body { overscroll-behavior: contain; }
 .logs-results::-webkit-scrollbar, .logs-table::-webkit-scrollbar, .logs-json::-webkit-scrollbar, .logs-detail-modal .modal-body::-webkit-scrollbar { width: 8px; height: 8px; }
 .logs-results::-webkit-scrollbar-track, .logs-table::-webkit-scrollbar-track, .logs-json::-webkit-scrollbar-track, .logs-detail-modal .modal-body::-webkit-scrollbar-track { background: transparent; }
 .logs-results::-webkit-scrollbar-thumb, .logs-table::-webkit-scrollbar-thumb, .logs-json::-webkit-scrollbar-thumb, .logs-detail-modal .modal-body::-webkit-scrollbar-thumb { background: var(--scrollbar-thumb, var(--muted)); border-radius: var(--radius); }

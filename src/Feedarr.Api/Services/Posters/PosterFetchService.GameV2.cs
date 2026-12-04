@@ -52,7 +52,13 @@ public sealed partial class PosterFetchService
             string errorCategory = "business_abstention", string exceptionType = "none", bool persist = true)
         {
             Record(diagnosticReason ?? reason, errorCategory, exceptionType, persist);
-            return new(false, status, new { error = "matching_v2_abstained", reason }, sourceId) { Retryable = rawgHttpStatus is not (400 or 401 or 403) && rawgFailureReason != "rawg_quota_exhausted" };
+            return new(false, status, new { error = "matching_v2_abstained", reason }, sourceId)
+            {
+                Retryable = rawgHttpStatus is not (400 or 401 or 403) && rawgFailureReason != "rawg_quota_exhausted",
+                FailureLogLevel = rawgHttpStatus is 400 or 401 or 403 || reason == "game_provider_not_configured" ||
+                    errorCategory == "publication_error" ? LogLevel.Error
+                    : rawgFailureReason == "rawg_quota_exhausted" ? LogLevel.Warning : null
+            };
         }
         try
         {

@@ -1,3 +1,4 @@
+import { useOptionalBadgeStore } from "../badges/useBadgeStore.js";
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { useSubbarSetter } from "../layout/useSubbar.js";
 import SubAction from "../ui/SubAction.jsx";
@@ -12,9 +13,9 @@ import { getIndexerClass } from "./library/utils/helpers.js";
 import { getActiveUiLanguage } from "../app/locale.js";
 import { tr } from "../app/uiText.js";
 import { copyLogDetails, formatLogDisplay, normalizeLogLevel, parseLogData } from "./activity/logDetails.js";
-import SettingsLogging from "./settings/SettingsLogging.jsx";
+import LogsOptionsModal from "./activity/LogsOptionsModal.jsx";
 import useLoggingSettings, {
-  formatDiagnosticTime, logLevelLabel, refreshLoggingSettings, saveMinimumLogLevel,
+  formatDiagnosticTime, logLevelLabel, refreshLoggingSettings,
 } from "./settings/hooks/useLoggingSettings.js";
 import "../styles/logs.css";
 
@@ -29,26 +30,22 @@ function LogsHeader({ refresh, loading, clearDisabled, onClear, eventType, onEve
   const setContent = useSubbarSetter();
   const status = useLoggingSettings();
   const [open, setOpen] = useState(false);
-  const [draft, setDraft] = useState(null);
-  const [error, setError] = useState("");
   const optionsButton = useRef(null);
   const permanent = status.data?.minimumLevel;
-  const level = draft ?? permanent;
-  const dirty = !!permanent && level !== permanent;
 
   useEffect(() => { void refreshLoggingSettings(); }, []);
   const close = useCallback(() => {
     setOpen(false);
-    optionsButton.current?.focus();
+    requestAnimationFrame(() => {
+      const button = optionsButton.current;
+      (button?.isConnected ? button : document.querySelector('.subaction[aria-haspopup="dialog"]'))?.focus();
+    });
   }, []);
 
   const openOptions = useCallback(event => {
     optionsButton.current = event.currentTarget;
-    setDraft(null);
-    setError("");
-    if (status.error) void refreshLoggingSettings();
     setOpen(true);
-  }, [status.error]);
+  }, []);
 
   useEffect(() => {
     setContent(<>
@@ -67,17 +64,6 @@ function LogsHeader({ refresh, loading, clearDisabled, onClear, eventType, onEve
     return () => setContent(null);
   }, [setContent, refresh, loading, openOptions, open, onClear, clearDisabled, eventType, onEventTypeChange, levelFilter, onLevelFilterChange]);
 
-  async function save() {
-    setError("");
-    try {
-      await saveMinimumLogLevel(level);
-      setDraft(null);
-    } catch (failure) {
-      setError(failure.message || tr("Enregistrement impossible.", "Could not save logging settings."));
-    }
-  }
-
-  const optionsTitle = tr("Options des logs", "Log options");
   return <>
     <div className="pagehead logs-pagehead">
       <div>
@@ -91,10 +77,7 @@ function LogsHeader({ refresh, loading, clearDisabled, onClear, eventType, onEve
         </div>
       </div>
     </div>
-    <Modal open={open} title={optionsTitle} ariaLabel={optionsTitle} onClose={close} closeDisabled={status.busy} width={600}
-      modalClassName="logs-options-modal">
-      <SettingsLogging settings={{ status, level, dirty, error, onChange: value => { setDraft(value); setError(""); } }} onApply={save} />
-    </Modal>
+    {open && <LogsOptionsModal onClose={close} busy={status.busy} />}
   </>;
 }
 
@@ -127,6 +110,28 @@ export default function Activity() {
   const changeEventType = useCallback(event => { setEventType(event.target.value); setPage(1); }, []);
   const changeLevel = useCallback(event => { setLevel(event.target.value); setPage(1); }, []);
 
+  const { acknowledgeLogs, captureLogsSeen, logsGeneration, latestLogId, refresh: refreshBadges, sseConnected } = useOptionalBadgeStore() ?? {};
+  const reloadLogs = useCallback(() => setRefreshKey(value => value + 1), []);
+  const lastReloadHint = useRef("");
+
+  useEffect(() => {
+    if (!acknowledgeLogs) return undefined;
+    function onVisibilityChange() {
+      if (document.visibilityState === "visible") reloadLogs();
+    }
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", onVisibilityChange);
+  }, [acknowledgeLogs, reloadLogs]);
+
+  useEffect(() => {
+    if (!logsGeneration || !result.activityGeneration || document.visibilityState !== "visible") return;
+    if (logsGeneration === result.activityGeneration && latestLogId <= result.activityThroughId) return;
+    const hint = `${logsGeneration}:${latestLogId}`;
+    if (lastReloadHint.current === hint) return;
+    lastReloadHint.current = hint;
+    reloadLogs();
+  }, [latestLogId, logsGeneration, reloadLogs, result.activityGeneration, result.activityThroughId]);
+
   const previousSearch = useRef(search);
   useEffect(() => {
     try { window.sessionStorage.setItem("feedarr.logs.page", String(page)); window.sessionStorage.setItem("feedarr.logs.pageSize", String(pageSize)); } catch { /* Storage may be disabled. */ }
@@ -139,18 +144,22 @@ export default function Activity() {
   }, [search]);
   useEffect(() => {
     const controller = new AbortController();
+    const requestedLogsSeen = captureLogsSeen?.();
     setLoading(true); setErr("");
     const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize), scope: "logs" });
     if (eventType) params.set("eventType", eventType);
     if (level) params.set("level", level);
     if (query) params.set("search", query);
     apiGet(`/api/activity/logs?${params}`, { signal: controller.signal }).then(data => {
-      if (!controller.signal.aborted) setResult(data);
+      if (!controller.signal.aborted) {
+        setResult(data);
+        acknowledgeLogs?.(data, requestedLogsSeen);
+      }
     }).catch(error => {
       if (!controller.signal.aborted) setErr(error.message || tr("Logs indisponibles", "Logs unavailable"));
     }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [page, pageSize, eventType, level, query, refreshKey]);
+  }, [acknowledgeLogs, captureLogsSeen, page, pageSize, eventType, level, query, refreshKey]);
   useEffect(() => {
     const controller = new AbortController();
     apiGet("/api/sources", { signal: controller.signal }).then(rows => {
@@ -179,6 +188,7 @@ export default function Activity() {
     try {
       await apiPost("/api/activity/purge?scope=logs", {});
       closeDetails(); setPurgeOpen(false); setPage(1); refresh();
+      if (!sseConnected) void refreshBadges?.();
     } catch (error) { setErr(error.message || tr("Échec de la purge", "Could not clear logs")); }
     finally { setPurgeLoading(false); }
   }
@@ -250,7 +260,17 @@ export default function Activity() {
       </div>}
     </Modal>
     <Modal open={purgeOpen} title={tr("Effacer les logs", "Clear logs")} onClose={() => setPurgeOpen(false)} closeDisabled={purgeLoading} width={520}>
-      <p>{tr("Confirmer la purge des logs. Cette action est définitive ; l’historique sera conservé.", "Confirm log purge. This is permanent; history will be preserved.")}</p><div className="logs-detail-actions"><button className="btn" type="button" onClick={() => setPurgeOpen(false)} disabled={purgeLoading}>{tr("Annuler", "Cancel")}</button><button className="btn btn-accent" type="button" onClick={purgeLogs} disabled={purgeLoading}>{purgeLoading ? tr("Suppression…", "Deleting…") : tr("Confirmer", "Confirm")}</button></div>
+      <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+        <div className="muted">{tr("Confirmer la purge des logs. Cette action est définitive ; l’historique sera conservé.", "Confirm log purge. This is permanent; history will be preserved.")}</div>
+        <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+          <button className="btn" type="button" onClick={() => setPurgeOpen(false)} disabled={purgeLoading}>
+            {tr("Annuler", "Cancel")}
+          </button>
+          <button className="btn btn-accent" type="button" onClick={purgeLogs} disabled={purgeLoading}>
+            {purgeLoading ? tr("Suppression…", "Deleting…") : tr("Confirmer", "Confirm")}
+          </button>
+        </div>
+      </div>
     </Modal>
   </div></ErrorBoundary>;
 }

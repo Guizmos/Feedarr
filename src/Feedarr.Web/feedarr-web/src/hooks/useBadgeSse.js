@@ -218,7 +218,7 @@ export function canUseBadgeSseEnvironment(
  * Manages the EventSource connection to `/api/badges/stream`.
  *
  * - Opens once on mount, never recreated.
- * - Closes on error (SSE will reconnect via polling instead).
+ * - Reconnects after errors with bounded backoff.
  * - Fires `refreshRef.current()` on `ready` events and coalesces `badge` /
  *   `badges-changed` bursts through `createBadgeSseRefreshScheduler`.
  *

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import React, { act } from 'react';
 import { build } from 'esbuild';
 import { createRequire } from 'node:module';
+import { readFile } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createDomEnvironment } from '../test/domEnvironment.mjs';
 const require = createRequire(import.meta.url);
@@ -14,7 +15,12 @@ const result = await build({
     b.onResolve({ filter: /^(?:react(?:$|[-/])|react-router-dom$|lucide-react$)/ }, args => ({ path: pathToFileURL(require.resolve(args.path)).href, external: true }));
     b.onLoad({ filter: /\/auth\/AuthGate\.jsx$/ }, () => ({ contents: `import React from 'react'; import {Outlet} from 'react-router-dom'; export default function Gate(){return <Outlet/>}`, loader: 'jsx' }));
     b.onLoad({ filter: /\/layout\/Shell\.jsx$/ }, () => ({ contents: `import React,{useState} from 'react'; import {Outlet} from 'react-router-dom'; import Sidebar from './Sidebar.jsx'; import {SubbarProvider} from './SubbarContext.jsx'; import {useSubbar} from './useSubbar.js'; function Actions(){return useSubbar().content} export default function Shell(){const [open,setOpen]=useState(true);return <SubbarProvider><div data-mobile-open={open}><Sidebar onNavigate={()=>setOpen(false)}/><Actions/><Outlet/></div></SubbarProvider>}`, loader: 'jsx' }));
-    b.onLoad({ filter: /\/hooks\/useBadges\.js$/ }, () => ({ contents: `export default function useBadges(){return {activity:3, activityTone:'warn', releases:2, isUpdateAvailable:true, system:'warn'}}`, loader: 'js' }));
+    b.onLoad({ filter: /\/badges\/useBadgeStore\.js$/ }, async ({ path }) => ({
+      contents: (await readFile(path, "utf8")).replace(
+        "return useContext(BadgeStoreContext);", "return { activity: 3, activityTone: 'warn', releases: 2, isUpdateAvailable: true, system: 'warn' };"
+      ),
+      loader: "js",
+    }));
     b.onLoad({ filter: /\/hooks\/useTasks\.js$/ }, () => ({ contents: `export default function useTasks(){return []}`, loader: 'js' }));
     // Real routes, Sidebar and Appearance form; unrelated pages are lightweight destinations.
     b.onLoad({ filter: /\/pages\/(Library|TopReleases|Activity|History|Indexers|Providers|Login)\.jsx$|\/pages\/system\/System(StatisticsPage|Indexers|Updates)\.jsx$/ }, () => ({ contents: `import React from 'react'; export default function Destination(){return <h1>Destination</h1>}`, loader: 'jsx' }));

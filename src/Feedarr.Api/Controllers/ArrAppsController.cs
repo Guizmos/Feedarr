@@ -138,7 +138,8 @@ public sealed class ArrAppsController : ControllerBase
             dto.SearchForMovie ?? true
         );
 
-        _activity.Add(null, "info", "arr", $"Arr app added: {dto.Name ?? type} ({type})",
+        _activity.BeginEvent("arr.application.created", LogLevel.Information, "arr")
+            ?.Write(null, $"Arr app added: {dto.Name ?? type} ({type})",
             dataJson: $"{{\"appId\":{id},\"type\":\"{type}\"}}");
 
         // Trigger initial sync for supported app types
@@ -151,7 +152,8 @@ public sealed class ArrAppsController : ControllerBase
             catch (Exception ex) when (!SsrfBlockedException.IsBlocked(ex))
             {
                 _log.LogWarning(ex, "Initial Arr sync failed after app creation for appId={AppId}", id);
-                _activity.Add(null, "warn", "arr", "Arr app created but initial sync failed",
+                _activity.BeginEvent("arr.library.sync_failed", LogLevel.Warning, "arr")
+                    ?.Write(null, "Arr app created but initial sync failed",
                     dataJson: $"{{\"appId\":{id},\"type\":\"{type}\"}}");
             }
         }
@@ -198,7 +200,8 @@ public sealed class ArrAppsController : ControllerBase
 
         if (!ok) return NotFound(new { error = "app not found" });
 
-        _activity.Add(null, "info", "arr", $"Arr app updated: {dto.Name ?? current.Name ?? current.Type}",
+        _activity.BeginEvent("arr.application.updated", LogLevel.Information, "arr")
+            ?.Write(null, $"Arr app updated: {dto.Name ?? current.Name ?? current.Type}",
             dataJson: $"{{\"appId\":{id}}}");
 
         var updated = _repo.Get(id);
@@ -215,7 +218,8 @@ public sealed class ArrAppsController : ControllerBase
         var rows = _repo.Delete(id);
         if (rows == 0) return NotFound(new { error = "app not found" });
 
-        _activity.Add(null, "info", "arr", $"Arr app deleted: {app.Name ?? app.Type}",
+        _activity.BeginEvent("arr.application.deleted", LogLevel.Information, "arr")
+            ?.Write(null, $"Arr app deleted: {app.Name ?? app.Type}",
             dataJson: $"{{\"appId\":{id}}}");
 
         return NoContent();
@@ -231,8 +235,8 @@ public sealed class ArrAppsController : ControllerBase
         var ok = _repo.SetEnabled(id, dto.Enabled);
         if (!ok) return NotFound(new { error = "app not found" });
 
-        _activity.Add(null, "info", "arr",
-            dto.Enabled ? "Arr app enabled" : "Arr app disabled",
+        _activity.BeginEvent("arr.application.updated", LogLevel.Information, "arr")
+            ?.Write(null, dto.Enabled ? "Arr app enabled" : "Arr app disabled",
             dataJson: $"{{\"appId\":{id},\"enabled\":{(dto.Enabled ? "true" : "false")}}}");
 
         // Trigger sync when app is enabled
@@ -245,7 +249,8 @@ public sealed class ArrAppsController : ControllerBase
             catch (Exception ex) when (!SsrfBlockedException.IsBlocked(ex))
             {
                 _log.LogWarning(ex, "Arr sync failed after enabling appId={AppId}", id);
-                _activity.Add(null, "warn", "arr", "Arr app enabled but sync failed",
+                _activity.BeginEvent("arr.library.sync_failed", LogLevel.Warning, "arr")
+                    ?.Write(null, "Arr app enabled but sync failed",
                     dataJson: $"{{\"appId\":{id}}}");
             }
         }
@@ -260,7 +265,8 @@ public sealed class ArrAppsController : ControllerBase
         var ok = _repo.SetDefault(id);
         if (!ok) return NotFound(new { error = "app not found" });
 
-        _activity.Add(null, "info", "arr", "Arr app set as default",
+        _activity.BeginEvent("arr.application.updated", LogLevel.Information, "arr")
+            ?.Write(null, "Arr app set as default",
             dataJson: $"{{\"appId\":{id}}}");
 
         return Ok(new { id, isDefault = true });

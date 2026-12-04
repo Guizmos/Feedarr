@@ -76,13 +76,6 @@ public sealed class AntiCsrfOriginMiddleware
                 await _next(context).ConfigureAwait(false);                return;
             }
 
-            log.LogWarning(
-                "Cross-site blocked: Origin={Origin}, Scheme={Scheme}, Host={Host}, XFP={XFP}, XFH={XFH}",
-                origin,
-                context.Request.Scheme,
-                context.Request.Host,
-                context.Request.Headers["X-Forwarded-Proto"].ToString(),
-                context.Request.Headers["X-Forwarded-Host"].ToString());
             await RejectAsync(context, log, "origin_not_allowed", origin).ConfigureAwait(false);            return;
         }
 
@@ -112,11 +105,10 @@ public sealed class AntiCsrfOriginMiddleware
     private static Task RejectAsync(HttpContext context, ILogger log, string reason, string? candidate)
     {
         log.LogWarning(
-            "Unsafe request blocked by CSRF/origin guard: method={Method} path={Path} reason={Reason} candidate={Candidate}",
+            "Unsafe request blocked by CSRF/origin guard: method={Method} reason={Reason} candidateHost={CandidateHost}",
             context.Request.Method,
-            context.Request.Path.Value ?? "/",
             reason,
-            string.IsNullOrWhiteSpace(candidate) ? "-" : candidate);
+            SensitiveUrlSanitizer.HostForLog(candidate));
 
         context.Response.StatusCode = StatusCodes.Status403Forbidden;
         context.Response.ContentType = "application/json";

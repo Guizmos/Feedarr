@@ -12,9 +12,11 @@ import { useEffect, useRef } from "react";
  * @param {number}     intervalMs  Polling interval in milliseconds.
  * @param {boolean}    [enabled=true]  Set to false to disable polling entirely.
  */
-export default function usePolling(fn, intervalMs, enabled = true) {
+export default function usePolling(fn, intervalMs, enabled = true, onResume = fn) {
   const fnRef = useRef(fn);
   fnRef.current = fn;
+  const onResumeRef = useRef(onResume);
+  onResumeRef.current = onResume;
 
   useEffect(() => {
     if (!enabled || typeof window === "undefined") return undefined;
@@ -39,7 +41,7 @@ export default function usePolling(fn, intervalMs, enabled = true) {
         clearTimer();
       } else {
         // Tab became visible: fire immediately then restart the interval
-        fnRef.current();
+        onResumeRef.current();
         clearTimer();
         schedule();
       }

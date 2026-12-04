@@ -32,6 +32,86 @@ public sealed class DiagnosticLoggingTests : IDisposable
     private const string Torznab = "Feedarr.Api.Services.Torznab.TorznabClient";
     private static KeyValuePair<string, object?>[] State(int id = 1) => [new("{OriginalFormat}", "Torznab category {CategoryId} returned 0 items"), new("CategoryId", id)];
     [Fact]
+    public void NewBindingsProjectOnlyDeclaredIntegralFieldsAfterOptIn()
+    {
+        var runtime = new RuntimeLogLevel(clock);
+        var buffer = new DiagnosticLogBuffer(clock);
+        var scope = new LoggerExternalScopeProvider();
+        using var withSecretScope = scope.Push(new[] { new KeyValuePair<string, object?>("CorrelationId", "fake-secret") });
+        var catalog = DiagnosticEventCatalog.ReadCatalog().ToDictionary(item => item.Id);
+        var bindings = DiagnosticEventCatalog.AuthorizedTemplates
+            .Select(pair => (pair, entry: DiagnosticEventCatalog.Find(pair.Category, pair.Template)!))
+            .Where(item => !item.entry.NumericFields.IsDefault).ToArray();
+        Assert.Equal(20, bindings.Length);
+
+        foreach (var (pair, entry) in bindings)
+        {
+            var id = Assert.Single(entry.EventIds);
+            var level = RuntimeLogLevel.Parse(Assert.Single(catalog[id].Levels));
+            KeyValuePair<string, object?>[] state =
+            [
+                new("{OriginalFormat}", pair.Template), new("Host", "https://user:fake-secret@test"),
+                new("Title", "fake-secret"), new("Body", "{\"token\":\"fake-secret\"}"), new("Year", 2026),
+                .. entry.NumericFields.Select(field => new KeyValuePair<string, object?>(field, 42L))
+            ];
+            runtime.Configure(new() { MinimumLevel = "Trace" });
+            buffer.Capture(pair.Category, level, state, null, scope, runtime);
+            Assert.False(buffer.Reader.TryRead(out _));
+
+            runtime.Configure(new() { MinimumLevel = "Trace", Events = new() { [id] = true } });
+            buffer.Capture(pair.Category, level, state, new Exception("fake-secret"), scope, runtime);
+            Assert.True(buffer.Reader.TryRead(out var row));
+            Assert.Equal(entry.Summary, row.Message);
+            Assert.DoesNotContain("fake-secret", row.Data);
+            using var json = JsonDocument.Parse(row.Data);
+            var fields = json.RootElement.GetProperty("fields").EnumerateObject().ToArray();
+            Assert.Equal(entry.NumericFields.Order(), fields.Select(field => field.Name).Order());
+            Assert.All(fields, field => Assert.Equal(42L, field.Value.GetInt64()));
+            buffer.Capture(pair.Category, level, state, new Exception("different-secret"), scope, runtime);
+            Assert.False(buffer.Reader.TryRead(out _));
+        }
+    }
+
+    [Fact]
+    public void OptInBurstIsBoundedAndOnlyCommittedRowsNotifyAndCountInBadges()
+    {
+        var signal = new BadgeSignal();
+        var repository = new ActivityRepository(Database(), signal);
+        var runtime = new RuntimeLogLevel(clock);
+        const string template = "Torznab HTTP {StatusCode} operation={Operation} host={Host} correlationId={CorrelationId}";
+        var buffer = new DiagnosticLogBuffer(clock);
+        using var provider = new ActivityDiagnosticLoggerProvider(buffer, runtime);
+        var logger = provider.CreateLogger(Torznab);
+        logger.LogWarning(template, 503, "fetch", "fake-secret", "fake-secret");
+        Assert.False(buffer.Reader.TryRead(out _));
+        Assert.Equal(0, signal.LogsRevision);
+
+        runtime.Configure(new() { Events = new() { ["indexer.request.http_failed"] = true } });
+        var stopwatch = Stopwatch.StartNew();
+        for (var i = 0; i < 10_000; i++) logger.LogWarning(template, i, "fetch", "fake-secret", "fake-secret");
+        var burst = stopwatch.Elapsed;
+        Assert.Equal(9_980, buffer.Dropped);
+        for (var second = 1; second <= 13; second++)
+        {
+            clock.Now = clock.Now.AddSeconds(1);
+            for (var i = 0; i < 20; i++) logger.LogWarning(template, second * 20 + i, "fetch", "fake-secret", "fake-secret");
+        }
+        Assert.Equal(DiagnosticLogBuffer.Capacity, buffer.Reader.Count);
+        Assert.Equal(0, signal.LogsRevision);
+        Assert.Equal(0, repository.GetBadgeSummary(0, true, true, true).UnreadCount);
+        var batch = new List<DiagnosticRecord>();
+        while (batch.Count < 50 && buffer.Reader.TryRead(out var row)) batch.Add(row);
+        stopwatch.Restart();
+        repository.WriteDiagnostics(batch, clock.Now.ToUnixTimeSeconds());
+        var write = stopwatch.Elapsed;
+        Assert.Equal(1, signal.LogsRevision);
+        var badge = repository.GetBadgeSummary(0, true, true, true);
+        Assert.Equal(50, badge.UnreadCount);
+        Assert.Equal("warn", badge.Tone);
+        Console.WriteLine($"L6 synthetic: 10,000 candidates in {burst.TotalMilliseconds:F1} ms; 20 admitted/s, queue 256; 50 inserts in {write.TotalMilliseconds:F1} ms, 1 signal.");
+    }
+
+    [Fact]
     public void TemporaryLevelExpiresAcrossRestartWithoutExtendingOnGetAndPreservesPermanentChanges()
     {
         var db = Database(); var settings = new SettingsRepository(db); var levels = new RuntimeLogLevel(clock);
@@ -47,7 +127,9 @@ public sealed class DiagnosticLoggingTests : IDisposable
         Assert.Equal(deadline, settings.GetLogging().DiagnosticExpiresAt);
         var restarted = new RuntimeLogLevel(clock); restarted.Configure(new SettingsRepository(db).GetLogging());
         Assert.True(restarted.IsEnabled(LogLevel.Trace, Torznab));
-        api.Put(new() { MinimumLevel = "Warning", DiagnosticLevel = "Trace", DiagnosticExpiresAt = clock.Now.AddDays(1) });
+        api.Put(JsonSerializer.Deserialize<LoggingSettingsController.LoggingUpdate>(
+            """{"minimumLevel":"Warning","diagnosticLevel":"Trace","diagnosticExpiresAt":"2040-01-01T00:00:00Z"}""",
+            new JsonSerializerOptions(JsonSerializerDefaults.Web))!);
         Assert.Equal(deadline, settings.GetLogging().DiagnosticExpiresAt);
         clock.Now = clock.Now.AddMinutes(9);
         restarted.Configure(settings.GetLogging());
@@ -59,10 +141,10 @@ public sealed class DiagnosticLoggingTests : IDisposable
     [Fact]
     public void ProviderUsesStrictTemplatesDoesNotFormatSecretsAndDeduplicates()
     {
-        var buffer = new DiagnosticLogBuffer(clock); var levels = new RuntimeLogLevel(clock); levels.Apply("Trace");
+        var buffer = new DiagnosticLogBuffer(clock); var levels = new RuntimeLogLevel(clock); levels.Configure(new LoggingSettings { MinimumLevel = "Trace" });
         using var provider = new ActivityDiagnosticLoggerProvider(buffer, levels);
         var logger = provider.CreateLogger(Torznab);
-        var state = new KeyValuePair<string, object?>[] { new("{OriginalFormat}", "Torznab fetch url={Url} mode={Mode}"), new("Url", "https://user:password@test/?apikey=secret"), new("Mode", "query"), new("Authorization", "Bearer secret"), new("Title", "private title") };
+        var state = new KeyValuePair<string, object?>[] { new("{OriginalFormat}", "Torznab fetch host={Host} mode={Mode}"), new("Url", "https://user:password@test/?apikey=secret"), new("Mode", "query"), new("Authorization", "Bearer secret"), new("Title", "private title") };
         for (var i = 0; i < 2; i++) logger.Log(LogLevel.Debug, 0, state, new Exception("secret exception body"), (_, _) => throw new Exception("formatter must never run"));
         Assert.True(buffer.Reader.TryRead(out var row));
         Assert.DoesNotContain("secret", row.Data); Assert.DoesNotContain("private", row.Data); Assert.DoesNotContain("password", row.Data);

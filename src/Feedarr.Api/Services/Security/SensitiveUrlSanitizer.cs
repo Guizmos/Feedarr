@@ -20,6 +20,11 @@ public static class SensitiveUrlSanitizer
         "signature"
     };
 
+    public static string HostForLog(string? url)
+        => Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https"
+            ? uri.IdnHost
+            : "unknown";
+
     public static string Sanitize(string url)
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))

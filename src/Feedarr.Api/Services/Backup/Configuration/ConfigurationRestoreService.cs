@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Dapper;
 using Feedarr.Api.Data;
+using Feedarr.Api.Data.Repositories;
 using Feedarr.Api.Models.Settings;
 using Feedarr.Api.Services.ExternalProviders;
 using Feedarr.Api.Services.Security;
@@ -13,7 +14,8 @@ namespace Feedarr.Api.Services.Backup.Configuration;
 // A preview is read-only. Apply uses one transaction; nothing is staged on disk.
 public sealed class ConfigurationRestoreService(Db db, ConfigurationArchiveService archives,
     IApiKeyProtectionService protection, ExternalProviderRegistry registry,
-    BackupExecutionCoordinator coordinator, IMemoryCache cache, OutboundDestinationPolicy outboundPolicy)
+    BackupExecutionCoordinator coordinator, IMemoryCache cache, OutboundDestinationPolicy outboundPolicy,
+    BadgeSignal? badgeSignal = null)
 {
     internal Action<string>? FaultPoint { get; set; }
     private bool _restartRequired;
@@ -44,10 +46,14 @@ public sealed class ConfigurationRestoreService(Db db, ConfigurationArchiveServi
                 next.ProviderRateLimitMode == "manual" && !JsonNode.DeepEquals(JsonSerializer.SerializeToNode(previous.ProviderConcurrencyManual), JsonSerializer.SerializeToNode(next.ProviderConcurrencyManual));
             restart |= IgdbCredentialsChanged(c, tx, read.Configuration);
             ProtectSecrets(read.Configuration);
-            token.ThrowIfCancellationRequested(); Apply(c, tx, read.Configuration, plan);
+            var previousUi = ConfigurationRestorePlanner.Setting(c, tx, "ui", UiSettings.BuildDefaults());
+            var nextUi = read.Configuration.Settings["ui"].Deserialize<UiSettings>(ConfigurationSchema.Json)!;
+            token.ThrowIfCancellationRequested(); Apply(c, tx, read.Configuration, plan, previousUi.OnboardingDone);
             FaultPoint?.Invoke("before-commit"); token.ThrowIfCancellationRequested();
             var providerIds = c.Query<long>("SELECT id FROM providers", transaction: tx).ToArray();
             tx.Commit();
+            if (SettingsRepository.LogsBadgePreferences(previousUi) != SettingsRepository.LogsBadgePreferences(nextUi))
+                badgeSignal?.NotifyLogsChanged();
             _restartRequired |= restart;
             // Category/discovery caches already bind their keys to connection fingerprints.
             foreach (var id in providerIds) cache.Remove($"provider:indexers:{id}");
@@ -69,10 +75,9 @@ public sealed class ConfigurationRestoreService(Db db, ConfigurationArchiveServi
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException or FormatException) { return true; }
     }
-    private void Apply(SqliteConnection c, SqliteTransaction tx, ConfigurationDocument model, ConfigurationRestorePlan plan)
+    private void Apply(SqliteConnection c, SqliteTransaction tx, ConfigurationDocument model, ConfigurationRestorePlan plan, bool wasComplete)
     {
         var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        var wasComplete = ConfigurationRestorePlanner.Setting(c, tx, "ui", new UiSettings()).OnboardingDone;
         // Keep every historical row, even when it currently has no releases.
         // No deletes on tables owning cascade relationships are ever issued.
         c.Execute("UPDATE providers SET enabled=0; UPDATE sources SET enabled=0; UPDATE arr_applications SET is_enabled=0,is_default=0; UPDATE external_provider_instances SET enabled=0;", transaction: tx);

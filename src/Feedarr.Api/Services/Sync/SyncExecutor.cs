@@ -65,11 +65,11 @@ public sealed class SyncExecutor : ISyncExecutor
 
             var sw = Stopwatch.StartNew();
             _log.LogInformation(
-                "{Prefix} RSS fetch start [{Name}] correlationId={CorrelationId} url={Url} limit={Limit}",
+                "{Prefix} RSS fetch start [{Name}] correlationId={CorrelationId} host={Host} limit={Limit}",
                 prefix,
                 name,
                 plan.Telemetry.CorrelationId,
-                SensitiveUrlSanitizer.Sanitize(url),
+                SensitiveUrlSanitizer.HostForLog(url),
                 plan.Fetch.PerCategoryLimit);
 
             DirectRssMergeResult? directMerged = null;
@@ -91,7 +91,8 @@ public sealed class SyncExecutor : ISyncExecutor
                 apiKey,
                 plan.Fetch.PerCategoryLimit,
                 ct,
-                allowSearch: plan.Fetch.AllowSearchInitial).ConfigureAwait(false);
+                allowSearch: plan.Fetch.AllowSearchInitial,
+                correlationId: plan.Telemetry.CorrelationId).ConfigureAwait(false);
 
             var rssItems = rssRes.items;
             var usedMode = rssRes.usedMode;
@@ -156,7 +157,8 @@ public sealed class SyncExecutor : ISyncExecutor
                             apiKey,
                             plan.Fetch.PerCategoryLimit,
                             fallbackCats,
-                            ct).ConfigureAwait(false);
+                            ct,
+                            correlationId: plan.Telemetry.CorrelationId).ConfigureAwait(false);
 
                         fallbackMode = fallback.usedMode;
                         usedAggregated = fallback.usedAggregated;

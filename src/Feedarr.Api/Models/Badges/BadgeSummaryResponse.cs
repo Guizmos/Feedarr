@@ -2,7 +2,7 @@ namespace Feedarr.Api.Models.Badges;
 
 /// <summary>Response shape for GET /api/badges/summary.</summary>
 public sealed record BadgeSummaryResponse(
-    BadgeActivityPayload Activity,
+    BadgeActivityPayload? Activity,
     BadgeReleasesPayload Releases,
     BadgeSystemPayload System,
     BadgeSettingsPayload Settings);
@@ -12,7 +12,11 @@ public sealed record BadgeActivityPayload(
     int UnreadCount,
     long LastActivityTs,
     /// <summary>"info" | "warn" | "error"</summary>
-    string Tone);
+    string Tone,
+    string Generation,
+    long LatestId,
+    long ThroughId,
+    long Sequence);
 
 /// <summary>Releases badge data.</summary>
 public sealed record BadgeReleasesPayload(

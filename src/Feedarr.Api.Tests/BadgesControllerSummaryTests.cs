@@ -8,6 +8,7 @@ using Feedarr.Api.Options;
 using Feedarr.Api.Services;
 using Feedarr.Api.Services.Backup;
 using Feedarr.Api.Services.Categories;
+using Feedarr.Api.Services.Security;
 using Feedarr.Api.Services.Titles;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Caching.Memory;
@@ -19,7 +20,7 @@ namespace Feedarr.Api.Tests;
 public sealed class BadgesControllerSummaryTests
 {
     [Fact]
-    public async Task DiagnosticBadgesRespectPreferencesSeenCursorAndExistingBoundedWindow()
+    public async Task DiagnosticBadgesRespectPreferencesAndSeenCursor()
     {
         using var workspace = new TestWorkspace(); var db = CreateDb(workspace);
         new MigrationsRunner(db, NullLogger<MigrationsRunner>.Instance).Run();
@@ -31,24 +32,196 @@ public sealed class BadgesControllerSummaryTests
         }
         var settings = new SettingsRepository(db); var activity = new ActivityRepository(db, new BadgeSignal());
         Assert.False(settings.GetUi(UiSettings.BuildDefaults()).BadgeDebug);
-        Assert.Equal(2, activity.GetBadgeSummary(0, 200, false, true, true).UnreadCount);
+        Assert.Equal(2, activity.GetBadgeSummary(0, false, true, true).UnreadCount);
         settings.SaveUi(new UiSettings { BadgeInfo = false, BadgeWarn = false, BadgeError = false, BadgeDebug = true, BadgeTrace = true });
         var controller = BuildController(db);
         var result = Assert.IsType<OkObjectResult>(controller.Summary(activitySinceTs: 103));
         var json = JsonSerializer.SerializeToElement(result.Value, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
         Assert.Equal(2, json.GetProperty("activity").GetProperty("unreadCount").GetInt32());
         Assert.Equal("info", json.GetProperty("activity").GetProperty("tone").GetString());
-        Assert.Equal(1, activity.GetBadgeSummary(0, 200, false, false, false, true, false).UnreadCount);
-        Assert.Equal(1, activity.GetBadgeSummary(0, 200, false, false, false, false, true).UnreadCount);
-        Assert.Equal(1, activity.GetBadgeSummary(104, 200, false, false, false, true, true).UnreadCount);
-        Assert.Equal(0, activity.GetBadgeSummary(105, 200, false, false, false, true, true).UnreadCount);
-        Assert.Equal(1, activity.GetBadgeSummary(0, 1, true, true, true, true, true).UnreadCount);
+        Assert.Equal(1, activity.GetBadgeSummary(0, false, false, false, true, false).UnreadCount);
+        Assert.Equal(1, activity.GetBadgeSummary(0, false, false, false, false, true).UnreadCount);
+        Assert.Equal(1, activity.GetBadgeSummary(104, false, false, false, true, true).UnreadCount);
+        Assert.Equal(0, activity.GetBadgeSummary(105, false, false, false, true, true).UnreadCount);
         var snapshot = settings.GetBadgesRelevantSettingsSnapshot(); Assert.True(snapshot.BadgeDebug); Assert.True(snapshot.BadgeTrace);
         var cached = await new BadgesBaseSummaryProvider(db, settings, new BackupExecutionCoordinator()).LoadAsync(CancellationToken.None);
         Assert.True(cached.IncludeDebug); Assert.True(cached.IncludeTrace);
         settings.SaveUi(new UiSettings());
         Assert.False(settings.GetBadgesRelevantSettingsSnapshot().BadgeDebug);
-        Assert.Equal(2, activity.GetBadgeSummary(0, 200, false, true, true).UnreadCount);
+        Assert.Equal(2, activity.GetBadgeSummary(0, false, true, true).UnreadCount);
+    }
+
+    [Fact]
+    public void SummaryCountsAllUnreadLogsAndExcludesHistory()
+    {
+        using var workspace = new TestWorkspace();
+        var db = CreateDb(workspace);
+        new MigrationsRunner(db, NullLogger<MigrationsRunner>.Instance).Run();
+        using var conn = db.Open();
+        conn.Execute("""
+            INSERT INTO activity_log(level, event_type, message, created_at_ts) VALUES
+              ('Error', 'SYNC', 'History only', 1000),
+              ('Fatal', 'source', 'Already read', 1),
+              ('Critical', 'source', 'Unread outside the old window', 2);
+            WITH RECURSIVE seq(ts) AS (SELECT 3 UNION ALL SELECT ts + 1 FROM seq WHERE ts < 603)
+            INSERT INTO activity_log(level, event_type, message, created_at_ts)
+              SELECT 'Information', 'source', 'Unread information', ts FROM seq;
+            """);
+        var controller = BuildController(db);
+
+        JsonElement GetActivitySummary(long since)
+        {
+            var result = Assert.IsType<OkObjectResult>(controller.Summary(activitySinceTs: since, activityLimit: 200));
+            return JsonSerializer.SerializeToElement(result.Value, TestJson.CamelCase).GetProperty("activity");
+        }
+
+        var unread = GetActivitySummary(1);
+        Assert.Equal(1, unread.GetProperty("unreadCount").GetInt32());
+        Assert.Equal("error", unread.GetProperty("tone").GetString());
+        var historyOnly = GetActivitySummary(603);
+        Assert.Equal(0, historyOnly.GetProperty("unreadCount").GetInt32());
+        Assert.Equal(603, historyOnly.GetProperty("lastActivityTs").GetInt64());
+
+        var activity = new ActivityRepository(db, new BadgeSignal());
+        var info = activity.GetBadgeSummary(1, includeInfo: true, includeWarn: false, includeError: false);
+        Assert.Equal(601, info.UnreadCount);
+        Assert.Equal("info", info.Tone);
+    }
+
+    [Fact]
+    public void CachedLogsSummaryFollowsCommittedWritesPurgesAndPreferenceChanges()
+    {
+        using var workspace = new TestWorkspace();
+        var db = CreateDb(workspace);
+        new MigrationsRunner(db, NullLogger<MigrationsRunner>.Instance).Run();
+        var signal = new BadgeSignal();
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        var activity = new ActivityRepository(db, signal);
+        var settings = new SettingsRepository(db, new PassthroughApiKeyProtectionService(),
+            NullLogger<SettingsRepository>.Instance, signal);
+        var releases = new ReleaseRepository(db, new TitleParser(), new UnifiedCategoryResolver(), badgeSignal: signal);
+        var controller = new BadgesController(signal, releases, activity, settings,
+            new BackupExecutionCoordinator(), cache, NullLogger<BadgesController>.Instance);
+
+        (int Count, string? Tone) Summary()
+        {
+            var response = Assert.IsType<OkObjectResult>(controller.Summary(activitySinceId: 0));
+            var json = JsonSerializer.SerializeToElement(response.Value, TestJson.CamelCase).GetProperty("activity");
+            return (json.GetProperty("unreadCount").GetInt32(), json.GetProperty("tone").GetString());
+        }
+
+        Assert.Equal((0, "info"), Summary());
+        for (var i = 0; i < 50; i++)
+            activity.Add(null, "error", "sync", "history only");
+        activity.PurgeHistory();
+        Assert.Equal(0, signal.LogsRevision);
+
+        activity.Add(null, "error", "source", "test");
+        for (var i = 0; i < 50; i++)
+            activity.Add(null, "warning", "poster_fetch", "poster batch");
+        Assert.Equal((51, "error"), Summary());
+        activity.PurgeLogs();
+        Assert.Equal((0, "info"), Summary());
+        var afterPurge = signal.LogsRevision;
+        activity.PurgeLogs();
+        Assert.Equal(afterPurge, signal.LogsRevision);
+
+        const long now = 1_000_000;
+        activity.WriteDiagnostics([new("warning", "test", "{}", now), new("error", "test", "{}", now)], now);
+        Assert.Equal(afterPurge + 1, signal.LogsRevision);
+        Assert.Equal((2, "error"), Summary());
+
+        settings.SaveUi(new UiSettings { BadgeError = false });
+        Assert.Equal((1, "warn"), Summary());
+        var afterPreferences = signal.LogsRevision;
+        settings.SaveUi(new UiSettings { BadgeError = false, Theme = "dark" });
+        Assert.Equal(afterPreferences, signal.LogsRevision);
+        activity.WriteDiagnostics([], now + 8 * 86400);
+        Assert.Equal((0, "info"), Summary());
+
+        settings.SaveUi(new UiSettings { BadgeInfo = true, BadgeError = false });
+        var beforeAudit = signal.LogsRevision;
+        Assert.True(releases.DeleteHistoryPosterIfUnreferenced("unreferenced.jpg",
+            () => Assert.Equal(beforeAudit, signal.LogsRevision), audit: true));
+        Assert.Equal(beforeAudit + 1, signal.LogsRevision);
+        Assert.Equal((1, "info"), Summary());
+    }
+
+    private sealed class PassthroughApiKeyProtectionService : IApiKeyProtectionService
+    {
+        public string Protect(string plaintext) => plaintext;
+        public string Unprotect(string protectedValue) => protectedValue;
+        public bool IsProtected(string value) => false;
+        public bool TryUnprotect(string protectedText, out string? plainText)
+        {
+            plainText = protectedText;
+            return true;
+        }
+    }
+
+    [Fact]
+    public async Task InvalidatedSummaryCannotPublishAfterItsComputationStarted()
+    {
+        var signal = new BadgeSignal();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var published = false;
+        async Task PublishOldSummary()
+        {
+            var revision = signal.LogsRevision;
+            started.SetResult();
+            await resume.Task;
+            signal.PublishIfLogsCurrent(revision, () => published = true);
+        }
+
+        var stale = PublishOldSummary();
+        await started.Task;
+        signal.NotifyLogsChanged();
+        resume.SetResult();
+        await stale;
+        Assert.False(published);
+        signal.PublishIfLogsCurrent(signal.LogsRevision, () => published = true);
+        Assert.True(published);
+    }
+
+    [Fact]
+    public void SummaryCanLoadOtherBadgesWithoutComputingActivity()
+    {
+        using var workspace = new TestWorkspace();
+        var db = CreateDb(workspace);
+        new MigrationsRunner(db, NullLogger<MigrationsRunner>.Instance).Run();
+        var controller = BuildController(db);
+        var response = Assert.IsType<OkObjectResult>(controller.Summary(includeActivity: false));
+        var json = JsonSerializer.SerializeToElement(response.Value, TestJson.CamelCase);
+        Assert.Equal(JsonValueKind.Null, json.GetProperty("activity").ValueKind);
+        Assert.Equal(JsonValueKind.Object, json.GetProperty("releases").ValueKind);
+        Assert.Equal(JsonValueKind.Object, json.GetProperty("system").ValueKind);
+    }
+
+    [Fact]
+    public void SummaryAndLogFiltersShareLevelAliases()
+    {
+        using var workspace = new TestWorkspace();
+        var db = CreateDb(workspace);
+        new MigrationsRunner(db, NullLogger<MigrationsRunner>.Instance).Run();
+        using var conn = db.Open();
+        foreach (var level in new[] { "Error", "Critical", " Fatal ", "Warning", "Warn", "Information", "Info", "Debug", "Trace" })
+            conn.Execute("INSERT INTO activity_log(level,event_type,message,created_at_ts) VALUES(@level,'source','sample',10)", new { level });
+
+        var activity = new ActivityRepository(db, new BadgeSignal());
+        foreach (var (level, total) in new[] { ("Fatal", 3), ("Warn", 2), ("Information", 2), ("Debug", 1), ("Trace", 1) })
+            Assert.Equal(total, JsonSerializer.SerializeToElement(activity.ListLogsPage(level: level)).GetProperty("total").GetInt32());
+
+        var blue = activity.GetBadgeSummary(0, true, false, false, true, true);
+        Assert.Equal(4, blue.UnreadCount);
+        Assert.Equal("info", blue.Tone);
+        var orange = activity.GetBadgeSummary(0, true, true, false, true, true);
+        Assert.Equal(6, orange.UnreadCount);
+        Assert.Equal("warn", orange.Tone);
+        var red = activity.GetBadgeSummary(0, true, true, true, true, true);
+        Assert.Equal(9, red.UnreadCount);
+        Assert.Equal("error", red.Tone);
+        Assert.Equal(0, activity.GetBadgeSummary(0, false, false, false).UnreadCount);
     }
 
     // -------------------------------------------------------------------------
@@ -135,9 +308,9 @@ public sealed class BadgesControllerSummaryTests
                 """
                 INSERT INTO activity_log(source_id, level, event_type, message, data_json, created_at_ts)
                 VALUES
-                  (NULL, 'info', 'sync', 'info', NULL, 1000),
-                  (NULL, 'warn', 'sync', 'warn', NULL, 1010),
-                  (NULL, 'error', 'sync', 'error', NULL, 1020);
+                  (NULL, 'info', 'source', 'info', NULL, 1000),
+                  (NULL, 'warn', 'source', 'warn', NULL, 1010),
+                  (NULL, 'error', 'source', 'error', NULL, 1020);
                 """);
         }
 

@@ -737,7 +737,8 @@ public sealed class PostersController : ControllerBase
         var ids = _releases.GetIdsMissingPoster(limit);
         if (ids.Count == 0)
         {
-            _activity.Add(null, "info", "poster_fetch", "Retro fetch: no missing posters");
+            _activity.BeginEvent("posters.retrofetch.empty", LogLevel.Information, "poster_fetch")
+                ?.Write(null, "Retro fetch: no missing posters");
             return Ok(new { ok = true, total = 0, enqueued = 0, missing = 0, failed = 0, ids = Array.Empty<long>(), startedAtTs });
         }
 
@@ -762,7 +763,8 @@ public sealed class PostersController : ControllerBase
                 ct,
                 total: ids.Count,
                 retroLogFile: logFile).ConfigureAwait(false);
-            _activity.Add(null, "info", "poster_fetch", "Retro fetch enqueued",
+            _activity.BeginEvent("posters.retrofetch.queued", LogLevel.Information, "poster_fetch")
+                ?.Write(null, "Retro fetch enqueued",
                 dataJson: $"{{\"total\":{total},\"enqueued\":{enqueued},\"coalesced\":{coalesced},\"missing\":{missing},\"timedOut\":{timedOut},\"failed\":{timedOut},\"logFile\":\"{logFile ?? ""}\"}}");
             return Accepted(new { ok = true, total, enqueued, coalesced, missing, timedOut, failed = timedOut, ids, startedAtTs, logFile, batchId });
         }
@@ -794,7 +796,8 @@ public sealed class PostersController : ControllerBase
     public IActionResult StopRetroFetch()
     {
         var cleared = _queue.ClearPending();
-        _activity.Add(null, "info", "poster_fetch", "Retro fetch stopped",
+        _activity.BeginEvent("posters.retrofetch.stopped", LogLevel.Information, "poster_fetch")
+            ?.Write(null, "Retro fetch stopped",
             dataJson: $"{{\"cleared\":{cleared}}}");
         return Ok(new { ok = true, cleared });
     }
@@ -881,7 +884,8 @@ public sealed class PostersController : ControllerBase
     public IActionResult ClearCache()
     {
         var cleared = _posterFetch.ClearPosterCache();
-        _activity.Add(null, "info", "poster_fetch", "Poster cache cleared",
+        _activity.BeginEvent("posters.cache.cleared", LogLevel.Information, "poster_fetch")
+            ?.Write(null, "Poster cache cleared",
             dataJson: $"{{\"cleared\":{cleared}}}");
         return Ok(new { ok = true, cleared });
     }

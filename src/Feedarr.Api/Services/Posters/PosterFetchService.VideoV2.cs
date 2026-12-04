@@ -243,7 +243,15 @@ public sealed partial class PosterFetchService
         {
             var failure = VideoMatchingFailure.Classify(error, stage);
             Record(failure.Invariant ?? failure.Category, failure.Category, error.GetType().Name);
-            return new(false, failure.Status, new { error = "matching_v2_abstained", reason = "not_evaluable_provider_or_publication_error" }, context.SourceId);
+            return new(false, failure.Status, new { error = "matching_v2_abstained", reason = "not_evaluable_provider_or_publication_error" }, context.SourceId)
+            {
+                FailureLogLevel = failure.Category switch
+                {
+                    "cancelled_or_timeout" or "provider_timeout" or "provider_transient" => LogLevel.Warning,
+                    "coverage_budget" or "coverage_invalid" => LogLevel.Information,
+                    _ => LogLevel.Error
+                }
+            };
         }
     }
 }

@@ -108,7 +108,7 @@ public sealed class ArrLibrarySyncService : BackgroundService
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Error in periodic sync loop");
+                _logger.LogError("Error in periodic sync loop exceptionType={ExceptionType}", ex.GetType().Name);
                 // Wait a bit before retrying to avoid tight loop on persistent errors
                 await Task.Delay(TimeSpan.FromMinutes(1), stoppingToken).ConfigureAwait(false);            }
         }
@@ -173,7 +173,8 @@ public sealed class ArrLibrarySyncService : BackgroundService
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Failed to sync {Type} app '{Name}' (id={Id})", app.Type, app.Name, app.Id);
+                _logger.LogError("Failed to sync {Type} app '{Name}' (id={Id}) exceptionType={ExceptionType}",
+                    app.Type, app.Name, app.Id, ex.GetType().Name);
                 var safeError = ErrorMessageSanitizer.ToOperationalMessage(ex, "arr library sync failed");
                 libraryRepo.SetSyncError(app.Id, safeError);
             }
@@ -235,7 +236,8 @@ public sealed class ArrLibrarySyncService : BackgroundService
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Failed to sync {Type} app '{Name}' (id={Id})", app.Type, app.Name, app.Id);
+            _logger.LogError("Failed to sync {Type} app '{Name}' (id={Id}) exceptionType={ExceptionType}",
+                    app.Type, app.Name, app.Id, ex.GetType().Name);
             var safeError = ErrorMessageSanitizer.ToOperationalMessage(ex, "arr library sync failed");
             libraryRepo.SetSyncError(app.Id, safeError);
             throw;
@@ -248,7 +250,7 @@ public sealed class ArrLibrarySyncService : BackgroundService
         ArrLibraryRepository libraryRepo,
         CancellationToken ct)
     {
-        _logger.LogInformation("Syncing Sonarr library for '{Name}' ({Url})", app.Name, app.BaseUrl);
+        _logger.LogInformation("Syncing Sonarr library for '{Name}' (host={Host})", app.Name, SensitiveUrlSanitizer.HostForLog(app.BaseUrl));
 
         var series = await sonarr.GetAllSeriesAsync(app.BaseUrl, app.ApiKeyEncrypted, ct).ConfigureAwait(false);        _logger.LogInformation("Fetched {Total} series from Sonarr API", series.Count);
 
@@ -291,7 +293,7 @@ public sealed class ArrLibrarySyncService : BackgroundService
         ArrLibraryRepository libraryRepo,
         CancellationToken ct)
     {
-        _logger.LogInformation("Syncing Radarr library for '{Name}' ({Url})", app.Name, app.BaseUrl);
+        _logger.LogInformation("Syncing Radarr library for '{Name}' (host={Host})", app.Name, SensitiveUrlSanitizer.HostForLog(app.BaseUrl));
 
         var movies = await radarr.GetAllMoviesAsync(app.BaseUrl, app.ApiKeyEncrypted, ct).ConfigureAwait(false);        _logger.LogInformation("Fetched {Total} movies from Radarr API", movies.Count);
 
@@ -343,7 +345,7 @@ public sealed class ArrLibrarySyncService : BackgroundService
         ArrLibraryRepository libraryRepo,
         CancellationToken ct)
     {
-        _logger.LogInformation("Syncing {Type} requests for '{Name}' ({Url})", app.Type, app.Name, app.BaseUrl);
+        _logger.LogInformation("Syncing {Type} requests for '{Name}' (host={Host})", app.Type, app.Name, SensitiveUrlSanitizer.HostForLog(app.BaseUrl));
 
         var requests = await eerr.GetRequestsAsync(app.BaseUrl, app.ApiKeyEncrypted, ct).ConfigureAwait(false);        libraryRepo.SetSyncSuccess(app.Id, requests.Count);
 

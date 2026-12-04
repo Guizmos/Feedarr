@@ -82,6 +82,18 @@ export function saveMinimumLogLevel(minimumLevel) {
   return change(() => apiPut(path, { minimumLevel }));
 }
 
+export function loadLoggingOptions(signal) {
+  return Promise.all([apiGet(`${path}/catalog`, { signal }), apiGet(`${path}?includePolicy=true`, { signal })]);
+}
+
+export function loadLoggingPolicy(signal) {
+  return apiGet(`${path}?includePolicy=true`, { signal });
+}
+
+export function saveLoggingOptions(preferences) {
+  return change(() => apiPut(path, preferences));
+}
+
 export function startLoggingDiagnostic(level, durationMinutes) {
   return change(() => apiPost(`${path}/diagnostic`, { level, durationMinutes }));
 }

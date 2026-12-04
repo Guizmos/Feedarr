@@ -11,8 +11,3 @@
 .logging-settings .logging-error { color: var(--danger, #ef4444); }
 .logging-settings .logging-minimum-row { flex-wrap: wrap; gap: 8px; }
 .logging-settings .logging-minimum-actions { flex-wrap: wrap; gap: 8px; min-width: 0; }
-.logs-options-modal .logging-settings:focus { outline: none; }
-
-@media (max-width: 480px) {
-  .logs-options-modal .logging-minimum-actions { width: 100%; }
-}

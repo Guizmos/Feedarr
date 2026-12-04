@@ -2,6 +2,8 @@ using System.Text.Json;
 using Dapper;
 using Feedarr.Api.Data;
 using Feedarr.Api.Models.Settings;
+using Feedarr.Api.Services;
+using Feedarr.Api.Services.Diagnostics;
 using Feedarr.Api.Services.Security;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -24,6 +26,7 @@ public sealed class SettingsRepository
     private readonly Db _db;
     private readonly IApiKeyProtectionService _keyProtection;
     private readonly ILogger<SettingsRepository> _logger;
+    private readonly BadgeSignal? _badgeSignal;
 
     private static readonly string[] ExternalApiKeySettingKeys =
     {
@@ -48,25 +51,58 @@ public sealed class SettingsRepository
     public SettingsRepository(
         Db db,
         IApiKeyProtectionService keyProtection,
-        ILogger<SettingsRepository> logger)
+        ILogger<SettingsRepository> logger,
+        BadgeSignal? badgeSignal = null)
     {
         _db = db;
         _keyProtection = keyProtection;
         _logger = logger;
+        _badgeSignal = badgeSignal;
     }
 
-    public LoggingSettings GetLogging()
+    public LoggingSettings GetLogging() => ReadLogging(GetRaw("logging"));
+
+    private static LoggingSettings ReadLogging(string? raw)
     {
         try
         {
-            var raw = GetRaw("logging");
             var settings = raw is null ? new LoggingSettings() : JsonSerializer.Deserialize<LoggingSettings>(raw, JsonOpts) ?? new();
-            return Feedarr.Api.Services.RuntimeLogLevel.IsConfigurable(settings.MinimumLevel) ? settings : new();
+            if (!RuntimeLogLevel.IsConfigurable(settings.MinimumLevel)) return new();
+            settings.Families ??= new(StringComparer.Ordinal);
+            settings.Events ??= new(StringComparer.Ordinal);
+            settings.Version = Math.Max(0, settings.Version);
+            if (!settings.IncludesOptInEvents)
+            {
+                // Keep old family selections for existing events; expose exclusions so clients can
+                // deliberately remove them with a family/global selection.
+                var exclusionsAdded = false;
+                foreach (var item in LoggingCollectionPolicy.Catalog.Values)
+                    if (item.DefaultActivation == "opt-in" && settings.Families.GetValueOrDefault(item.Family))
+                        exclusionsAdded |= settings.Events.TryAdd(item.Id, false);
+                // Reject a draft opened before the new exclusions were exposed.
+                if (exclusionsAdded) settings.Version = checked(settings.Version + 1);
+                settings.IncludesOptInEvents = true;
+            }
+            return settings;
         }
         catch (JsonException) { return new(); }
     }
 
-    public void SaveLogging(LoggingSettings settings) => Upsert("logging", JsonSerializer.Serialize(settings, JsonOpts));
+    internal (bool Saved, LoggingSettings Settings) UpdateLogging(long? version, Action<LoggingSettings> update)
+    {
+        using var conn = _db.Open();
+        using var tx = conn.BeginTransaction(deferred: false);
+        var current = ReadLogging(conn.ExecuteScalar<string?>(
+            "SELECT value_json FROM app_settings WHERE key = 'logging';", transaction: tx));
+        if (version.HasValue && version != current.Version) return (false, current);
+
+        update(current);
+        current.IncludesOptInEvents = true;
+        current.Version = checked(current.Version + 1);
+        Upsert(conn, "logging", JsonSerializer.Serialize(current, JsonOpts), tx);
+        tx.Commit();
+        return (true, current);
+    }
 
     // --------------------
     // GENERAL
@@ -121,9 +157,10 @@ public sealed class SettingsRepository
     // --------------------
     // UI
     // --------------------
-    public UiSettings GetUi(UiSettings defaults)
+    public UiSettings GetUi(UiSettings defaults) => ReadUi(GetRaw("ui"), defaults);
+
+    private static UiSettings ReadUi(string? json, UiSettings defaults)
     {
-        var json = GetRaw("ui");
         if (string.IsNullOrWhiteSpace(json)) return defaults;
 
         try
@@ -183,8 +220,27 @@ public sealed class SettingsRepository
         }
     }
 
+    internal static (bool Info, bool Warn, bool Error, bool Debug, bool Trace) LogsBadgePreferences(UiSettings ui)
+        => (ui.BadgeInfo, ui.BadgeWarn, ui.BadgeError, ui.BadgeDebug, ui.BadgeTrace);
+
     public void SaveUi(UiSettings settings)
-        => Upsert("ui", JsonSerializer.Serialize(settings, JsonOpts));
+    {
+        var json = JsonSerializer.Serialize(settings, JsonOpts);
+        if (_badgeSignal is null)
+        {
+            Upsert("ui", json);
+            return;
+        }
+
+        using var conn = _db.Open();
+        using var tx = conn.BeginTransaction(deferred: false);
+        var previous = ReadUi(conn.ExecuteScalar<string?>(
+            "SELECT value_json FROM app_settings WHERE key = 'ui';", transaction: tx), UiSettings.BuildDefaults());
+        Upsert(conn, "ui", json, tx);
+        tx.Commit();
+        if (LogsBadgePreferences(previous) != LogsBadgePreferences(settings))
+            _badgeSignal.NotifyLogsChanged();
+    }
 
     public UiSettings GetUiSettings(UiSettings? defaults = null)
         => GetUi(defaults ?? UiSettings.BuildDefaults());
@@ -670,8 +726,13 @@ public sealed class SettingsRepository
     private void Upsert(string key, string valueJson)
     {
         using var conn = _db.Open();
-        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        Upsert(conn, key, valueJson);
+    }
 
+    private static void Upsert(System.Data.IDbConnection conn, string key, string valueJson,
+        System.Data.IDbTransaction? transaction = null)
+    {
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         conn.Execute(
             """
             INSERT INTO app_settings(key, value_json, updated_at_ts)
@@ -680,7 +741,7 @@ public sealed class SettingsRepository
               value_json = excluded.value_json,
               updated_at_ts = excluded.updated_at_ts;
             """,
-            new { k = key, v = valueJson, ts = now }
+            new { k = key, v = valueJson, ts = now }, transaction
         );
     }
 

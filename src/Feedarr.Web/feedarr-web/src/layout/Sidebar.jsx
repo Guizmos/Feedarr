@@ -1,7 +1,7 @@
+import { useOptionalBadgeStore } from "../badges/useBadgeStore.js";
 import { tr } from "../app/uiText.js";
 import React, { useEffect, useRef, useState } from "react";
 import { NavLink, useLocation } from "react-router-dom";
-import useBadges from "../hooks/useBadges.js";
 import { useBadgeDisplaySettings } from "../badges/useBadgeStore.js";
 import useTasks from "../hooks/useTasks.js";
 import AppIcon from "../ui/AppIcon.jsx";
@@ -66,24 +66,7 @@ function Item({ to, icon, label, badge, end = true, onNavigate, forceActive = fa
 }
 
 export default function Sidebar({ onNavigate }) {
-  const {
-    activity,
-    activityTone,
-    system: systemBadge,
-    releases,
-    releasesTone,
-    latestActivityTs,
-    lastSeenActivityTs,
-    markActivitySeen,
-    latestReleasesCount,
-    latestReleasesTs,
-    lastSeenReleasesTs,
-    markReleasesSeen,
-    isUpdateAvailable,
-  } = useBadges({
-    pollMs: 25000,
-    activityLimit: 200,
-  });
+  const { system: systemBadge, releases, releasesTone, isUpdateAvailable, activity, activityTone } = useOptionalBadgeStore() ?? {};
   const tasks = useTasks();
   const { badgeNewReleases, badgeUpdateAvailable, badgeSystemAlert } = useBadgeDisplaySettings();
   const location = useLocation();
@@ -103,26 +86,6 @@ export default function Sidebar({ onNavigate }) {
   const isLogs = path.startsWith("/activity");
   const updateBadge = badgeUpdateAvailable && isUpdateAvailable ? { value: 1, tone: "error" } : null;
   const systemItemBadge = updateBadge || (badgeSystemAlert && systemBadge ? { value: "warn", tone: systemBadge } : null);
-
-  useEffect(() => {
-    if (isLogs && latestActivityTs > 0 && latestActivityTs > lastSeenActivityTs) {
-      markActivitySeen(latestActivityTs);
-    }
-  }, [isLogs, latestActivityTs, lastSeenActivityTs, markActivitySeen]);
-
-  useEffect(() => {
-    if (!isLibrary) return;
-    const hasNewTs = latestReleasesTs > 0 && latestReleasesTs > lastSeenReleasesTs;
-    if (hasNewTs) {
-      markReleasesSeen(latestReleasesCount, latestReleasesTs);
-    }
-  }, [
-    isLibrary,
-    latestReleasesCount,
-    latestReleasesTs,
-    lastSeenReleasesTs,
-    markReleasesSeen,
-  ]);
 
   return (
     <aside className="sidebar drawer">

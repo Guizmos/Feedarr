@@ -4,6 +4,7 @@ using Dapper;
 using Feedarr.Api.Data.Repositories;
 using Feedarr.Api.Models.Settings;
 using Feedarr.Api.Options;
+using Feedarr.Api.Services;
 using Feedarr.Api.Services.Backup;
 using Feedarr.Api.Services.Backup.Configuration;
 using Feedarr.Api.Services.Security;
@@ -97,7 +98,10 @@ public sealed class ConfigurationBackupTests
     public async Task SqlFailureCancellationAndStalePreviewRollBackEntireConfiguration()
     {
         using var origin = new Fixture(); using var target = new Fixture(false);
-        using var cache = new MemoryCache(new MemoryCacheOptions()); var restore = Service(target, cache);
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        var signal = new BadgeSignal();
+        var restore = Service(target, cache, signal);
+        new SettingsRepository(origin.Db).SaveUi(new UiSettings { BadgeTrace = true });
         var bytes = await origin.Service.ExportAsync(Password); var before = Configuration(target);
         var p = await restore.PreviewAsync(new MemoryStream(bytes), Password);
         using var c = target.Db.Open();
@@ -111,8 +115,11 @@ public sealed class ConfigurationBackupTests
         target.Set(c, "general", new GeneralSettings { SyncIntervalMinutes = 42 });
         var stale = await Assert.ThrowsAsync<BackupOperationException>(() => restore.ApplyAsync(new MemoryStream(bytes), Password, p.ExpectedState));
         Assert.Equal(409, stale.StatusCode);
+        Assert.Equal(0, signal.LogsRevision);
         p = await restore.PreviewAsync(new MemoryStream(bytes), Password);
         Assert.True((await restore.ApplyAsync(new MemoryStream(bytes), Password, p.ExpectedState)).Applied);
+        Assert.Equal(1, signal.LogsRevision);
+        Assert.True(new SettingsRepository(target.Db).GetUi(UiSettings.BuildDefaults()).BadgeTrace);
     }
 
     [Fact]
@@ -188,7 +195,9 @@ public sealed class ConfigurationBackupTests
         Assert.Equal(0, check.ExecuteScalar<int>("SELECT COUNT(*) FROM app_settings WHERE key='history_maintenance_report'"));
     }
 
-    private static ConfigurationRestoreService Service(Fixture f, IMemoryCache cache) => new(f.Db, f.Service, f.Protection, f.Registry, new BackupExecutionCoordinator(), cache, new OutboundDestinationPolicy(new OutboundSecurityOptions()));
+    private static ConfigurationRestoreService Service(Fixture f, IMemoryCache cache, BadgeSignal? signal = null)
+        => new(f.Db, f.Service, f.Protection, f.Registry, new BackupExecutionCoordinator(), cache,
+            new OutboundDestinationPolicy(new OutboundSecurityOptions()), signal);
     private static string Configuration(Fixture f) { using var c=f.Db.Open(); using var tx=c.BeginTransaction(true); return ConfigurationRestorePlanner.Fingerprint(c,tx); }
     private static string Runtime(Fixture f)
     {

@@ -72,7 +72,8 @@ public sealed class SourcesController : ControllerBase
             if (fallback.Count > 0)
             {
                 _sources.ReplaceCategories(sourceId, fallback);
-                _activity.Add(sourceId, "warn", "source", "Caps empty - categories inferred from RSS (generic names)");
+                _activity.BeginEvent("sources.categories.fallback_used", LogLevel.Warning, "source")
+                    ?.Write(sourceId, "Caps empty - categories inferred from RSS (generic names)");
                 return true;
             }
 
@@ -81,7 +82,8 @@ public sealed class SourcesController : ControllerBase
         catch (Exception ex) when (!SsrfBlockedException.IsBlocked(ex))
         {
             var safeError = ErrorMessageSanitizer.ToOperationalMessage(ex, "caps/rss fallback failed");
-            _activity.Add(sourceId, "error", "source", $"Caps failed and RSS fallback failed: {safeError}");
+            _activity.BeginEvent("sources.categories.fetch_failed", LogLevel.Error, "source")
+                ?.Write(sourceId, $"Caps failed and RSS fallback failed: {safeError}");
             return false;
         }
     }
@@ -357,24 +359,28 @@ public sealed class SourcesController : ControllerBase
                 {
                     var okFallback = await TryFallbackCategoriesFromRss(id, url, mode, key, ct);
                     if (!okFallback)
-                        _activity.Add(id, "error", "source", "Caps returned 0 categories (apiKey? url?)");
+                        _activity.BeginEvent("sources.categories.fetch_failed", LogLevel.Error, "source")
+                            ?.Write(id, "Caps returned 0 categories (apiKey? url?)");
                 }
             }
             catch (Exception ex) when (!SsrfBlockedException.IsBlocked(ex))
             {
                 _log.LogWarning(ex, "Caps refresh failed during source creation for sourceId={SourceId}", id);
                 var safeError = ErrorMessageSanitizer.ToOperationalMessage(ex, "caps refresh failed");
-                _activity.Add(id, "error", "source", $"Caps refresh failed on create: {safeError}");
+                _activity.BeginEvent("sources.categories.fetch_failed", LogLevel.Error, "source")
+                    ?.Write(id, $"Caps refresh failed on create: {safeError}");
                 var okFallback = await TryFallbackCategoriesFromRss(id, url, mode, key, ct);
                 if (!okFallback)
                 {
                     _log.LogWarning("RSS fallback did not recover categories during source creation for sourceId={SourceId}", id);
-                    _activity.Add(id, "error", "source", "Caps refresh failed and RSS fallback did not recover categories");
+                    _activity.BeginEvent("sources.categories.fetch_failed", LogLevel.Error, "source")
+                        ?.Write(id, "Caps refresh failed and RSS fallback did not recover categories");
                 }
             }
         }
 
-        _activity.Add(id, "info", "source", $"Source added: {name}",
+        _activity.BeginEvent("sources.indexer.created", LogLevel.Information, "source")
+            ?.Write(id, $"Source added: {name}",
             dataJson: $"{{\"sourceId\":{id}}}");
 
         return Ok(new { id });
@@ -415,8 +421,8 @@ public sealed class SourcesController : ControllerBase
         var ok = _sources.SetEnabled(id, dto.Enabled);
         if (!ok) return NotFound(new { error = "source not found" });
 
-        _activity.Add(id, "info", "source",
-            dto.Enabled ? "Source enabled" : "Source disabled",
+        _activity.BeginEvent("sources.indexer.updated", LogLevel.Information, "source")
+            ?.Write(id, dto.Enabled ? "Source enabled" : "Source disabled",
             dataJson: $"{{\"enabled\":{(dto.Enabled ? "true" : "false")}}}");
 
         return Ok(new { id, enabled = dto.Enabled });
@@ -482,7 +488,8 @@ public sealed class SourcesController : ControllerBase
         {
             if (!shouldRefreshCaps)
             {
-                _activity.Add(id, "info", "source", "Source updated (no caps refresh)");
+                _activity.BeginEvent("sources.indexer.updated", LogLevel.Information, "source")
+                    ?.Write(id, "Source updated (no caps refresh)");
                 return Ok(new { id, name, torznabUrl = url, authMode = mode });
             }
 
@@ -512,24 +519,27 @@ public sealed class SourcesController : ControllerBase
             {
                 var okFallback = await TryFallbackCategoriesFromRss(id, url, mode, keyForCaps, ct);
                 if (!okFallback)
-                    _activity.Add(id, "error", "source",
-                        "Caps returned 0 categories - keeping previous categories (check apiKey/url)");
+                    _activity.BeginEvent("sources.categories.fetch_failed", LogLevel.Error, "source")
+                        ?.Write(id, "Caps returned 0 categories - keeping previous categories (check apiKey/url)");
             }
         }
         catch (Exception ex) when (!SsrfBlockedException.IsBlocked(ex))
         {
             _log.LogWarning(ex, "Caps refresh failed during source update for sourceId={SourceId}", id);
             var safeError = ErrorMessageSanitizer.ToOperationalMessage(ex, "caps refresh failed");
-            _activity.Add(id, "error", "source", $"Caps refresh failed: {safeError}");
+            _activity.BeginEvent("sources.categories.fetch_failed", LogLevel.Error, "source")
+                ?.Write(id, $"Caps refresh failed: {safeError}");
             var okFallback = await TryFallbackCategoriesFromRss(id, url, mode, keyForCaps, ct);
             if (!okFallback)
             {
                 _log.LogWarning("RSS fallback did not recover categories during source update for sourceId={SourceId}", id);
-                _activity.Add(id, "error", "source", "Caps refresh failed and RSS fallback did not recover categories");
+                _activity.BeginEvent("sources.categories.fetch_failed", LogLevel.Error, "source")
+                    ?.Write(id, "Caps refresh failed and RSS fallback did not recover categories");
             }
         }
 
-        _activity.Add(id, "info", "source", $"Source updated: {name}",
+        _activity.BeginEvent("sources.indexer.updated", LogLevel.Information, "source")
+            ?.Write(id, $"Source updated: {name}",
             dataJson: $"{{\"sourceId\":{id}}}");
 
         return Ok(new { id, name, torznabUrl = url, authMode = mode });
@@ -569,7 +579,8 @@ public sealed class SourcesController : ControllerBase
         _sources.ReplaceCategories(id, filtered);
         _sources.ReplaceSelectedCategoryIds(id, filtered.Select(category => category.Id));
         _caps.InvalidateSource(id);
-        _activity.Add(id, "info", "source", $"Source categories updated: {src.Name}",
+        _activity.BeginEvent("sources.categories.updated", LogLevel.Information, "source")
+            ?.Write(id, $"Source categories updated: {src.Name}",
             dataJson: $"{{\"sourceId\":{id},\"categories\":{filtered.Count}}}");
 
         return Ok(new { id, categories = filtered.Count });
@@ -718,7 +729,8 @@ public sealed class SourcesController : ControllerBase
         _sources.ReplaceSelectedCategoryIds(id, selectedCategoryIds);
 
         _caps.InvalidateSource(id);
-        _activity.Add(id, "info", "source", $"Source category mappings patched: {src.Name}",
+        _activity.BeginEvent("sources.categories.updated", LogLevel.Information, "source")
+            ?.Write(id, $"Source category mappings patched: {src.Name}",
             dataJson: $"{{\"sourceId\":{id},\"changed\":{changed},\"patched\":{rawMappings.Count},\"selected\":{selectedCategoryIds.Count}}}");
         _log.LogInformation(
             "Source selected categories saved: sourceId={SourceId} selectedCount={SelectedCount}",
@@ -755,7 +767,8 @@ public sealed class SourcesController : ControllerBase
             var (processed, updated, markedRebind) = _releases.ReprocessCategoriesForSource(id);
             var (rebindProcessed, rebound) = _releases.RebindEntitiesForSource(id, batchSize);
 
-            _activity.Add(id, "info", "maintenance", "Source reclassify completed",
+            _activity.BeginEvent("sources.releases.reclassified", LogLevel.Information, "maintenance")
+                ?.Write(id, "Source reclassify completed",
                 dataJson: $"{{\"sourceId\":{id},\"processed\":{processed},\"updated\":{updated},\"markedRebind\":{markedRebind},\"rebindProcessed\":{rebindProcessed},\"rebound\":{rebound}}}");
 
             return Ok(new
@@ -1004,7 +1017,8 @@ public sealed class SourcesController : ControllerBase
         if (rows == 0) return NotFound(new { error = "source not found" });
         _caps.InvalidateSource(id);
 
-        _activity.Add(id, "info", "source", $"Source deleted: {src.Name}",
+        _activity.BeginEvent("sources.indexer.deleted", LogLevel.Information, "source")
+            ?.Write(id, $"Source deleted: {src.Name}",
             dataJson: $"{{\"sourceId\":{id}}}");
 
         return NoContent(); // 204

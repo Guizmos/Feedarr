@@ -27,8 +27,8 @@ public sealed partial class MaintenanceController
         {
             var result = await retention.CleanupHistoryAsync(request, ct);
             if (!request.DryRun)
-                _activity.Add(null, result.Errors > 0 ? "warn" : "info", "history_cleanup",
-                    "Bounded history cleanup completed", JsonSerializer.Serialize(result));
+                _activity.BeginEvent("maintenance.history.cleaned", result.Errors > 0 ? LogLevel.Warning : LogLevel.Information, "history_cleanup")
+                    ?.Write(null, "Bounded history cleanup completed", JsonSerializer.Serialize(result));
             return Ok(result);
         }
         catch (ArgumentException) { return BadRequest(new { error = "Paramètres invalides : limite 1–100, analyse 1–5000 et confirmation explicite requise pour supprimer." }); }

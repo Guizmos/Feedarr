@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createBadgeSseConnector } from "../useBadges.js";
+import { createBadgeSseConnector } from "../useBadgeSse.js";
 
 function createFakeClock() {
   let nowMs = 0;
