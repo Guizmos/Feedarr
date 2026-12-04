@@ -39,7 +39,6 @@ using Microsoft.Extensions.Options;
 using System.Data;
 using System.Diagnostics;
 using System.Globalization;
-using System.Net;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Threading.RateLimiting;
@@ -92,35 +91,10 @@ var dataProtectionBuilder = builder.Services.AddDataProtection()
     .PersistKeysToFileSystem(new DirectoryInfo(keysPath))
     .SetApplicationName("Feedarr");
 
+// Feedarr owns forwarding so the host cannot apply the headers before its trust check.
+builder.Configuration["ForwardedHeaders_Enabled"] = "false";
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
-{
-    options.KnownProxies.Clear();
-    options.KnownNetworks.Clear();
-    options.ForwardedHeaders =
-        ForwardedHeaders.XForwardedFor |
-        ForwardedHeaders.XForwardedProto |
-        ForwardedHeaders.XForwardedHost;
-
-    foreach (var proxy in transportSecurityOptions.KnownProxies ?? [])
-    {
-        if (!IPAddress.TryParse(proxy, out var address))
-            throw new InvalidOperationException($"Invalid Security:KnownProxies entry '{proxy}'.");
-
-        options.KnownProxies.Add(address);
-    }
-
-    foreach (var network in transportSecurityOptions.KnownNetworks ?? [])
-    {
-        if (!TryParseKnownNetwork(network, out var parsedNetwork))
-            throw new InvalidOperationException($"Invalid Security:KnownNetworks entry '{network}'.");
-
-        options.KnownNetworks.Add(parsedNetwork);
-    }
-
-    // Empty trust lists mean trust-all in ASP.NET Core: disable processing instead.
-    if (options.KnownProxies.Count == 0 && options.KnownNetworks.Count == 0)
-        options.ForwardedHeaders = ForwardedHeaders.None;
-});
+    ForwardedHeaderTrust.Configure(options, transportSecurityOptions));
 
 // Chiffrement des master keys selon la plateforme
 if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
@@ -694,7 +668,7 @@ builder.Services.AddRateLimiter(options =>
 
 var app = builder.Build();
 
-app.UseForwardedHeaders();
+ForwardedHeaderTrust.Use(app);
 
 // Correlation ID: must run early so downstream middleware and controllers
 // can read HttpContext.Items[CorrelationIdKey] and find it in log scopes.
@@ -1046,20 +1020,6 @@ static void MigrateLegacyDataProtectionKeys(string legacyPath, string targetPath
             Directory.CreateDirectory(destinationDir);
 
         File.Copy(sourceFile, destinationFile, overwrite: false);
-    }
-}
-
-static bool TryParseKnownNetwork(string value, out Microsoft.AspNetCore.HttpOverrides.IPNetwork network)
-{
-    try
-    {
-        network = Microsoft.AspNetCore.HttpOverrides.IPNetwork.Parse(value);
-        return true;
-    }
-    catch
-    {
-        network = null!;
-        return false;
     }
 }
 

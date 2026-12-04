@@ -57,7 +57,7 @@ c.commit();c.close()`, join(directory, "feedarr.db"), join(api, "Data/Migrations
       Object.assign(env, { ASPNETCORE_ENVIRONMENT: "Production", ASPNETCORE_URLS: origin + (tls && !disableTls ? `;${secureOrigin}` : ""), App__DataDir: directory,
         App__Updates__Enabled: "false", Security__AllowHttpRecovery: String(recovery) });
       if (tls) Object.assign(env, { Kestrel__Certificates__Default__Path: join(directory, "tls.pfx"), Kestrel__Certificates__Default__Password: "fixture-pfx" });
-      process = spawn("dotnet", [join(api, "bin/Release/net8.0/Feedarr.Api.dll")], { cwd: api, env, stdio: ["ignore", "pipe", "pipe"] });
+      process = spawn("dotnet", [join(api, "bin/Release/net10.0/Feedarr.Api.dll")], { cwd: api, env, stdio: ["ignore", "pipe", "pipe"] });
       process.once("error", error => { startupError = error; }); process.stdout.pipe(output, { end: false }); process.stderr.pipe(output, { end: false });
     };
     const fetcher = async (url, init = {}, { anonymous = false, https = false } = {}) => {

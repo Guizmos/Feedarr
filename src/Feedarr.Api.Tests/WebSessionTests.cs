@@ -346,7 +346,7 @@ public sealed class WebSessionTests
         c.Request.Headers["X-Forwarded-Proto"] = "https";
         c.Request.Headers["X-Forwarded-Host"] = "feedarr.example";
         var options = new ForwardedHeadersOptions { ForwardedHeaders = ForwardedHeaders.XForwardedProto | ForwardedHeaders.XForwardedHost };
-        options.KnownNetworks.Clear(); options.KnownProxies.Clear();
+        options.KnownIPNetworks.Clear(); options.KnownProxies.Clear();
         options.KnownProxies.Add(IPAddress.Parse(trusted ? "10.0.0.2" : "10.0.0.3"));
         IActionResult? result = null;
         await new ForwardedHeadersMiddleware(ctx => { result = f.Controller(ctx).Login(new("admin", Fixture.Password)); return Task.CompletedTask; },
