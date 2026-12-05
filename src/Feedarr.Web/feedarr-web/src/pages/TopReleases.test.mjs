@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import React, { act } from "react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter } from "react-router";
 import { build } from "esbuild";
 import { createRequire } from "node:module";
 import { mkdtemp, writeFile, rm, readFile } from "node:fs/promises";

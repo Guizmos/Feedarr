@@ -1,5 +1,5 @@
 import React, { useEffect, useSyncExternalStore } from "react";
-import { Navigate, Outlet, useLocation } from "react-router-dom";
+import { Navigate, Outlet, useLocation } from "react-router";
 import { getSessionSnapshot, subscribeSession, refreshSession, sessionRoute, sessionRedirect } from "./session.js";
 import { tr } from "../app/uiText.js";
 

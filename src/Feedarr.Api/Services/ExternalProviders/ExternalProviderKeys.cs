@@ -3,6 +3,8 @@ namespace Feedarr.Api.Services.ExternalProviders;
 public static class ExternalProviderKeys
 {
     public const string Tmdb = "tmdb";
+    public const string Omdb = "omdb";
+    public const string TheTvdb = "thetvdb";
     public const string Tvmaze = "tvmaze";
     public const string Fanart = "fanart";
     public const string Igdb = "igdb";

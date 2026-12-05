@@ -5,6 +5,8 @@ namespace Feedarr.Api.Models;
 /// </summary>
 public sealed class ReleaseForPoster
 {
+    internal ReleaseForPoster CopyMatchingSnapshot() => (ReleaseForPoster)MemberwiseClone();
+
     public long Id { get; set; }
     public long SourceId { get; set; }
     public bool IsDirectRss { get; set; }

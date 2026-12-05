@@ -1,0 +1,7 @@
+# Affiches manuelles TheTVDB et OMDb
+
+La recherche Web liée à une release de type Film ou Série garde la recherche existante en tête. Si elle ne propose aucun poster sélectionnable, Feedarr essaie TheTVDB puis OMDb. L’ouverture et la soumission du formulaire déclenchent la recherche. La saisie dans le champ reste locale. L’API historique sans identifiant de release continue de retourner les résultats habituels aux clients iOS.
+
+Les fournisseurs sont utilisables dès qu’ils sont activés et qu’une clé API est configurée dans les réglages Métadonnées. L’affichage et le stockage restent soumis aux droits applicables à chaque image. Les conditions publiques de TheTVDB excluent les droits sur les images de leur licence API. OMDb publie des conditions d’usage personnel et non commercial. [Conditions TheTVDB](https://www.thetvdb.com/tos) · [Attribution TheTVDB](https://www.thetvdb.com/api-information) · [Conditions OMDb](https://www.omdbapi.com/legal.htm)
+
+Les aperçus validés sont conservés en mémoire pendant dix minutes. Le choix envoie un jeton associé à la release, au fournisseur et à la révision du matching. La publication durable intervient après sélection. L’identité et les métadonnées canoniques existantes sont conservées si une correspondance est corroborée, tandis que le fournisseur de l’image est enregistré séparément. La recherche OMDb passe par le budget manuel prévu au lot P3.

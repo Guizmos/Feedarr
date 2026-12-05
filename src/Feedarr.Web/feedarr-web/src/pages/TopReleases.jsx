@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useSearchParams } from "react-router";
 import { apiGet, apiPost } from "../api/client.js";
 import Loader from "../ui/Loader.jsx";
 import ErrorBoundary from "../ui/ErrorBoundary.jsx";

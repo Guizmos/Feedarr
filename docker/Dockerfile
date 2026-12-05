@@ -1,11 +1,15 @@
 # ── stage 1: build React UI ───────────────────────────────────────────────────
 # $BUILDPLATFORM = native arch of the build host (amd64 or arm64).
 # Running node/npm natively avoids QEMU emulation for the build stages.
-FROM --platform=$BUILDPLATFORM node:22-alpine AS web-build
+FROM --platform=$BUILDPLATFORM node:26.14.0-alpine3.24 AS web-build
 WORKDIR /app
 
+COPY .nvmrc ./
 COPY src/Feedarr.Web/feedarr-web/package*.json ./
-RUN npm ci
+RUN test "$(node --version)" = "v$(cat .nvmrc)" \
+    && node --version \
+    && npm --version \
+    && npm ci --engine-strict
 
 COPY src/Feedarr.Web/feedarr-web/ ./
 RUN npm run build
@@ -42,19 +46,18 @@ RUN apt-get update \
   && apt-get install -y --no-install-recommends gosu ca-certificates wget \
   && rm -rf /var/lib/apt/lists/*
 
-# API binaries
-COPY --from=api-build /out ./
-
-# React build → wwwroot (served as static files by ASP.NET Core)
-COPY --from=web-build /app/dist ./wwwroot/
-
 RUN groupadd --gid 10001 feedarr \
     && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin feedarr \
     && mkdir -p /app/data \
-    && chown -R feedarr:feedarr /app
+    && chown feedarr:feedarr /app /app/data
 
-COPY docker/entrypoint.sh /entrypoint.sh
-RUN chmod +x /entrypoint.sh
+# Set ownership when copying to avoid storing the application twice in image layers.
+COPY --from=api-build --chown=feedarr:feedarr /out ./
+
+# React build → wwwroot (served as static files by ASP.NET Core)
+COPY --from=web-build --chown=feedarr:feedarr /app/dist ./wwwroot/
+
+COPY --chmod=0755 docker/entrypoint.sh /entrypoint.sh
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
   CMD wget -qO- http://localhost:8080/health || exit 1

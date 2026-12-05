@@ -118,7 +118,7 @@ public sealed class ExternalProviderInstanceRepository
                 instanceId,
                 providerKey = definition.ProviderKey,
                 displayName = NormalizeOptionalString(dto.DisplayName),
-                enabled = dto.Enabled != false ? 1 : 0,
+                enabled = (dto.Enabled ?? (definition.ProviderKey is not (ExternalProviderKeys.TheTvdb or ExternalProviderKeys.Omdb))) ? 1 : 0,
                 baseUrl = NormalizeOptionalString(dto.BaseUrl),
                 authJson = SerializeAuth(auth),
                 optionsJson = SerializeOptions(options),

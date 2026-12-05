@@ -1,5 +1,5 @@
 import { useEffect, useMemo } from "react";
-import { useLocation } from "react-router-dom";
+import { useLocation } from "react-router";
 import { useBadgeStoreContext } from "./useBadgeStore.js";
 import { normalizePath } from "./pathUtils.js";
 

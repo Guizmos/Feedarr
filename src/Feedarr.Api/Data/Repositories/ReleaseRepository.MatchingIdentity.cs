@@ -86,6 +86,12 @@ public sealed partial class ReleaseRepository
     {
         using var conn = _db.Open();
         using var tx = conn.BeginTransaction(deferred: false);
+        SetManualMatchCore(conn, tx, id, provider, mediaType, externalId);
+        tx.Commit();
+    }
+
+    private static void SetManualMatchCore(IDbConnection conn, IDbTransaction tx, long id, string provider, string mediaType, string externalId)
+    {
         var entity = conn.ExecuteScalar<long?>("SELECT entity_id FROM releases WHERE id=@id", new { id }, tx);
         if (entity is null)
         {
@@ -127,7 +133,6 @@ public sealed partial class ReleaseRepository
             WHERE entity_id=@entity;
             DELETE FROM media_entity_arr_status WHERE entity_id=@entity;
             """, new { entity, provider, mediaType, externalId, revision, tmdbType }, tx);
-        tx.Commit();
     }
 
     private static void InvalidateMatchingTitles(IDbConnection conn, IDbTransaction tx, long entity, long? releaseId = null)

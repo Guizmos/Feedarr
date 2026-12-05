@@ -1,4 +1,5 @@
 using Feedarr.Api.Services.Tmdb;
+using Feedarr.Api.Services.Matching;
 
 namespace Feedarr.Api.Services.Posters;
 
@@ -6,7 +7,7 @@ public sealed partial class PosterFetchService
 {
     // Called only after this release's own V2 acceptance, inside its publication lease.
     private async Task<PosterFetchResult?> TryPublishSharedVideoPosterAsync(PosterFetchRoutingContext context,
-        string provider, string providerId, int? tmdbId, string type, TmdbClient.DetailsResult details, CancellationToken ct, Action<string, string?>? diagnosticStage = null, string? selectedImagePath = null)
+        string provider, string providerId, int? tmdbId, string type, TmdbClient.DetailsResult details, CancellationToken ct, Action<string, string?>? diagnosticStage = null, string? selectedImagePath = null, CorroboratedVideoIds? externalIds = null)
     {
         if (context.ForceRefresh) return null;
         var key = provider == "tmdb" ? $"tmdb:{type}:{providerId}" : $"{provider}:{providerId}";
@@ -43,7 +44,7 @@ public sealed partial class PosterFetchService
                 displaced = _releases.GetForPoster(context.ReleaseId)?.PosterStoreDir;
                 diagnosticStage?.Invoke("publication", null);
                 _releases.PublishAcceptedVideo(context.ReleaseId, provider, providerId, tmdbId, type,
-                    donor.PosterPath, donor.PosterFile, details, sharedPoster: donor);
+                    donor.PosterPath, donor.PosterFile, details, sharedPoster: donor, externalIds: externalIds);
                 return new(true, 200, new { ok=true, reused=true, posterFile=donor.PosterFile, storePending=false,
                     posterUrl=$"/api/posters/release/{context.ReleaseId}" }, context.SourceId) { PublicationCommitted=true };
             }

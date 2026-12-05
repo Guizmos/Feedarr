@@ -11,6 +11,8 @@ public sealed class ExternalProviderInstanceDto
     public Dictionary<string, object?> Options { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     [global::System.Text.Json.Serialization.JsonIgnore(Condition = global::System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public Feedarr.Api.Services.Rawg.RawgAvailability? Availability { get; set; }
+    [global::System.Text.Json.Serialization.JsonIgnore(Condition = global::System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public Feedarr.Api.Services.Omdb.OmdbQuotaSnapshot? OmdbQuota { get; set; }
     public long CreatedAtTs { get; set; }
     public long UpdatedAtTs { get; set; }
 }

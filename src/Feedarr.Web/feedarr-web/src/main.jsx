@@ -1,6 +1,6 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
-import { RouterProvider } from "react-router-dom";
+import { RouterProvider } from "react-router/dom";
 import { router } from "./app/router.jsx";
 import ErrorBoundary from "./ui/ErrorBoundary.jsx";
 import { applyUiLanguage, getStoredUiLanguage } from "./app/locale.js";

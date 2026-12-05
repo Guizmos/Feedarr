@@ -30,6 +30,8 @@ public sealed class ProviderStatsService
     {
         ExternalProviderKeys.Tmdb,
         ExternalProviderKeys.Tvmaze,
+        ExternalProviderKeys.TheTvdb,
+        ExternalProviderKeys.Omdb,
         ExternalProviderKeys.Fanart,
         ExternalProviderKeys.Igdb,
         ExternalProviderKeys.Jikan,

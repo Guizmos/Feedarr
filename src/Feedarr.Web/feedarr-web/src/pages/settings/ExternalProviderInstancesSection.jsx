@@ -1,3 +1,4 @@
+import OmdbQuotaStatus from "../../ui/OmdbQuotaStatus.jsx";
 import InfoTooltip from "../../ui/InfoTooltip.jsx";
 import React, { useMemo, useState } from "react";
 import Modal from "../../ui/Modal.jsx";
@@ -11,6 +12,30 @@ function toHasFlagName(fieldKey) {
   const trimmed = String(fieldKey).trim();
   if (!trimmed) return "";
   return `has${trimmed.charAt(0).toUpperCase()}${trimmed.slice(1)}`;
+}
+
+const providerSites = new Map([
+  ["tmdb", "https://www.themoviedb.org/"],
+  ["tvmaze", "https://www.tvmaze.com/"],
+  ["thetvdb", "https://thetvdb.com/"],
+  ["omdb", "https://www.omdbapi.com/"],
+  ["fanart", "https://fanart.tv/"],
+  ["igdb", "https://www.igdb.com/"],
+  ["jikan", "https://jikan.moe/"],
+  ["googlebooks", "https://books.google.com/"],
+  ["theaudiodb", "https://www.theaudiodb.com/"],
+  ["comicvine", "https://comicvine.gamespot.com/"],
+  ["musicbrainz", "https://musicbrainz.org/"],
+  ["openlibrary", "https://openlibrary.org/"],
+  ["rawg", "https://rawg.io/"],
+]);
+
+function MetadataAttribution({ providerKey, name }) {
+  const site = providerSites.get(providerKey);
+  if (!site) return null;
+  return <a href={site} target="_blank" rel="noopener noreferrer">
+    {tr(`Métadonnées ${name}`, `${name} metadata`)}
+  </a>;
 }
 
 export default function ExternalProviderInstancesSection({
@@ -128,12 +153,17 @@ export default function ExternalProviderInstancesSection({
           (instances || []).map((instance, idx) => {
             const providerKey = String(instance.providerKey || "").toLowerCase();
             const definition = definitionByProviderKey.get(providerKey);
+            const canManageDisabled = providerKey === "omdb" || providerKey === "thetvdb";
             const statusOk = testStatusByExternal[instance.instanceId] === "ok";
             const statusErr = testStatusByExternal[instance.instanceId] === "error";
             const isTesting = testingExternal === instance.instanceId;
             const isConfigured = isInstanceConfigured(instance);
             const availability = isConfigured ? describeProviderAvailability(instance) : null;
             const stats = providerStats?.[providerKey] || { calls: 0, failures: 0 };
+            const providerName = definition?.displayName || providerKey.toUpperCase();
+            const quota = providerKey === "omdb" ? instance.omdbQuota : null;
+            const remaining = Number.isFinite(quota?.remaining) ? ` | ${tr("Restant", "Remaining")}: ${quota.remaining}` : "";
+            const suspendedUntil = quota?.suspendedUntil ? new Date(quota.suspendedUntil) : null;
 
             const statusClass = [
               statusOk && "test-ok",
@@ -160,8 +190,12 @@ export default function ExternalProviderInstancesSection({
                 key={instance.instanceId}
                 id={idx + 1}
                 title={instance.displayName || definition?.displayName || providerKey.toUpperCase()}
-                meta={`Appels: ${Number(stats.calls || 0)} | Echecs: ${Number(stats.failures || 0)}`}
-                metaSub={availability?.detailFr ? tr(availability.detailFr, availability.detailEn) : undefined}
+                meta={`Appels: ${Number(stats.calls || 0)} | Echecs: ${Number(stats.failures || 0)}${remaining}`}
+                metaSub={<>
+                  <MetadataAttribution providerKey={providerKey} name={providerName} />
+                  {suspendedUntil && <><br />{tr("Suspendu jusqu’au", "Suspended until")} {suspendedUntil.toLocaleString()}</>}
+                  {availability?.detailFr && <><br />{tr(availability.detailFr, availability.detailEn)}</>}
+                </>}
                 enabled={instance.enabled !== false}
                 statusClass={statusClass}
                 badges={[
@@ -176,20 +210,20 @@ export default function ExternalProviderInstancesSection({
                     icon: "science",
                     title: isTesting
                       ? tr("Test en cours...", "Test in progress...")
-                      : instance.enabled === false
+                      : instance.enabled === false && !canManageDisabled
                         ? tr("Activez d'abord le provider", "Enable provider first")
                         : availability?.suspended
                           ? tr("Vérifier et réactiver (un appel RAWG)", "Check and reactivate (one RAWG request)")
                           : tr("Tester", "Test"),
                     onClick: () => testExternal(instance.instanceId),
-                    disabled: isTesting || instance.enabled === false,
+                    disabled: isTesting || (instance.enabled === false && !canManageDisabled),
                     spinning: isTesting,
                   },
                   {
                     icon: "edit",
-                    title: instance.enabled === false ? tr("Activez d'abord le provider", "Enable provider first") : tr("Modifier", "Edit"),
+                    title: instance.enabled === false && !canManageDisabled ? tr("Activez d'abord le provider", "Enable provider first") : tr("Modifier", "Edit"),
                     onClick: () => openExternalModalEdit(instance),
-                    disabled: isTesting || instance.enabled === false,
+                    disabled: isTesting || (instance.enabled === false && !canManageDisabled),
                   },
                   {
                     icon: "delete",
@@ -268,8 +302,10 @@ export default function ExternalProviderInstancesSection({
                   value={externalModalBaseUrl}
                   onChange={(e) => setExternalModalBaseUrl(e.target.value)}
                   placeholder={externalModalDefinition?.defaultBaseUrl || "https://"}
-                  disabled={externalModalSaving}
+                  disabled={externalModalSaving || ["thetvdb", "omdb"].includes(externalModalProviderKey)}
                 />
+                {externalModalProviderKey === "thetvdb" && <MetadataAttribution providerKey="thetvdb" name="TheTVDB" />}
+                {externalModalProviderKey === "omdb" && <OmdbQuotaStatus quota={externalModalInstance?.omdbQuota} />}
               </div>
 
               <div className="indexer-card" style={{ marginBottom: 12 }}>

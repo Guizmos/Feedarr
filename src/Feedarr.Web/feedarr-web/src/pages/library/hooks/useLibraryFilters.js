@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useSearchParams } from "react-router";
 import { apiGet, apiPut } from "../../../api/client.js";
 
 const MAX_AGE_VALUES = new Set(["", "1", "2", "3", "7", "15", "30"]);

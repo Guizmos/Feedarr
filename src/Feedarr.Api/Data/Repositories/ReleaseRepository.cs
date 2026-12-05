@@ -1903,8 +1903,8 @@ public sealed partial class ReleaseRepository
                 COALESCE(me.tvdb_id, releases.tvdb_id) as TvdbId,
                 poster_path as PosterPath,
                 COALESCE(releases.poster_file, me.poster_file) as PosterFile,
-                poster_provider as PosterProvider,
-                poster_provider_id as PosterProviderId,
+                COALESCE(releases.poster_provider, inherited.PosterProvider) as PosterProvider,
+                COALESCE(releases.poster_provider_id, inherited.PosterProviderId) as PosterProviderId,
                 releases.poster_key as PosterKey,
                 COALESCE(releases.poster_store_dir, me.poster_store_dir) as PosterStoreDir,
                 poster_lang as PosterLang,
@@ -1931,6 +1931,16 @@ public sealed partial class ReleaseRepository
             FROM releases
             LEFT JOIN media_entities me
               ON me.id = releases.entity_id
+            LEFT JOIN (
+                SELECT id AS DonorId, poster_provider AS PosterProvider, poster_provider_id AS PosterProviderId
+                FROM releases
+            ) inherited ON inherited.DonorId = (
+                SELECT donor.id FROM releases donor
+                WHERE releases.poster_file IS NULL AND me.poster_file IS NOT NULL
+                  AND donor.entity_id = releases.entity_id AND donor.poster_file = me.poster_file
+                  AND donor.poster_provider IN ('thetvdb', 'omdb')
+                ORDER BY donor.id LIMIT 1
+            )
             LEFT JOIN source_categories sc
               ON sc.source_id = releases.source_id AND sc.cat_id = releases.category_id
             WHERE releases.id = @id;

@@ -25,7 +25,8 @@ public sealed partial class ReleaseRepository
     // Shared matching publication boundary, using the historical writers' exact SQL/helpers.
     // The complete image already exists; no network or filesystem IO inside this transaction.
     internal void PublishAcceptedVideo(long id, string provider, string providerId, int? tmdbId, string? type,
-        string posterPath, string posterFile, TmdbClient.DetailsResult details, AnimeEvidence? anime = null, bool refreshExisting = false, ReleaseForPoster? sharedPoster = null)
+        string posterPath, string posterFile, TmdbClient.DetailsResult details, AnimeEvidence? anime = null, bool refreshExisting = false, ReleaseForPoster? sharedPoster = null,
+        CorroboratedVideoIds? externalIds = null, SupplementalPosterProvenance? artwork = null)
     {
         if (provider is "jikan" or "igdb" or "rawg" or "theaudiodb" or "musicbrainz" or "googlebooks" or "openlibrary" or "comicvine" ? type is not null || tmdbId.HasValue : type is not ("movie" or "tv") || provider is not ("tmdb" or "tvmaze")) throw new ArgumentException(nameof(type));
         using var conn = _db.Open();
@@ -92,6 +93,17 @@ public sealed partial class ReleaseRepository
                 !UnifiedCategoryMappings.TryParse(row.Category, out var parsed) || parsed != category ||
                 PrintCandidateAdapter.Scope(row.Title ?? "", category) != scope)) throw new InvalidDataException("print_shared_entity_scope_unverified");
         }
+        if (type is not null && externalIds is not null)
+            externalIds = externalIds.Merge(ReadVerifiedVideoIds(conn, tx, provider, providerId, type));
+        if (artwork is not null && (externalIds is not { HasProof: true } ||
+            (artwork.Provider switch
+            {
+                "omdb" => externalIds.Imdb != artwork.ProviderId,
+                "thetvdb" or "fanart" => externalIds.Tvdb?.ToString(System.Globalization.CultureInfo.InvariantCulture) != artwork.ProviderId,
+                _ => true
+            })))
+            throw new StaleMatchException();
+
         SavePosterCore(conn, tx, id, tmdbId, posterPath, posterFile, type, provider, providerId);
         // Lock is held and identity just validated/written by this transaction; avoid treating our own write as a stale worker.
         UpdateExternalDetailsCore(conn, tx, id, provider, providerId,
@@ -115,6 +127,17 @@ public sealed partial class ReleaseRepository
                 INSERT OR IGNORE INTO poster_store_refs(store_dir,release_id,created_at_ts) VALUES(@store,@id,@now);
                 """, new { id, key=sharedPoster.PosterKey, store=sharedPoster.PosterStoreDir, hash=sharedPoster.PosterHash,
                     provider, providerId, lang=sharedPoster.PosterLang, size=sharedPoster.PosterSize, now=DateTimeOffset.UtcNow.ToUnixTimeSeconds() }, tx);
+        }
+        PersistCorroboratedVideoIds(conn, tx, id, externalIds);
+        if (artwork is not null)
+        {
+            conn.Execute("""
+                UPDATE media_entities SET poster_key=NULL,poster_store_dir=NULL
+                WHERE id=(SELECT entity_id FROM releases WHERE id=@id);
+                UPDATE releases SET poster_key=NULL,poster_store_dir=NULL,poster_hash=@Hash,
+                    poster_provider=@Provider,poster_provider_id=@ProviderId,poster_lang=NULL,poster_size=NULL,
+                    poster_last_attempt_ts=unixepoch(),poster_last_error=NULL WHERE id=@id;
+                """, new { id, artwork.Hash, artwork.Provider, artwork.ProviderId }, tx);
         }
         AdvanceMatchingSnapshot(conn, tx, id);
         tx.Commit();

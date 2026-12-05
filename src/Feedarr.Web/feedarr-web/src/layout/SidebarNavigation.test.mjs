@@ -8,13 +8,13 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createDomEnvironment } from '../test/domEnvironment.mjs';
 const require = createRequire(import.meta.url);
 const result = await build({
-  stdin: { contents: `export {router} from './src/app/router.jsx'; export {RouterProvider} from 'react-router-dom';`, resolveDir: fileURLToPath(new URL('../../', import.meta.url)), loader: 'jsx' },
+  stdin: { contents: `export {router} from './src/app/router.jsx'; export {RouterProvider} from 'react-router/dom';`, resolveDir: fileURLToPath(new URL('../../', import.meta.url)), loader: 'jsx' },
   bundle: true, platform: 'node', format: 'esm', write: false, jsx: 'automatic', loader: { '.css': 'empty' },
   define: { 'import.meta.env': JSON.stringify({ BASE_URL: '/' }) },
   plugins: [{ name: 'navigation-fixtures', setup(b) {
-    b.onResolve({ filter: /^(?:react(?:$|[-/])|react-router-dom$|lucide-react$)/ }, args => ({ path: pathToFileURL(require.resolve(args.path)).href, external: true }));
-    b.onLoad({ filter: /\/auth\/AuthGate\.jsx$/ }, () => ({ contents: `import React from 'react'; import {Outlet} from 'react-router-dom'; export default function Gate(){return <Outlet/>}`, loader: 'jsx' }));
-    b.onLoad({ filter: /\/layout\/Shell\.jsx$/ }, () => ({ contents: `import React,{useState} from 'react'; import {Outlet} from 'react-router-dom'; import Sidebar from './Sidebar.jsx'; import {SubbarProvider} from './SubbarContext.jsx'; import {useSubbar} from './useSubbar.js'; function Actions(){return useSubbar().content} export default function Shell(){const [open,setOpen]=useState(true);return <SubbarProvider><div data-mobile-open={open}><Sidebar onNavigate={()=>setOpen(false)}/><Actions/><Outlet/></div></SubbarProvider>}`, loader: 'jsx' }));
+    b.onResolve({ filter: /^(?:react(?:$|[-/])|lucide-react$)/ }, args => ({ path: pathToFileURL(require.resolve(args.path)).href, external: true }));
+    b.onLoad({ filter: /\/auth\/AuthGate\.jsx$/ }, () => ({ contents: `import React from 'react'; import {Outlet} from 'react-router'; export default function Gate(){return <Outlet/>}`, loader: 'jsx' }));
+    b.onLoad({ filter: /\/layout\/Shell\.jsx$/ }, () => ({ contents: `import React,{useState} from 'react'; import {Outlet} from 'react-router'; import Sidebar from './Sidebar.jsx'; import {SubbarProvider} from './SubbarContext.jsx'; import {useSubbar} from './useSubbar.js'; function Actions(){return useSubbar().content} export default function Shell(){const [open,setOpen]=useState(true);return <SubbarProvider><div data-mobile-open={open}><Sidebar onNavigate={()=>setOpen(false)}/><Actions/><Outlet/></div></SubbarProvider>}`, loader: 'jsx' }));
     b.onLoad({ filter: /\/badges\/useBadgeStore\.js$/ }, async ({ path }) => ({
       contents: (await readFile(path, "utf8")).replace(
         "return useContext(BadgeStoreContext);", "return { activity: 3, activityTone: 'warn', releases: 2, isUpdateAvailable: true, system: 'warn' };"

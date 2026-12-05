@@ -194,6 +194,7 @@ export default function useExternalProviderInstances() {
       }
       const definition = definitionByKey.get(normalized.toLowerCase());
       setExternalModalProviderKey(normalized);
+      setExternalModalEnabled(!["thetvdb", "omdb"].includes(normalized.toLowerCase()));
       setExternalModalBaseUrl(definition?.defaultBaseUrl || "");
       setExternalModalStep(2);
     } else {
@@ -213,6 +214,7 @@ export default function useExternalProviderInstances() {
     }
     const definition = definitionByKey.get(normalized.toLowerCase());
     setExternalModalProviderKey(normalized);
+    setExternalModalEnabled(!["thetvdb", "omdb"].includes(normalized.toLowerCase()));
     setExternalModalBaseUrl(definition?.defaultBaseUrl || "");
     setExternalModalAuth({});
     setExternalModalError("");

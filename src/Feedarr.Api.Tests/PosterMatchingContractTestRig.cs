@@ -98,7 +98,8 @@ internal sealed class PosterMatchingContractTestRig : IDisposable
         Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage?>>? comicResponse = null,
         Microsoft.Extensions.Logging.ILogger<PosterFetchService>? posterLogger = null,
         IgdbMatchingState? igdbMatchingState = null,
-        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage?>>? tvmazeResponse = null)
+        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage?>>? tvmazeResponse = null,
+        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage?>>? fanartResponse = null)
     {
         _workspace = new TestWorkspace();
 
@@ -140,7 +141,9 @@ internal sealed class PosterMatchingContractTestRig : IDisposable
         HttpMessageHandler tmdbTransport = completeTmdbMetadata ? new CompleteSearchMetadataHandler(_tmdbHandler, tmdbTotalPages, localizedMovieTitle) : _tmdbHandler;
         if (tmdbResponse is not null) tmdbTransport = new OverrideTmdbHandler(tmdbTransport, tmdbResponse);
         var tmdb = Tmdb = new TmdbClient(new HttpClient(new MatchingProviderRequestHandler(tmdbTransport)), settings, stats, resolver);
-        var fanart = new FanartClient(new HttpClient(new FanartHandler(scenario)), stats, resolver, settings);
+        HttpMessageHandler fanartTransport = new FanartHandler(scenario);
+        if (fanartResponse is not null) fanartTransport = new OverrideTmdbHandler(fanartTransport, fanartResponse);
+        var fanart = new FanartClient(new HttpClient(fanartTransport), stats, resolver, settings);
         _igdbHandler = new IgdbHandler(scenario);
         HttpMessageHandler igdbTransport = _igdbHandler;
         if (igdbResponse is not null) igdbTransport = new OverrideTmdbHandler(igdbTransport, igdbResponse);
@@ -206,12 +209,13 @@ internal sealed class PosterMatchingContractTestRig : IDisposable
             new TestWebHostEnvironment(_workspace.RootDir),
             orchestrator,
             resolver,
-            posterLogger ?? NullLogger<PosterFetchService>.Instance);
+            posterLogger ?? NullLogger<PosterFetchService>.Instance, automaticVideoArtwork: AutomaticArtwork);
 
         _posters = _createPosters(posterOptions);
         SeedSource();
     }
 
+    internal AutomaticVideoArtwork? AutomaticArtwork { get; set; }
     internal string PostersDirectory => Path.Combine(_workspace.DataDir, "posters");
     internal void RestartPosters(Action<AppOptions> configure)
     {
@@ -520,7 +524,7 @@ internal sealed class PosterMatchingContractTestRig : IDisposable
         _workspace.Dispose();
     }
 
-    private sealed class DeterministicProtectionService : IApiKeyProtectionService
+    internal sealed class DeterministicProtectionService : IApiKeyProtectionService
     {
         public string Protect(string plainText)
         {
@@ -578,7 +582,7 @@ internal sealed class PosterMatchingContractTestRig : IDisposable
         public IFileProvider ContentRootFileProvider { get; set; }
     }
 
-    private sealed class TestWorkspace : IDisposable
+    internal sealed class TestWorkspace : IDisposable
     {
         public TestWorkspace()
         {

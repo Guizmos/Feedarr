@@ -1,7 +1,7 @@
 import { useOptionalBadgeStore } from "../badges/useBadgeStore.js";
 import { tr } from "../app/uiText.js";
 import React, { useEffect, useRef, useState } from "react";
-import { NavLink, useLocation } from "react-router-dom";
+import { NavLink, useLocation } from "react-router";
 import { useBadgeDisplaySettings } from "../badges/useBadgeStore.js";
 import useTasks from "../hooks/useTasks.js";
 import AppIcon from "../ui/AppIcon.jsx";

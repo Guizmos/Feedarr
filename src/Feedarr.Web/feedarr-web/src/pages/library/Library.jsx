@@ -867,7 +867,7 @@ export default function Library() {
   }, [selectionSelectedIds, selectionExitMode, load]);
 
   const searchManualTimerRef = useRef(null);
-  const searchManual = useCallback((query, mediaType) => {
+  const searchManual = useCallback((query, mediaType, releaseId) => {
     const q = (query || "").trim();
     clearTimeout(searchManualTimerRef.current);
     if (manualSearchAbortRef.current) {
@@ -892,7 +892,8 @@ export default function Library() {
       setManualProvidersErrored(false);
       try {
         const mt = (mediaType || "").trim();
-        const res = await apiGet(`/api/posters/search?q=${encodeURIComponent(q)}&mediaType=${encodeURIComponent(mt)}`, {
+        const scope = releaseId ? `&releaseId=${encodeURIComponent(releaseId)}` : "";
+        const res = await apiGet(`/api/posters/search?q=${encodeURIComponent(q)}&mediaType=${encodeURIComponent(mt)}${scope}`, {
           signal: abortController.signal,
         });
         if (manualSearchRequestIdRef.current !== requestId || abortController.signal.aborted) return;
@@ -939,7 +940,7 @@ export default function Library() {
     setManualErr("");
     setManualMediaType(nextMediaType);
     setManualOpen(true);
-    if (q) searchManual(q, nextMediaType);
+    if (q) searchManual(q, nextMediaType, it.id);
   }, [selectionSelectedIds, items, searchManual, setManualErr, setManualMediaType, setManualOpen, setManualQuery, setManualResults, setManualTarget]);
 
   const closeManualPoster = useCallback(() => {
@@ -964,7 +965,10 @@ export default function Library() {
     try {
       const provider = String(result.provider || "tmdb").toLowerCase();
       let payload = null;
-      if (provider === "igdb") {
+      if (provider === "thetvdb" || provider === "omdb") {
+        if (!result.artworkToken) return;
+        payload = { provider, artworkToken: result.artworkToken };
+      } else if (provider === "igdb") {
         const posterPath = result.posterPath || result.posterUrl;
         if (!posterPath) return;
         payload = { provider: "igdb", igdbId: result.igdbId, posterPath };
@@ -1346,7 +1350,7 @@ export default function Library() {
         results={manualResults}
         loading={manualLoading}
         error={manualErr}
-        onSearch={searchManual}
+        onSearch={(query, mediaType) => searchManual(query, mediaType, manualTarget?.id)}
         onApply={applyManualPoster}
         mediaType={manualMediaType}
         providersErrored={manualProvidersErrored}

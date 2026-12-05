@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ScrollContainerProvider } from "../context/ScrollContainerContext.js";
-import { Outlet } from "react-router-dom";
+import { Outlet } from "react-router";
 import HttpTransportNotice from "./HttpTransportNotice.jsx";
 import Topbar from "./Topbar.jsx";
 import Sidebar from "./Sidebar.jsx";

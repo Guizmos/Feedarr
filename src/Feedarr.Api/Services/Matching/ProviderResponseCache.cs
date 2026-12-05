@@ -14,6 +14,12 @@ internal sealed class ProviderResponseCache : IDisposable
 
     internal T? Peek<T>(string key) where T : class => _cache.TryGetValue(key, out T? value) ? value : null;
 
+    internal void RemoveIfCurrent<T>(string key, T rejected) where T : class
+    {
+        lock (_gate)
+            if (ReferenceEquals(Peek<T>(key), rejected)) _cache.Remove(key);
+    }
+
     internal void Remember<T>(string key, T value, Func<T, bool> complete) where T : class
     {
         if (!complete(value) || JsonSerializer.Serialize(value).Length > 65536) return;

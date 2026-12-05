@@ -83,8 +83,14 @@ public sealed partial class PosterFetchService
                 context.ReleaseId, claim.Provider, context.VideoType, id.Value);
             MatchingAttemptDiagnostics.Current?.Collection("rss_identity", "identity_resolved");
             diagnosticStage("preparation", "tmdb");
+            var corroborated = claim.Provider switch
+            {
+                "imdb" => CorroboratedVideoIds.From(claim.Id, null),
+                "tvdb" when int.TryParse(claim.Id, out var verifiedTvdb) => CorroboratedVideoIds.From(null, verifiedTvdb),
+                _ => CorroboratedVideoIds.Empty
+            };
             return await PublishVideoV2Async(context, new(id.Value, details.Title!, null, null, context.VideoType, null, null),
-                ct, preservedDetails: details, diagnosticStage: diagnosticStage, diagnosticFailure: diagnosticFailure).ConfigureAwait(false);
+                ct, preservedDetails: details, diagnosticStage: diagnosticStage, diagnosticFailure: diagnosticFailure, acceptedIds: corroborated).ConfigureAwait(false);
         }
         if (claims.Count > 0)
             _logger.LogInformation("RSS identity fallback to V2 releaseId={ReleaseId}", context.ReleaseId);

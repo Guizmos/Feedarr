@@ -53,6 +53,7 @@ public sealed class PostersController : ControllerBase
     private readonly IExternalProviderLimiter _externalProviderLimiter;
     private readonly ILogger<PostersController> _log;
     private readonly TimeSpan _thumbEnqueueTimeout;
+    private readonly ManualVideoPosterService? _manualVideoPosters;
 
     public PostersController(
         ReleaseRepository releases,
@@ -75,9 +76,10 @@ public sealed class PostersController : ControllerBase
         PosterThumbService? thumbService = null,
         IPosterThumbQueue? thumbQueue = null,
         IExternalProviderLimiter? externalProviderLimiter = null,
-        IOptions<AppOptions>? appOptions = null)
+        IOptions<AppOptions>? appOptions = null, ManualVideoPosterService? manualVideoPosters = null)
     {
         _releases = releases;
+        _manualVideoPosters = manualVideoPosters;
         _mediaEntities = mediaEntities;
         _activity = activity;
         _posterFetch = posterFetch;
@@ -294,6 +296,7 @@ public sealed class PostersController : ControllerBase
         public string? PosterPath { get; set; }
         public int? IgdbId { get; set; }
         public string? ProviderId { get; set; }
+        public string? ArtworkToken { get; set; }
     }
 
     private sealed class PosterSearchResult
@@ -309,6 +312,16 @@ public sealed class PostersController : ControllerBase
         public string? PosterUrl { get; set; }
         public string? PosterLang { get; set; }
         public string? PosterSize { get; set; }
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public string? ArtworkToken { get; set; }
+    }
+
+    [HttpGet("release/{id:long}/manual-preview/{token}")]
+    public IActionResult GetManualVideoPreview([FromRoute] long id, [FromRoute] string token)
+    {
+        if (_manualVideoPosters?.GetChoice(token, id) is not { } choice) return NotFound();
+        Response.Headers.CacheControl = "private, no-store";
+        return File(choice.Bytes, GetContentTypeForPoster("poster" + choice.Extension));
     }
 
     [HttpDelete("release/{id:long}/manual")]
@@ -343,6 +356,18 @@ public sealed class PostersController : ControllerBase
         }
 
         var provider = (dto?.Provider ?? "").Trim().ToLowerInvariant();
+        if (provider is ExternalProviderKeys.TheTvdb or ExternalProviderKeys.Omdb)
+        {
+            if (dto?.ArtworkToken is not { } token || _manualVideoPosters?.GetChoice(token, id, provider) is not { } choice)
+                return BadRequest(new { error = "manual artwork unavailable" });
+            try { await _posterFetch.SaveManualVideoPosterAsync(choice, ct).ConfigureAwait(false); }
+            catch (ReleaseRepository.StaleMatchException)
+            {
+                return Conflict(new { error = "matching identity changed" });
+            }
+            return Ok(BuildPosterResponse(null));
+        }
+
         if (provider != "tmdb" && provider != "igdb" && provider != ExternalProviderKeys.TheAudioDb
             && provider != ExternalProviderKeys.GoogleBooks && provider != ExternalProviderKeys.OpenLibrary
             && provider != ExternalProviderKeys.ComicVine && provider != ExternalProviderKeys.MusicBrainz
@@ -448,7 +473,8 @@ public sealed class PostersController : ControllerBase
 
     // GET /api/posters/search?q=title&mediaType=movie|series|game|audio
     [HttpGet("search")]
-    public async Task<IActionResult> Search([FromQuery] string? q, [FromQuery] string? mediaType, CancellationToken ct)
+    public async Task<IActionResult> Search([FromQuery] string? q, [FromQuery] string? mediaType, CancellationToken ct,
+        [FromQuery] long? releaseId = null)
     {
         var query = (q ?? "").Trim();
         if (string.IsNullOrWhiteSpace(query)) return Ok(new { results = Array.Empty<object>(), providersErrored = false });
@@ -656,6 +682,24 @@ public sealed class PostersController : ControllerBase
                 PosterLang = r.OriginalLanguage,
                 PosterSize = string.IsNullOrWhiteSpace(r.PosterPath) ? null : "w342"
             }));
+        }
+
+        // Release-scoped companion results are opt-in. Older clients receive
+        // exactly the same providers and payload as before.
+        if (releaseId is > 0 && mediaType is ("movie" or "series") && _manualVideoPosters is not null &&
+            !results.Any(row => ManualVideoPosterService.HasRelevantTmdbPoster(query, row.Title, row.PosterPath)) &&
+            await _manualVideoPosters.SearchAsync(releaseId.Value, query, mediaType, MarkError, ct).ConfigureAwait(false) is { } choice)
+        {
+            results.Insert(0, new PosterSearchResult
+            {
+                Provider = choice.Candidate.Provider,
+                ProviderId = choice.Candidate.ProviderId,
+                Title = choice.Candidate.Title,
+                Year = choice.Candidate.Year,
+                MediaType = mediaType,
+                PosterUrl = $"/api/posters/release/{releaseId}/manual-preview/{choice.Token}",
+                ArtworkToken = choice.Token
+            });
         }
 
         var deduped = results
