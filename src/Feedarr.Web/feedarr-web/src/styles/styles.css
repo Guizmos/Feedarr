@@ -1709,13 +1709,47 @@ html.display-mode-standalone body {
   font-size: 14px;
 }
 
+.posterManualModal .modal-body,
+.posterManualContent{
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.posterManualContent{
+  padding: 12px;
+}
+.posterManualOriginal{
+  flex: none;
+  margin-bottom: 8px;
+  font-size: .875rem;
+}
+.posterManualOriginal [role="status"]{
+  margin-inline-start: 8px;
+}
+.posterManualOriginalRow{
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.posterManualOriginalText{
+  min-width: 0;
+  flex: 1;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.posterManualOriginalRow .iconbtn{
+  flex: none;
+}
 .posterManualSearch{
+  flex: none;
   display:flex;
   gap: 8px;
   align-items:center;
 }
 .posterManualSearch input{
   flex: 1;
+  min-width: 0;
   height: 38px;
   padding: 0 10px;
   border-radius: 8px;
@@ -1724,6 +1758,7 @@ html.display-mode-standalone body {
 }
 
 .posterManualResults{
+  min-height: 0;
   margin-top: 12px;
   display:grid;
   grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));

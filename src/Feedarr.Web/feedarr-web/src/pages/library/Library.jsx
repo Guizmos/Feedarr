@@ -1345,6 +1345,7 @@ export default function Library() {
       <ManualPosterModal
         open={manualOpen}
         onClose={closeManualPoster}
+        originalTitle={manualTarget?.title}
         query={manualQuery}
         setQuery={setManualQuery}
         results={manualResults}

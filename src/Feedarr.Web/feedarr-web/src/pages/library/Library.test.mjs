@@ -115,7 +115,9 @@ test("Library loads beyond 200, displays the SQL total, reaches the end and rese
 });
 
 test("the manual poster modal searches on open and submit, and applies a supplemental preview by token", async () => {
+  const originalTitle = "The.Matrix.1999.MULTi.1080p.BluRay.x264-SAMPLE";
   const searches = [];
+  const copied = [];
   const writes = [];
   const f = await fixture((url, options) => {
     const { pathname, searchParams } = new URL(url, "https://fixture.test");
@@ -124,7 +126,7 @@ test("the manual poster modal searches on open and submit, and applies a supplem
     if (pathname === "/api/sources") return json([{ id: 1, name: "alpha", enabled: 1 }]);
     if (pathname === "/api/apps") return json([]);
     if (pathname === "/api/feed/releases") return json({
-      totalCount: 1, items: [{ id: 42, sourceId: 1, title: "The Matrix", mediaType: "movie", unifiedCategoryKey: "films" }],
+      totalCount: 1, items: [{ id: 42, sourceId: 1, title: originalTitle, titleClean: "The Matrix", mediaType: "movie", unifiedCategoryKey: "films" }],
       pagination: { hasMore: false }, facets: { categories: ["films"] },
     });
     if (pathname === "/api/posters/search") {
@@ -151,6 +153,15 @@ test("the manual poster modal searches on open and submit, and applies a supplem
     assert.deepEqual(searches, [{ q: "The Matrix", releaseId: "42" }]);
     assert.equal(document.querySelector(".posterManualResult a").href, "https://www.omdbapi.com/");
     const input = document.querySelector(inputSelector);
+    const original = document.querySelector(".posterManualOriginalText");
+    assert.equal(input.value, "The Matrix");
+    assert.equal(original.textContent, originalTitle);
+    assert.ok(original.compareDocumentPosition(input) & window.Node.DOCUMENT_POSITION_FOLLOWING);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true, value: { writeText: async text => { copied.push(text); } },
+    });
+    await click('button[aria-label="Copier le titre original"]');
+    assert.deepEqual(copied, [originalTitle]);
     await act(async () => {
       Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set.call(input, "Matrix");
       input.dispatchEvent(new window.Event("input", { bubbles: true }));
@@ -160,6 +171,7 @@ test("the manual poster modal searches on open and submit, and applies a supplem
     await click(".posterManualSearch button");
     await f.waitFor(() => searches.length === 2);
     assert.deepEqual(searches[1], { q: "Matrix", releaseId: "42" });
+    assert.equal(document.querySelector(".posterManualOriginalText").textContent, originalTitle);
     await click('[aria-label="Appliquer le poster The Matrix"]');
     await f.waitFor(() => writes.length === 1);
     assert.deepEqual(writes, [{ provider: "omdb", artworkToken: "fixture-token" }]);
