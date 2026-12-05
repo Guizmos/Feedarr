@@ -16,23 +16,16 @@ export default defineConfig({
     },
   }],
   build: {
-    rollupOptions: {
+    // Keep the browser support floor from Vite 7.
+    target: ["chrome107", "edge107", "firefox104", "safari16"],
+    rolldownOptions: {
       output: {
-        manualChunks(id) {
-          if (!id.includes("node_modules")) return;
-          if (id.includes("lucide-react")) return "vendor-icons";
-          if (id.includes("react-router-dom")) return "vendor-router";
-          if (
-            id.includes("/react/") ||
-            id.includes("\\react\\") ||
-            id.includes("/react-dom/") ||
-            id.includes("\\react-dom\\") ||
-            id.includes("/scheduler/") ||
-            id.includes("\\scheduler\\")
-          ) {
-            return "vendor-react";
-          }
-          return;
+        codeSplitting: {
+          groups: [
+            { name: "vendor-icons", test: /[/\\]node_modules[/\\]lucide-react[/\\]/ },
+            { name: "vendor-router", test: /[/\\]node_modules[/\\]react-router(?:-dom)?[/\\]/ },
+            { name: "vendor-react", test: /[/\\]node_modules[/\\](?:react|react-dom|scheduler)[/\\]/, priority: 1 },
+          ],
         },
       },
     },
