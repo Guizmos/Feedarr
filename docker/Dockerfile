@@ -1,11 +1,15 @@
 # ── stage 1: build React UI ───────────────────────────────────────────────────
 # $BUILDPLATFORM = native arch of the build host (amd64 or arm64).
 # Running node/npm natively avoids QEMU emulation for the build stages.
-FROM --platform=$BUILDPLATFORM node:22-alpine AS web-build
+FROM --platform=$BUILDPLATFORM node:26.14.0-alpine3.24 AS web-build
 WORKDIR /app
 
+COPY .nvmrc ./
 COPY src/Feedarr.Web/feedarr-web/package*.json ./
-RUN npm ci
+RUN test "$(node --version)" = "v$(cat .nvmrc)" \
+    && node --version \
+    && npm --version \
+    && npm ci --engine-strict
 
 COPY src/Feedarr.Web/feedarr-web/ ./
 RUN npm run build

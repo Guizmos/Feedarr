@@ -30,7 +30,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4.4.0
         with:
-          node-version: 20
+          node-version-file: .nvmrc
           cache: npm
           cache-dependency-path: src/Feedarr.Web/feedarr-web/package-lock.json
 
@@ -73,7 +73,10 @@ jobs:
 
       - name: Install frontend dependencies
         working-directory: src/Feedarr.Web/feedarr-web
-        run: npm ci
+        run: |
+          node --version
+          npm --version
+          npm ci --engine-strict
 
       - name: Check frontend vulnerabilities
         working-directory: src/Feedarr.Web/feedarr-web
