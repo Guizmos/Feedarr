@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import React, { act } from "react";
-import { MemoryRouter, Routes, Route } from "react-router-dom";
+import { MemoryRouter, Routes, Route } from "react-router";
 import { createDomEnvironment } from "./domEnvironment.mjs";
 const require = createRequire(import.meta.url);
 const source = fileURLToPath(new URL("../", import.meta.url));

@@ -10,7 +10,8 @@ import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { createMemoryRouter, RouterProvider } from "react-router-dom";
+import { createMemoryRouter } from "react-router";
+import { RouterProvider } from "react-router/dom";
 
 const require = createRequire(import.meta.url);
 const bundle = await build({ stdin: { contents: "export {default as Boundary} from './ErrorBoundary.jsx'; export {default as RouteBoundary} from './RouteErrorBoundary.jsx';", resolveDir: fileURLToPath(new URL("../", import.meta.url)), loader: "jsx" }, bundle: true, format: "esm", platform: "node", write: false,

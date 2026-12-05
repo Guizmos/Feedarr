@@ -1,5 +1,5 @@
 import React from "react";
-import { useNavigate, useRouteError } from "react-router-dom";
+import { useNavigate, useRouteError } from "react-router";
 
 function resolveErrorMessage(error) {
   if (!error) return "Une erreur inattendue est survenue.";

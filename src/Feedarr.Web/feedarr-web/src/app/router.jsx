@@ -1,5 +1,5 @@
 import React from "react";
-import { createBrowserRouter, Navigate } from "react-router-dom";
+import { createBrowserRouter, Navigate } from "react-router";
 import AuthGate from "../auth/AuthGate.jsx";
 import Login from "../pages/Login.jsx";
 import Shell from "../layout/Shell.jsx";

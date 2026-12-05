@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { useLocation, useSearchParams } from "react-router-dom";
+import { useLocation, useSearchParams } from "react-router";
 import LogoutButton from "../auth/LogoutButton.jsx";
 import AppIcon from "../ui/AppIcon.jsx";
 
