@@ -7,4 +7,6 @@ public enum ProviderKind
     Fanart = 2,
     TvMaze = 3,
     Others = 4,
+    TheTvdb = 5,
+    Omdb = 6,
 }

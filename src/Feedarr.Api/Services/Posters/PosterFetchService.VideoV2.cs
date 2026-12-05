@@ -221,9 +221,12 @@ public sealed partial class PosterFetchService
                 return Abstain(ranked.Decision.ToString().ToLowerInvariant(), diagnosticReason: ranked.Decision == CandidateDecision.Reject ? ranked.Candidates.Count == 0 ? "no_candidates" : "candidates_rejected" : "ambiguous");
             if (_releases.ReadMatchingShadowState(context.ReleaseId) != current) return Abstain("identity_changed", 409);
             _releases.ValidateMatching(context.ReleaseId);
+            var acceptedIds = type == "tv" ? CorroboratedVideoIds.FromAccepted(projected
+                .Where(candidate => candidate.Identity == identity)
+                .SelectMany(candidate => candidate.KnownExternalIdentities ?? [])) : CorroboratedVideoIds.Empty;
             Enter("preparation", identity.Provider);
             if (identity.Provider == "tvmaze")
-                return await PublishTvMazeV2Async(context, int.Parse(identity.Id, System.Globalization.CultureInfo.InvariantCulture), timeout.Token, diagnosticStage: Enter, diagnosticFailure: error => Record("derived_pending", error is OperationCanceledException ? "cancellation" : "materialization_error", error.GetType().Name)).ConfigureAwait(false);
+                return await PublishTvMazeV2Async(context, int.Parse(identity.Id, System.Globalization.CultureInfo.InvariantCulture), timeout.Token, diagnosticStage: Enter, diagnosticFailure: error => Record("derived_pending", error is OperationCanceledException ? "cancellation" : "materialization_error", error.GetType().Name), acceptedIds: acceptedIds).ConfigureAwait(false);
             var selected = observed.Where(r => r.Result.TmdbId.ToString(System.Globalization.CultureInfo.InvariantCulture) == identity.Id)
                 .OrderByDescending(r => !string.IsNullOrWhiteSpace(r.Result.PosterPath)).First().Result;
             var confidence = (float)ranked.Candidates.First(r => r.Identity == identity).Confidence;
@@ -231,7 +234,7 @@ public sealed partial class PosterFetchService
                 context.ReleaseId, type, identity.Id, confidence, searchRequests, used);
             // One identity only. Preparation/publication is isolated from the legacy decision path;
             // missing mandatory TMDB evidence abstains rather than choosing another work/provider.
-            return await PublishVideoV2Async(context, selected, timeout.Token, diagnosticStage: Enter, diagnosticFailure: error => Record("derived_pending", error is OperationCanceledException ? "cancellation" : "materialization_error", error.GetType().Name)).ConfigureAwait(false);
+            return await PublishVideoV2Async(context, selected, timeout.Token, diagnosticStage: Enter, diagnosticFailure: error => Record("derived_pending", error is OperationCanceledException ? "cancellation" : "materialization_error", error.GetType().Name), acceptedIds: acceptedIds).ConfigureAwait(false);
         }
         catch (ReleaseRepository.StaleMatchException) { throw; }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -241,13 +244,15 @@ public sealed partial class PosterFetchService
         }
         catch (Exception error)
         {
-            var failure = VideoMatchingFailure.Classify(error, stage);
+            var failure = error is OperationCanceledException
+                ? new VideoMatchingFailure("provider_timeout", 503)
+                : VideoMatchingFailure.Classify(error, stage);
             Record(failure.Invariant ?? failure.Category, failure.Category, error.GetType().Name);
             return new(false, failure.Status, new { error = "matching_v2_abstained", reason = "not_evaluable_provider_or_publication_error" }, context.SourceId)
             {
                 FailureLogLevel = failure.Category switch
                 {
-                    "cancelled_or_timeout" or "provider_timeout" or "provider_transient" => LogLevel.Warning,
+                    "cancelled_or_timeout" or "provider_timeout" or "provider_transient" or "provider_quota" or "provider_network" => LogLevel.Warning,
                     "coverage_budget" or "coverage_invalid" => LogLevel.Information,
                     _ => LogLevel.Error
                 }

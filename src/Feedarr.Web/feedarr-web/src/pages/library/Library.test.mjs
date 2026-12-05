@@ -113,3 +113,55 @@ test("Library loads beyond 200, displays the SQL total, reaches the end and rese
     assert.ok(nav().textContent.includes("Page 1 sur 1"));
   } finally { window.HTMLElement.prototype.getBoundingClientRect = originalRect; await f.close(); }
 });
+
+test("the manual poster modal searches on open and submit, and applies a supplemental preview by token", async () => {
+  const searches = [];
+  const writes = [];
+  const f = await fixture((url, options) => {
+    const { pathname, searchParams } = new URL(url, "https://fixture.test");
+    if (pathname === "/api/auth/session") return json({ authenticated: true, authRequired: true, authConfigured: true, csrfToken: "fixture" });
+    if (pathname === "/api/settings/ui") return json({ defaultView: "list", defaultLimit: 100, uiLanguage: "fr-FR" });
+    if (pathname === "/api/sources") return json([{ id: 1, name: "alpha", enabled: 1 }]);
+    if (pathname === "/api/apps") return json([]);
+    if (pathname === "/api/feed/releases") return json({
+      totalCount: 1, items: [{ id: 42, sourceId: 1, title: "The Matrix", mediaType: "movie", unifiedCategoryKey: "films" }],
+      pagination: { hasMore: false }, facets: { categories: ["films"] },
+    });
+    if (pathname === "/api/posters/search") {
+      searches.push({ q: searchParams.get("q"), releaseId: searchParams.get("releaseId") });
+      return json({ results: [{ title: "The Matrix", provider: "omdb", posterUrl: "/preview", artworkToken: "fixture-token" }] });
+    }
+    if (pathname === "/api/posters/release/42/manual") {
+      writes.push(JSON.parse(options.body));
+      return json({ ok: true, posterFile: "omdb-manual.png", posterUpdatedAtTs: 3 });
+    }
+    return json({});
+  });
+  const click = async selector => {
+    await f.waitFor(() => document.querySelector(selector));
+    await act(async () => document.querySelector(selector).click());
+  };
+  try {
+    await click(".subaction--select");
+    await f.waitFor(() => document.body.textContent.includes("Résultats : 1"));
+    await f.click("Select all");
+    await click('button[title="Poster manuel"]');
+    const inputSelector = 'input[aria-label="Titre à rechercher pour le poster"]';
+    await f.waitFor(() => document.querySelector(".posterManualResult a"));
+    assert.deepEqual(searches, [{ q: "The Matrix", releaseId: "42" }]);
+    assert.equal(document.querySelector(".posterManualResult a").href, "https://www.omdbapi.com/");
+    const input = document.querySelector(inputSelector);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set.call(input, "Matrix");
+      input.dispatchEvent(new window.Event("input", { bubbles: true }));
+      await new Promise(resolve => setTimeout(resolve, 450));
+    });
+    assert.equal(searches.length, 1, "typing must never spend OMDb quota");
+    await click(".posterManualSearch button");
+    await f.waitFor(() => searches.length === 2);
+    assert.deepEqual(searches[1], { q: "Matrix", releaseId: "42" });
+    await click('[aria-label="Appliquer le poster The Matrix"]');
+    await f.waitFor(() => writes.length === 1);
+    assert.deepEqual(writes, [{ provider: "omdb", artworkToken: "fixture-token" }]);
+  } finally { await f.close(); }
+});

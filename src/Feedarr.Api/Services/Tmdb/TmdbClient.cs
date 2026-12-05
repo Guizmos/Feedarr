@@ -1,3 +1,4 @@
+using Feedarr.Api.Services.Posters;
 using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -23,7 +24,10 @@ public sealed partial class TmdbClient : IDisposable
         string? Directors,
         string? Writers,
         string? Cast,
-        string? PosterPath = null);
+        string? PosterPath = null)
+    {
+        internal Feedarr.Api.Services.Matching.CorroboratedVideoIds? ExternalIds { get; init; }
+    }
 
     private readonly Feedarr.Api.Services.Matching.ProviderResponseCache _matchingResponses = new();
     public void Dispose() => _matchingResponses.Dispose();
@@ -237,7 +241,8 @@ public sealed partial class TmdbClient : IDisposable
     /// Picks a poster path with language priority based on UI media-info settings,
     /// then common fallbacks, then language-agnostic posters.
     /// </summary>
-    internal sealed record PreferredPoster(string? Path, string? Language);
+    internal sealed record PreferredPoster(string? Path, string? Language,
+        VideoPosterOutcome Outcome = VideoPosterOutcome.Available);
     internal string PreferredPosterLanguage => UiLanguageCatalog.GetMediaInfoIso639_1(GetMediaInfoLanguage());
 
     public async Task<string?> GetPreferredPosterPathAsync(int tmdbId, string mediaType, CancellationToken ct, bool verifyIdentity = false)
@@ -249,14 +254,14 @@ public sealed partial class TmdbClient : IDisposable
         if (forceRefresh) return await GetPreferredPosterCoreAsync(tmdbId, mediaType, ct, verifyIdentity).ConfigureAwait(false);
         var credential = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(TryGetApiKey() ?? "")));
         return await _matchingResponses.GetAsync($"preferred-image:{credential}:{mediaType}:{tmdbId}:{PreferredPosterLanguage}:{verifyIdentity}",
-            async token => (PreferredPoster?)await GetPreferredPosterCoreAsync(tmdbId, mediaType, token, verifyIdentity).ConfigureAwait(false), value => value.Path is not null, ct).ConfigureAwait(false) ?? new(null, null);
+            async token => (PreferredPoster?)await GetPreferredPosterCoreAsync(tmdbId, mediaType, token, verifyIdentity).ConfigureAwait(false), value => value.Path is not null, ct).ConfigureAwait(false) ?? new(null, null, VideoPosterOutcome.InvalidResponse);
     }
 
     private async Task<PreferredPoster> GetPreferredPosterCoreAsync(int tmdbId, string mediaType, CancellationToken ct, bool verifyIdentity = false)
     {
         var key = TryGetApiKey();
-        if (string.IsNullOrWhiteSpace(key)) return new(null, null);
-        if (tmdbId <= 0) return new(null, null);
+        if (string.IsNullOrWhiteSpace(key) || tmdbId <= 0)
+            return new(null, null, VideoPosterOutcome.NotApplicable);
 
         var kind = mediaType == "series" ? "tv" : "movie";
         var posterLanguagePriority = UiLanguageCatalog.BuildPosterLanguagePriority(GetMediaInfoLanguage());
@@ -265,12 +270,15 @@ public sealed partial class TmdbClient : IDisposable
         var data = await GetJsonAsync<ImagesResponse>(url, ct).ConfigureAwait(false);
         if (verifyIdentity && (data is null || !MatchesResponseIdentity(data.Id, tmdbId))) throw new InvalidDataException("tmdb_images_identity_mismatch");
         var posters = data?.Posters?
-            .Where(x => !string.IsNullOrWhiteSpace(x.FilePath))
+            .Where(x => x is not null && !string.IsNullOrWhiteSpace(x.FilePath))
             .OrderByDescending(x => x.VoteCount)
             .ThenByDescending(x => x.VoteAverage)
             .ThenByDescending(x => x.Width * x.Height)
             .ToList();
-        if (posters is null || posters.Count == 0) return new(null, null);
+        if (posters is null || posters.Count == 0)
+            return new(null, null, data?.Posters?.Count == 0
+                ? VideoPosterOutcome.Absent
+                : VideoPosterOutcome.InvalidResponse);
 
         static bool IsLang(ImageItem item, string lang)
             => string.Equals((item.Iso639_1 ?? "").Trim(), lang, StringComparison.OrdinalIgnoreCase);
@@ -413,7 +421,7 @@ public sealed partial class TmdbClient : IDisposable
             credits?.Writers,
             credits?.Cast,
             r.PosterPath
-        );
+        ) { ExternalIds = verifyIdentity ? Feedarr.Api.Services.Matching.CorroboratedVideoIds.From(r.ImdbId, null) : null };
     }
 
     public Task<DetailsResult?> GetTvDetailsAsync(int tmdbId, CancellationToken ct)
@@ -477,7 +485,7 @@ public sealed partial class TmdbClient : IDisposable
             credits?.Writers,
             credits?.Cast,
             r.PosterPath
-        );
+        ) { ExternalIds = verifyIdentity ? Feedarr.Api.Services.Matching.CorroboratedVideoIds.FromExternal(r.ExternalIds, tmdb: true) : null };
     }
 
     // DTOs TMDB (snake_case)
@@ -577,6 +585,7 @@ public sealed partial class TmdbClient : IDisposable
 
     private sealed class MovieDetailsResponse
     {
+        [JsonPropertyName("imdb_id")] public string? ImdbId { get; set; }
         [JsonPropertyName("poster_path")] public string? PosterPath { get; set; }
         [JsonPropertyName("id")] public JsonElement? Id { get; set; }
         [JsonPropertyName("media_type")] public JsonElement? MediaType { get; set; }
@@ -607,6 +616,7 @@ public sealed partial class TmdbClient : IDisposable
 
     private sealed class TvDetailsResponse
     {
+        [JsonPropertyName("external_ids")] public JsonElement ExternalIds { get; set; }
         [JsonPropertyName("poster_path")] public string? PosterPath { get; set; }
         [JsonPropertyName("media_type")]
         public JsonElement? MediaType { get; set; }

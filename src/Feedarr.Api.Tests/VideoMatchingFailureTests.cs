@@ -7,7 +7,8 @@ namespace Feedarr.Api.Tests;
 public sealed class VideoMatchingFailureTests
 {
     [Theory]
-    [InlineData(429, "provider_transient", 503)]
+    [InlineData(429, "provider_quota", 503)]
+    [InlineData(408, "provider_timeout", 503)]
     [InlineData(500, "provider_transient", 503)]
     [InlineData(401, "provider_permanent", 422)]
     public void HttpFailuresHaveBoundedRetryClassification(int status, string category, int result)
@@ -22,6 +23,7 @@ public sealed class VideoMatchingFailureTests
     public void TimeoutParsingBudgetPublicationAndCancellationAreDistinct()
     {
         Assert.Equal("provider_timeout", VideoMatchingFailure.Classify(new TimeoutException(), "collection").Category);
+        Assert.Equal("provider_network", VideoMatchingFailure.Classify(new HttpRequestException(), "collection").Category);
         Assert.Equal("provider_parse", VideoMatchingFailure.Classify(new JsonException("secret"), "collection").Category);
         Assert.Equal("coverage_budget", VideoMatchingFailure.Classify(new InvalidDataException("tv_http_budget"), "enrichment").Category);
         Assert.Equal("publication_error", VideoMatchingFailure.Classify(new IOException("secret"), "publication").Category);

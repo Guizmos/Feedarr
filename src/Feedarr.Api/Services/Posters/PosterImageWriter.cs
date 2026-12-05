@@ -6,6 +6,12 @@ internal static class PosterImageWriter
 {
     internal static async Task WriteAsync(string path, byte[] bytes, CancellationToken ct)
     {
+        Validate(bytes, ct);
+        await File.WriteAllBytesAsync(path, bytes, ct).ConfigureAwait(false);
+    }
+
+    internal static SKEncodedImageFormat Validate(byte[] bytes, CancellationToken ct)
+    {
         // Decode before creating/replacing any published file. A MIME type,
         // extension or signature alone does not establish that this is an image.
         ct.ThrowIfCancellationRequested();
@@ -17,6 +23,6 @@ internal static class PosterImageWriter
         using var bitmap = new SKBitmap(codec.Info);
         if (codec.GetPixels(bitmap.Info, bitmap.GetPixels()) != SKCodecResult.Success)
             throw new InvalidDataException("Downloaded poster image is corrupt or incomplete");
-        await File.WriteAllBytesAsync(path, bytes, ct).ConfigureAwait(false);
+        return codec.EncodedFormat;
     }
 }

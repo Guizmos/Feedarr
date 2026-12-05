@@ -45,9 +45,12 @@ export default function ManualPosterModal({
         <div className="posterManualResults">
           {results.map((r, idx) => {
             const providerLabel = String(r?.provider || "tmdb").toUpperCase();
+            const attribution = r?.provider === "thetvdb" ? "https://thetvdb.com/"
+              : r?.provider === "omdb" ? "https://www.omdbapi.com/" : null;
             const posterLang = String(r?.posterLang || r?.lang || "").toUpperCase();
             const posterSize = getPosterSizeLabel(r);
             const isPosterMissing = !r?.posterPath && !r?.posterUrl;
+            const Result = attribution && !isPosterMissing ? "div" : "button";
             const badges = [
               providerLabel ? { key: "provider", label: providerLabel } : null,
               posterLang ? { key: "lang", label: posterLang } : null,
@@ -55,9 +58,17 @@ export default function ManualPosterModal({
             ].filter(Boolean);
 
             return (
-              <button
+              <Result
                 key={`${r.provider || "tmdb"}-${r.igdbId ?? r.tmdbId ?? "0"}-${r.posterPath || r.posterUrl || "noposter"}-${idx}`}
-                type="button"
+                {...(Result === "div" ? {
+                  role: "button",
+                  tabIndex: 0,
+                  onKeyDown: (event) => {
+                    if (event.target !== event.currentTarget || !["Enter", " "].includes(event.key)) return;
+                    event.preventDefault();
+                    onApply(r);
+                  },
+                } : { type: "button", disabled: isPosterMissing })}
                 className={`posterManualResult${isPosterMissing ? " posterManualResult--disabled" : ""}`}
                 onClick={() => {
                   if (!isPosterMissing) onApply(r);
@@ -68,7 +79,6 @@ export default function ManualPosterModal({
                     : `Appliquer le poster ${r.title || ""}`.trim()
                 }
                 title={isPosterMissing ? `Aucun poster disponible sur ${providerLabel}` : "Appliquer ce poster"}
-                disabled={isPosterMissing}
               >
                 {r.posterUrl ? (
                   <img src={r.posterUrl} alt={r.title || ""} loading="lazy" />
@@ -82,12 +92,20 @@ export default function ManualPosterModal({
                   {badges.length > 0 ? (
                     <div className="posterManualBadges">
                       {badges.map((badge) => (
-                        <span
-                          key={`${badge.key}-${badge.label}`}
-                          className={`posterBadge posterBadge--${badge.key}`}
-                        >
-                          {badge.label}
-                        </span>
+                        badge.key === "provider" && attribution && Result === "div" ? (
+                          <a
+                            key={badge.key}
+                            className="posterBadge posterBadge--provider"
+                            href={attribution}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={(event) => event.stopPropagation()}
+                          >{badge.label}</a>
+                        ) : (
+                          <span key={`${badge.key}-${badge.label}`} className={`posterBadge posterBadge--${badge.key}`}>
+                            {badge.label}
+                          </span>
+                        )
                       ))}
                     </div>
                   ) : null}
@@ -96,11 +114,11 @@ export default function ManualPosterModal({
                     {r.mediaType ? <span>{r.mediaType}</span> : null}
                   </div>
                 </div>
-              </button>
+              </Result>
             );
           })}
 
-          {!loading && providersErrored && results.length === 0 && (
+          {!loading && providersErrored && !results.some((result) => result.posterPath || result.posterUrl) && (
             <div className="warningbox" style={{ marginTop: 10 }}>
               Certains fournisseurs sont indisponibles — les résultats peuvent être incomplets.
             </div>

@@ -27,6 +27,8 @@ function hasRequiredAuth(instance, definition) {
 
 const PROVIDER_LABELS = {
   tmdb: "TMDB",
+  thetvdb: "TheTVDB",
+  omdb: "OMDb",
   tvmaze: "TVmaze",
   fanart: "Fanart.tv",
   igdb: "IGDB",

@@ -1,6 +1,7 @@
 import { buildIndexerPillStyle, getSourceColor } from "../../utils/sourceColors.js";
 import { getIndexerClass } from "../library/utils/helpers.js";
 import { CategoryBubble } from "../../ui/ItemRow.jsx";
+import OmdbQuotaStatus from "../../ui/OmdbQuotaStatus.jsx";
 import { percentage, successPercentage, displayCount, providerRows } from "./statisticsModel.js";
 import SectionNavigation from "../../ui/SectionNavigation.jsx";
 import InfoTooltip from "../../ui/InfoTooltip.jsx";
@@ -881,7 +882,7 @@ function ProvidersPanel({ refreshKey, summary, overview }) {
       <section className="card statistics-group-card statistics-overview">
         <h2 className="card-title settings-label-info">{tr("Fournisseurs de métadonnées", "Metadata providers")}<InfoTooltip label={tr("Statistiques historiques", "Historical statistics")}>{tr("Cumuls persistés, moteurs V1/V2 non distingués. La latence fournie est une estimation historique (durée cumulée / tous les appels), pouvant inclure des appels non chronométrés. — indique une absence de mesure exploitable. Les limitations proviennent de l’état déjà en cache, sans test réseau.", "Persisted totals without V1/V2 separation. Latency is a historical estimate (accumulated duration / all calls), potentially including untimed calls. — means no usable measurement. Limits use cached availability without network probes.")}</InfoTooltip></h2>
         <div className="statistics-table-wrap"><table className="stats-table"><thead><tr>{[tr("Fournisseur", "Provider"), tr("Appels", "Calls"), tr("Échecs", "Failures"), tr("Taux d’échec", "Failure rate"), tr("Latence estimée", "Estimated latency"), tr("État / limites", "Status / limits")].map(label => <th key={label}>{label}</th>)}</tr></thead><tbody>
-          {providerRows(data, externalProviders).map(row => <tr key={row.key}><th scope="row">{row.name}</th><td>{displayCount(row.calls)}</td><td>{displayCount(row.failures)}</td><td>{row.rate == null ? "—" : `${row.rate}%`}</td><td>{row.latency == null ? "—" : `${row.latency} ms`}</td><td>{row.enabled === false ? tr("Désactivé", "Disabled") : (row.availability ? tr(row.availability.fr, row.availability.en) : null) || (row.enabled ? tr("Actif", "Enabled") : tr("Non configuré", "Not configured"))}</td></tr>)}
+          {providerRows(data, externalProviders).map(row => <tr key={row.key}><th scope="row">{row.name}</th><td>{displayCount(row.calls)}</td><td>{displayCount(row.failures)}</td><td>{row.rate == null ? "—" : `${row.rate}%`}</td><td>{row.latency == null ? "—" : `${row.latency} ms`}</td><td>{row.enabled === false ? tr("Désactivé", "Disabled") : (row.availability ? tr(row.availability.fr, row.availability.en) : null) || (row.enabled ? tr("Actif", "Enabled") : tr("Non configuré", "Not configured"))}{row.key === "omdb" && <><br /><OmdbQuotaStatus quota={row.omdbQuota} /></>}</td></tr>)}
         </tbody></table></div>
       </section>
 

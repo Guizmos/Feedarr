@@ -24,6 +24,8 @@ using Feedarr.Api.Services.Rawg;
 using Feedarr.Api.Services.Torznab;
 using Feedarr.Api.Services.Tmdb;
 using Feedarr.Api.Services.TvMaze;
+using Feedarr.Api.Services.TheTvdb;
+using Feedarr.Api.Services.Omdb;
 using Microsoft.AspNetCore.Routing;
 using Feedarr.Api.Services.Security;
 using Feedarr.Api.Services.Backup;
@@ -362,7 +364,7 @@ builder.Services.AddHttpClient<FanartClient>(c =>
     c.Timeout = TimeSpan.FromSeconds(25);
     c.BaseAddress = new Uri("https://webservice.fanart.tv/v3/");
     c.DefaultRequestHeaders.UserAgent.ParseAdd("Feedarr/1.0");
-}).UsePublicProviderTransport()
+}).RemoveAllLoggers().UsePublicProviderTransport()
   .AddHttpMessageHandler<ProviderCircuitBreakerHandler>()
   .AddHttpMessageHandler<TransientHttpRetryHandler>();
 
@@ -385,6 +387,33 @@ builder.Services.AddHttpClient<TvMazeClient>(c =>
 }).UsePublicProviderTransport()
   .AddHttpMessageHandler<ProviderCircuitBreakerHandler>()
   .AddHttpMessageHandler<TransientHttpRetryHandler>();
+
+builder.Services.AddSingleton<TheTvdbState>();
+builder.Services.AddHttpClient<TheTvdbClient>(c =>
+{
+    c.DefaultRequestHeaders.UserAgent.ParseAdd("Feedarr/1.0");
+}).RemoveAllLoggers().UsePublicProviderTransport(allowRedirects: false)
+  .AddHttpMessageHandler<ProviderCircuitBreakerHandler>()
+  .AddHttpMessageHandler<TransientHttpRetryHandler>();
+
+builder.Services.AddOptions<OmdbQuotaOptions>()
+    .BindConfiguration(OmdbQuotaOptions.Section)
+    .Validate(options => options.Budget > 0 && options.ManualReserve >= 0 && options.ManualReserve <= options.Budget,
+        "OMDb requires a positive budget and a manual reserve within that budget.")
+    .ValidateOnStart();
+builder.Services.AddSingleton<OmdbQuota>();
+builder.Services.AddSingleton<OmdbState>();
+builder.Services.AddTransient<OmdbQuotaHandler>();
+builder.Services.AddHttpClient<OmdbClient>().RemoveAllLoggers().UsePublicProviderTransport(allowRedirects: false)
+    .AddHttpMessageHandler<OmdbQuotaHandler>();
+
+builder.Services.AddSingleton<ManualVideoPosterCache>();
+builder.Services.AddTransient<ManualVideoPosterService>();
+builder.Services.AddSingleton<AutomaticVideoArtworkState>();
+builder.Services.AddSingleton<VideoArtworkCooldownRepository>();
+builder.Services.AddTransient<AutomaticVideoArtwork>();
+builder.Services.AddHttpClient(ManualVideoPosterService.ArtworkClient)
+    .RemoveAllLoggers().UsePublicProviderTransport(allowRedirects: false);
 
 // Jikan
 builder.Services.AddHttpClient<JikanClient>(c =>

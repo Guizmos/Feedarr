@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Net;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Feedarr.Api.Services;
@@ -11,6 +12,8 @@ public sealed class ExternalProviderTestService
 
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly Feedarr.Api.Services.Rawg.RawgAuthenticationState _rawgAuthentication;
+    private readonly Omdb.OmdbClient? _omdb;
+    private readonly TheTvdb.TheTvdbClient? _theTvdb;
     private readonly ProviderStatsService _stats;
     private readonly ILogger<ExternalProviderTestService> _logger;
 
@@ -18,10 +21,13 @@ public sealed class ExternalProviderTestService
         IHttpClientFactory httpClientFactory,
         ProviderStatsService stats,
         ILogger<ExternalProviderTestService> logger,
-        Feedarr.Api.Services.Rawg.RawgAuthenticationState? rawgAuthentication = null)
+        Feedarr.Api.Services.Rawg.RawgAuthenticationState? rawgAuthentication = null,
+        TheTvdb.TheTvdbClient? theTvdb = null, Omdb.OmdbClient? omdb = null)
     {
         _httpClientFactory = httpClientFactory;
         _rawgAuthentication = rawgAuthentication ?? new();
+        _theTvdb = theTvdb;
+        _omdb = omdb;
         _stats = stats;
         _logger = logger;
     }
@@ -51,8 +57,17 @@ public sealed class ExternalProviderTestService
                 return new ExternalProviderTestOutcome(rawg.Ok, sw.ElapsedMilliseconds, rawg.Error);
             }
 
+            if (key == ExternalProviderKeys.Omdb && _omdb is not null)
+            {
+                var result = await _omdb.TestConnectionAsync(auth, ct).ConfigureAwait(false);
+                var connected = result.Status == Omdb.OmdbStatus.Found;
+                return new(connected, sw.ElapsedMilliseconds, connected ? null :
+                    "omdb_" + JsonNamingPolicy.SnakeCaseLower.ConvertName(result.Status.ToString()));
+            }
+
             var ok = key switch
             {
+                ExternalProviderKeys.TheTvdb when _theTvdb is not null => await _theTvdb.TestConnectionAsync(auth, ct),
                 ExternalProviderKeys.Tmdb => await TestTmdbAsync(baseUrl, auth, ct),
                 ExternalProviderKeys.Tvmaze => await TestTvMazeAsync(baseUrl, ct),
                 ExternalProviderKeys.Fanart => await TestFanartAsync(baseUrl, auth, ct),
@@ -66,6 +81,17 @@ public sealed class ExternalProviderTestService
             };
 
             return new ExternalProviderTestOutcome(ok, sw.ElapsedMilliseconds, ok ? null : "provider test failed");
+        }
+        catch (HttpRequestException error) when (key == ExternalProviderKeys.TheTvdb)
+        {
+            var reason = error.StatusCode switch
+            {
+                HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden => "thetvdb_credentials_rejected",
+                HttpStatusCode.TooManyRequests => "thetvdb_quota",
+                HttpStatusCode.RequestTimeout or HttpStatusCode.GatewayTimeout => "timeout",
+                _ => "upstream provider unavailable"
+            };
+            return new ExternalProviderTestOutcome(false, sw.ElapsedMilliseconds, reason);
         }
         catch (TaskCanceledException)
         {

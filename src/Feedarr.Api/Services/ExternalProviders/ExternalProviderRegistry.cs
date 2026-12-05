@@ -44,6 +44,27 @@ public sealed class ExternalProviderRegistry
                         Secret: true),
                 }),
             new(
+                ProviderKey: ExternalProviderKeys.TheTvdb,
+                DisplayName: "TheTVDB",
+                Kind: "tv",
+                DefaultBaseUrl: TheTvdb.TheTvdbClient.ApiBase,
+                UiHints: new ExternalProviderUiHints("tv", new[] { "Séries", "Films" }),
+                FieldsSchema: new[]
+                {
+                    new ExternalProviderFieldDefinition("apiKey", "Clé API", "password", null, Required: true, Secret: true),
+                    new ExternalProviderFieldDefinition("pin", "PIN abonné", "password", null, Required: false, Secret: true),
+                }),
+            new(
+                ProviderKey: ExternalProviderKeys.Omdb,
+                DisplayName: "OMDb",
+                Kind: "movie",
+                DefaultBaseUrl: Omdb.OmdbClient.ApiBase,
+                UiHints: new ExternalProviderUiHints("movie", new[] { "Films", "Séries" }),
+                FieldsSchema: new[]
+                {
+                    new ExternalProviderFieldDefinition("apiKey", "Clé API", "password", null, Required: true, Secret: true),
+                }),
+            new(
                 ProviderKey: ExternalProviderKeys.Fanart,
                 DisplayName: "Fanart TV",
                 Kind: "artwork",

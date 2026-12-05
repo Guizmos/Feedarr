@@ -16,3 +16,31 @@ test("provider rows preserve disabled history and cached limits without inventin
   const legacy = rows.find(row => row.key === "old"); assert.equal(legacy.enabled, null); assert.equal(legacy.rate, 25);
   const rawg = rows.find(row => row.key === "rawg"); assert.equal(rawg.calls, undefined); assert.equal(rawg.rate, null); assert.equal(rawg.availability.warning, true);
 });
+
+test("TheTVDB appears before configuration and retains metrics when disabled", () => {
+  const definitions = [{ providerKey: "thetvdb", displayName: "TheTVDB" }];
+  const [unconfigured] = providerRows({}, { definitions, instances: [] });
+  assert.equal(unconfigured.name, "TheTVDB");
+  assert.equal(unconfigured.enabled, null);
+  assert.equal(unconfigured.calls, undefined);
+
+  const [disabled] = providerRows({ thetvdb: { calls: 2, failures: 1, avgMs: 42 } }, {
+    definitions,
+    instances: [{ providerKey: "thetvdb", enabled: false }],
+  });
+  assert.equal(disabled.enabled, false);
+  assert.equal(disabled.calls, 2);
+  assert.equal(disabled.rate, 50);
+});
+
+test("OMDb shows configured and remaining quota independently of historical metrics", () => {
+  const omdbQuota = { budget: 800, manualReserve: 100, used: 700, remaining: 100, automaticRemaining: 0 };
+  const [omdb] = providerRows({ omdb: { calls: 900, failures: 4 } }, {
+    definitions: [{ providerKey: "omdb", displayName: "OMDb" }],
+    instances: [{ providerKey: "omdb", enabled: false, omdbQuota }],
+  });
+  assert.equal(omdb.name, "OMDb");
+  assert.equal(omdb.calls, 900);
+  assert.equal(omdb.omdbQuota.remaining, 100);
+  assert.equal(omdb.omdbQuota.automaticRemaining, 0);
+});

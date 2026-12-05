@@ -42,3 +42,51 @@ test("RAWG quota appears in existing settings and only an explicit test requests
     assert.match(container.textContent, /NO/); assert.doesNotMatch(container.textContent, /Disponible/);
   } finally { await act(async () => root.unmount()); env.restore(); }
 });
+
+test("metadata cards share the same official link position and OMDb appends the remaining budget to its counters", async () => {
+  const env = createDomEnvironment();
+  const { createRoot } = await import("react-dom/client");
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const providers = [
+    ["tmdb", "TMDB", "https://www.themoviedb.org/"],
+    ["tvmaze", "TVmaze", "https://www.tvmaze.com/"],
+    ["thetvdb", "TheTVDB", "https://thetvdb.com/"],
+    ["omdb", "OMDb", "https://www.omdbapi.com/"],
+    ["fanart", "Fanart TV", "https://fanart.tv/"],
+    ["igdb", "IGDB", "https://www.igdb.com/"],
+    ["jikan", "Jikan (MAL)", "https://jikan.moe/"],
+    ["googlebooks", "Google Books", "https://books.google.com/"],
+    ["theaudiodb", "TheAudioDB", "https://www.theaudiodb.com/"],
+    ["comicvine", "Comic Vine", "https://comicvine.gamespot.com/"],
+    ["musicbrainz", "MusicBrainz", "https://musicbrainz.org/"],
+    ["openlibrary", "Open Library", "https://openlibrary.org/"],
+    ["rawg", "RAWG", "https://rawg.io/"],
+  ];
+  const controller = {
+    definitions: providers.map(([providerKey, displayName]) => ({ providerKey, displayName })),
+    instances: providers.map(([providerKey]) => ({
+      instanceId: providerKey, providerKey, displayName: "Custom name", enabled: true,
+      ...(providerKey === "omdb" ? { omdbQuota: { used: 23, budget: 800, remaining: 777, automaticRemaining: 677 } } : {}),
+    })),
+    providerStats: { omdb: { calls: 1, failures: 0 } },
+    testStatusByExternal: {},
+    isInstanceConfigured: () => true,
+  };
+  try {
+    await act(async () => root.render(React.createElement(Providers, { controller })));
+    const links = [...container.querySelectorAll(".itemrow__meta + .itemrow__meta-sub > a")];
+    assert.equal(links.length, providers.length);
+    providers.forEach(([, name, site], index) => {
+      assert.equal(links[index].textContent.trim(), `Métadonnées ${name}`);
+      assert.equal(links[index].href, site);
+      assert.equal(links[index].target, "_blank");
+      assert.equal(links[index].rel, "noopener noreferrer");
+    });
+    const quotaLink = links[3];
+    assert.equal(quotaLink.parentElement.previousElementSibling.textContent, "Appels: 1 | Echecs: 0 | Restant: 777");
+    assert.equal(quotaLink.parentElement.textContent.trim(), "Métadonnées OMDb");
+    assert.doesNotMatch(links[0].parentElement.previousElementSibling.textContent, /Restant/);
+  } finally { await act(async () => root.unmount()); env.restore(); }
+});

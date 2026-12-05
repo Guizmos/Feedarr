@@ -68,6 +68,8 @@ internal sealed class MatchingProviderRequestHandler(HttpMessageHandler inner) :
             "api.themoviedb.org" or "image.tmdb.org" => "tmdb",
             "api.igdb.com" or "id.twitch.tv" => "igdb",
             "api.rawg.io" or "media.rawg.io" => "rawg",
+            "api4.thetvdb.com" or "artworks.thetvdb.com" => "thetvdb",
+            "www.omdbapi.com" => "omdb",
             "api.tvmaze.com" => "tvmaze",
             "webservice.fanart.tv" or "assets.fanart.tv" => "fanart",
             "api.jikan.moe" => "jikan",

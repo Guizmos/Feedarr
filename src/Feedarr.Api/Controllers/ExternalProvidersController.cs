@@ -4,6 +4,7 @@ using Feedarr.Api.Models;
 using Feedarr.Api.Services.ExternalProviders;
 using Microsoft.AspNetCore.Mvc;
 using Feedarr.Api.Services.Rawg;
+using Feedarr.Api.Services.Omdb;
 
 namespace Feedarr.Api.Controllers;
 
@@ -15,14 +16,16 @@ public sealed class ExternalProvidersController : ControllerBase
     private readonly ExternalProviderInstanceRepository _instances;
     private readonly ExternalProviderTestService _testService;
     private readonly RawgAuthenticationState? _rawgState;
+    private readonly OmdbQuota? _omdbQuota;
 
     public ExternalProvidersController(
         ExternalProviderRegistry registry,
         ExternalProviderInstanceRepository instances,
-        ExternalProviderTestService testService, RawgAuthenticationState? rawgState = null)
+        ExternalProviderTestService testService, RawgAuthenticationState? rawgState = null, OmdbQuota? omdbQuota = null)
     {
         _registry = registry;
         _rawgState = rawgState;
+        _omdbQuota = omdbQuota;
         _instances = instances;
         _testService = testService;
     }
@@ -60,6 +63,13 @@ public sealed class ExternalProvidersController : ControllerBase
         if (!TryValidateBaseUrl(dto.BaseUrl, out var baseUrlError))
             return Problem(title: baseUrlError, statusCode: StatusCodes.Status400BadRequest);
 
+        if (definition.ProviderKey == ExternalProviderKeys.TheTvdb && !IsOfficialTheTvdbUrl(dto.BaseUrl))
+            return Problem(title: "TheTVDB requires its official v4 API URL", statusCode: StatusCodes.Status400BadRequest);
+
+        if (definition.ProviderKey == ExternalProviderKeys.Omdb && !string.IsNullOrWhiteSpace(dto.BaseUrl) &&
+            !string.Equals(dto.BaseUrl.Trim(), OmdbClient.ApiBase, StringComparison.Ordinal))
+            return Problem(title: "OMDb requires its official API URL", statusCode: StatusCodes.Status400BadRequest);
+
         var missingRequiredFields = GetMissingRequiredFields(definition, dto.Auth, existingAuth: null);
         if (missingRequiredFields.Count > 0)
         {
@@ -87,6 +97,13 @@ public sealed class ExternalProvidersController : ControllerBase
 
         if (!_registry.TryGet(current.ProviderKey, out var definition))
             return Problem(title: "provider key invalid", statusCode: StatusCodes.Status400BadRequest);
+
+        if (definition.ProviderKey == ExternalProviderKeys.TheTvdb && !IsOfficialTheTvdbUrl(dto.BaseUrl))
+            return Problem(title: "TheTVDB requires its official v4 API URL", statusCode: StatusCodes.Status400BadRequest);
+
+        if (definition.ProviderKey == ExternalProviderKeys.Omdb && !string.IsNullOrWhiteSpace(dto.BaseUrl) &&
+            !string.Equals(dto.BaseUrl.Trim(), OmdbClient.ApiBase, StringComparison.Ordinal))
+            return Problem(title: "OMDb requires its official API URL", statusCode: StatusCodes.Status400BadRequest);
 
         var missingRequiredFields = GetMissingRequiredFields(definition, dto.Auth, current.Auth);
         if (missingRequiredFields.Count > 0)
@@ -191,6 +208,9 @@ public sealed class ExternalProvidersController : ControllerBase
             }
         }
 
+        if (instance.ProviderKey == ExternalProviderKeys.Omdb)
+            dto.OmdbQuota = _omdbQuota?.Snapshot();
+
         if (instance.ProviderKey.Equals("rawg", StringComparison.OrdinalIgnoreCase) && _rawgState is not null)
         {
             try
@@ -216,6 +236,10 @@ public sealed class ExternalProvidersController : ControllerBase
             ? trimmed.ToUpperInvariant()
             : char.ToUpperInvariant(trimmed[0]) + trimmed[1..];
     }
+
+    private static bool IsOfficialTheTvdbUrl(string? baseUrl) =>
+        string.IsNullOrWhiteSpace(baseUrl) || string.Equals(baseUrl.Trim(),
+            Services.TheTvdb.TheTvdbClient.ApiBase, StringComparison.Ordinal);
 
     private static bool TryValidateBaseUrl(string? baseUrl, out string error)
     {

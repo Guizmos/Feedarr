@@ -53,6 +53,7 @@ public sealed partial class PosterFetchService
     private readonly IWebHostEnvironment _env;
     private readonly PosterMatchingOrchestrator _matchingOrchestrator;
     private readonly ActiveExternalProviderConfigResolver _activeConfigResolver;
+    private readonly AutomaticVideoArtwork? _automaticVideoArtwork;
     private readonly ILogger<PosterFetchService> _logger;
     private readonly string _dataDirAbs;
     private readonly string _postersDirAbs;
@@ -100,9 +101,11 @@ public sealed partial class PosterFetchService
         PosterThumbService? thumbService = null,
         IPosterThumbQueue? thumbQueue = null,
         IExternalProviderLimiter? externalProviderLimiter = null,
-        IPosterFileStore? fileStore = null)
+        IPosterFileStore? fileStore = null,
+        AutomaticVideoArtwork? automaticVideoArtwork = null)
     {
         _releases = releases;
+        _automaticVideoArtwork = automaticVideoArtwork;
         _fileStore = fileStore ?? new PosterFileStore();
         _activity = activity;
         _tmdb = tmdb;

@@ -227,7 +227,7 @@ export default function ItemRow({
           </FitTextLine>
         )}
         {metaSub && (
-          <FitTextLine className="itemrow__meta-sub" title={metaSub}>
+          <FitTextLine className="itemrow__meta-sub" title={typeof metaSub === "string" ? metaSub : undefined}>
             {metaSub}
           </FitTextLine>
         )}

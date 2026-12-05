@@ -22,6 +22,8 @@ public sealed class ExternalProviderLimiter : IExternalProviderLimiter
             [ProviderKind.Igdb] = mode == "manual" ? Math.Clamp(manual.Igdb, 1, 2) : 1,
             [ProviderKind.Fanart] = mode == "manual" ? Math.Clamp(manual.Fanart, 1, 2) : 1,
             [ProviderKind.TvMaze] = mode == "manual" ? Math.Clamp(manual.Tvmaze, 1, 2) : 1,
+            [ProviderKind.Omdb] = 1,
+            [ProviderKind.TheTvdb] = 1,
             [ProviderKind.Others] = mode == "manual" ? Math.Clamp(manual.Others, 1, 2) : 1,
         };
 
