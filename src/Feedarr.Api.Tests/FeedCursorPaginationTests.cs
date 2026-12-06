@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.DataProtection;
 using System.Text.Json;
 using Dapper;
 using Feedarr.Api.Controllers;
@@ -667,7 +668,8 @@ public sealed class FeedCursorPaginationTests
             Controller = new FeedController(
                 _db,
                 new UnifiedCategoryService(),
-                new MemoryCache(new MemoryCacheOptions()));
+                new MemoryCache(new MemoryCacheOptions()),
+                new EphemeralDataProtectionProvider());
         }
 
         public long InsertSource(string name, bool enabled = true)

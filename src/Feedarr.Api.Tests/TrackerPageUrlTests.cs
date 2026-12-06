@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.DataProtection;
 using System.Text.Json;
 using Dapper;
 using Feedarr.Api.Controllers;
@@ -209,7 +210,8 @@ public sealed class TrackerPageUrlTests
             new(Db, new TitleParser(), new UnifiedCategoryResolver(), NullLogger<ReleaseRepository>.Instance);
 
         public FeedController CreateController() =>
-            new(Db, new UnifiedCategoryService(), new MemoryCache(new MemoryCacheOptions()));
+            new(Db, new UnifiedCategoryService(), new MemoryCache(new MemoryCacheOptions()),
+                new EphemeralDataProtectionProvider());
 
         public string? ReadTrackerPageUrl()
         {
