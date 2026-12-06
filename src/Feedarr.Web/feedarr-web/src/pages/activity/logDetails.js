@@ -1,3 +1,4 @@
+import { copyText } from "../../utils/clipboard.js";
 import { normalizeLogLevel as normalizeLevel } from "../../utils/logLevels.js";
 
 export function parseLogData(value) {
@@ -21,23 +22,6 @@ export function formatLogDisplay(entry) {
   return JSON.stringify(view, null, 2);
 }
 
-export async function copyLogDetails(entry) {
-  const text = formatLogDetails(entry);
-  if (navigator.clipboard?.writeText) {
-    try { await navigator.clipboard.writeText(text); return; } catch { /* HTTP/LAN fallback below. */ }
-  }
-  const previous = document.activeElement;
-  const textarea = document.createElement("textarea");
-  textarea.value = text;
-  textarea.setAttribute("readonly", "");
-  textarea.style.position = "fixed";
-  textarea.style.opacity = "0";
-  document.body.appendChild(textarea);
-  try {
-    textarea.select();
-    if (!document.execCommand?.("copy")) throw new Error("clipboard unavailable");
-  } finally {
-    textarea.remove();
-    if (previous?.isConnected) previous.focus();
-  }
+export function copyLogDetails(entry) {
+  return copyText(formatLogDetails(entry));
 }

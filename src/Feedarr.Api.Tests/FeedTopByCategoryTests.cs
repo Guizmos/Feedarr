@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.DataProtection;
 using System.Text.Json;
 using Dapper;
 using Feedarr.Api.Controllers;
@@ -12,7 +13,7 @@ using OptionsFactory = Microsoft.Extensions.Options.Options;
 
 namespace Feedarr.Api.Tests;
 
-public sealed class FeedTopByCategoryTests
+public sealed partial class FeedTopByCategoryTests
 {
     [Fact]
     public void Top_ReturnsOnlyCategoriesPresentInWindow_RespectsTake_AndUsesStableOrdering()
@@ -1016,6 +1017,7 @@ public sealed class FeedTopByCategoryTests
             db,
             new UnifiedCategoryService(),
             new MemoryCache(new MemoryCacheOptions()),
+            new EphemeralDataProtectionProvider(),
             onTopCacheMissCompute);
     }
 

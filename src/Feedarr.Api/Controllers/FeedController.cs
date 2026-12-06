@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Dapper;
@@ -9,13 +10,14 @@ using Microsoft.Extensions.Caching.Memory;
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
 namespace Feedarr.Api.Controllers;
 
 [ApiController]
 [Route("api/feed")]
-public sealed class FeedController : ControllerBase
+public sealed partial class FeedController : ControllerBase
 {
     private readonly Db _db;
     private readonly UnifiedCategoryService _unified;
@@ -127,18 +129,27 @@ public sealed class FeedController : ControllerBase
         "WHEN 'comics' THEN 'Comics' " +
         "ELSE COALESCE(scm.group_label, sc.unified_label, " + ResolvedTopCategoryKeySql + ") END";
 
-    public FeedController(Db db, UnifiedCategoryService unified, IMemoryCache cache, Action? onTopCacheMissCompute = null)
+    public FeedController(Db db, UnifiedCategoryService unified, IMemoryCache cache,
+        IDataProtectionProvider dataProtection, Action? onTopCacheMissCompute = null)
     {
         _db = db;
         _unified = unified;
         _cache = cache;
         _onTopCacheMissCompute = onTopCacheMissCompute;
+        _topVariantProtector = dataProtection
+            .CreateProtector("Feedarr.Feed.TopVariants.v1").ToTimeLimitedDataProtector();
     }
 
     private class FeedRow
     {
-        [System.Text.Json.Serialization.JsonIgnore]
+        [JsonIgnore]
         public string? PageSortValue { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public long? ReleaseCount { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? VariantsRef { get; set; }
+        [JsonIgnore]
+        public string? TopGroupKey { get; set; }
         public long Id { get; set; }
         public long SourceId { get; set; }
         public string? Title { get; set; }
@@ -998,7 +1009,7 @@ public sealed class FeedController : ControllerBase
         // Keep omitted dedupe fully backward-compatible: no dedupe unless explicitly requested.
         var effectiveDedupe = NormalizeTopDedupe(dedupe, supportsEntityDedupe);
         var sinceTs = DateTimeOffset.UtcNow.ToUnixTimeSeconds() - (effectiveHours * 60L * 60L);
-        var cacheKey = $"feed:top:v4:{effectiveSourceId?.ToString() ?? "all"}:{effectiveHours}:{effectiveTake}:{effectivePerCategoryTake}:{effectiveSort}:{effectiveDedupe}";
+        var cacheKey = $"feed:top:v5:{effectiveSourceId?.ToString() ?? "all"}:{effectiveHours}:{effectiveTake}:{effectivePerCategoryTake}:{effectiveSort}:{effectiveDedupe}";
         if (_cache.TryGetValue<object>(cacheKey, out var cached) && cached is not null)
             return Ok(cached);
         var inflightKey = $"{_db.DbPath}|{cacheKey}";
@@ -1032,33 +1043,11 @@ public sealed class FeedController : ControllerBase
         }
     }
 
-    private object ComputeTopResult(
-        string cacheKey,
-        long? effectiveSourceId,
-        int effectiveHours,
-        int effectiveTake,
-        int effectivePerCategoryTake,
-        string effectiveSort,
-        string effectiveDedupe,
-        bool supportsEntityDedupe,
-        long sinceTs,
-        CancellationToken ct)
+    private static string BuildTopBaseSql(bool filterSource, bool inline = false)
     {
-        ct.ThrowIfCancellationRequested();
-        _onTopCacheMissCompute?.Invoke();
-
-        using var conn = _db.Open();
-
-        var sourceFilterSql = effectiveSourceId.HasValue
-            ? "releases.source_id = @sid AND "
-            : string.Empty;
-        var topSortOrderSql = BuildTopSortOrderSql("tmp", effectiveSort);
-        var topDedupeKeySql = BuildTopDedupeKeySql("base", effectiveDedupe);
-
-        // Rank in SQL so the chosen business sort also drives dedupe selection and
-        // the per-category top without materializing the whole window in memory.
-        var baseCteSql = $"""
-        WITH base AS (
+        var sourceFilterSql = filterSource ? "releases.source_id = @sid AND " : string.Empty;
+        return $"""
+        WITH base AS {(inline ? "NOT MATERIALIZED " : string.Empty)}(
           SELECT
             releases.id as id,
             releases.source_id as sourceId,
@@ -1138,20 +1127,73 @@ public sealed class FeedController : ControllerBase
           LEFT JOIN release_arr_status ras
             ON ras.release_id = releases.id
           WHERE {sourceFilterSql}releases.{TopWindowField} >= @sinceTs
-        ),
-        deduped AS (
-          SELECT *
-          FROM (
-            SELECT
-              base.*,
-              ROW_NUMBER() OVER (
-                PARTITION BY {topDedupeKeySql}
-                ORDER BY {BuildTopSortOrderSql("base", effectiveSort)}
-              ) as dedupeRn
-            FROM base
-          ) ranked_dedupe
-          WHERE ranked_dedupe.dedupeRn = 1
         )
+        """;
+    }
+
+    private object ComputeTopResult(
+        string cacheKey,
+        long? effectiveSourceId,
+        int effectiveHours,
+        int effectiveTake,
+        int effectivePerCategoryTake,
+        string effectiveSort,
+        string effectiveDedupe,
+        bool supportsEntityDedupe,
+        long sinceTs,
+        CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        _onTopCacheMissCompute?.Invoke();
+
+        using var conn = _db.Open();
+
+        var topSortOrderSql = BuildTopSortOrderSql("tmp", effectiveSort);
+        var topDedupeKeySql = BuildTopDedupeKeySql("base", effectiveDedupe);
+        var topRankOrderSql = BuildTopSortOrderSql("base", effectiveSort);
+        var isDeduped = effectiveDedupe != "none";
+        var rankSql = $"""
+            ROW_NUMBER() OVER (
+              PARTITION BY {topDedupeKeySql}
+              ORDER BY {topRankOrderSql}
+            ) as dedupeRn
+            """;
+
+        // Keep the existing path for none. In deduped modes, rank narrow rows before
+        // joining the representative IDs back to the full metadata projection.
+        var dedupedSql = isDeduped ? $"""
+            ranked_dedupe AS (
+              SELECT
+                base.id,
+                {topDedupeKeySql} as topGroupKey,
+                COUNT(*) OVER (
+                  PARTITION BY {topDedupeKeySql}
+                  ORDER BY {topRankOrderSql}
+                  ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
+                ) as releaseCount,
+                {rankSql}
+              FROM base
+            ),
+            deduped AS (
+              SELECT base.*, ranked_dedupe.topGroupKey, ranked_dedupe.releaseCount
+              FROM ranked_dedupe
+              JOIN base ON base.id = ranked_dedupe.id
+              WHERE ranked_dedupe.dedupeRn = 1
+            )
+            """ : $"""
+            deduped AS (
+              SELECT *
+              FROM (
+                SELECT base.*, {rankSql}
+                FROM base
+              ) ranked_dedupe
+              WHERE ranked_dedupe.dedupeRn = 1
+            )
+            """;
+
+        var baseCteSql = $"""
+        {BuildTopBaseSql(effectiveSourceId.HasValue, inline: isDeduped)},
+        {dedupedSql}
         """;
 
         var materializeArgs = new DynamicParameters();
@@ -1213,9 +1255,13 @@ public sealed class FeedController : ControllerBase
             conn.Execute($"DROP TABLE IF EXISTS temp.{tempTableName};");
         }
 
+        // Global and category lists may contain the same representative.
+        var references = isDeduped ? new Dictionary<long, string>() : null;
         foreach (var row in globalRows)
         {
             PopulateUnifiedCategoryMetadata(row);
+            if (references is not null)
+                AttachTopVariantReference(row, references, effectiveDedupe, effectiveSort, effectiveSourceId, sinceTs, effectiveHours);
         }
 
         var categoryResults = new List<object>();
@@ -1254,6 +1300,8 @@ public sealed class FeedController : ControllerBase
                 currentTop = new List<FeedRow>(effectiveTake);
             }
 
+            if (references is not null)
+                AttachTopVariantReference(row, references, effectiveDedupe, effectiveSort, effectiveSourceId, sinceTs, effectiveHours);
             currentTop!.Add(row);
         }
 

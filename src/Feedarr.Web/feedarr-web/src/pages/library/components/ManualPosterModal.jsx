@@ -1,7 +1,40 @@
-import React from "react";
+import React, { useState } from "react";
 import { ImageOff } from "lucide-react";
+import { tr } from "../../../app/uiText.js";
+import AppIcon from "../../../ui/AppIcon.jsx";
+import { copyText } from "../../../utils/clipboard.js";
 import Modal from "../../../ui/Modal.jsx";
 import { getPosterSizeLabel } from "../utils/helpers.js";
+
+function OriginalTitle({ title }) {
+  const [copyState, setCopyState] = useState("");
+  const copyLabel = tr("Copier le titre original", "Copy original title");
+
+  async function copyTitle() {
+    try {
+      await copyText(title);
+      setCopyState("success");
+    } catch {
+      setCopyState("error");
+    }
+  }
+
+  return (
+    <div className="posterManualOriginal">
+      <span className="muted">{tr("Titre original", "Original title")}</span>
+      <span role="status" className="muted">
+        {copyState === "success" ? tr("Copié", "Copied") :
+          copyState === "error" ? tr("Copie indisponible", "Copy unavailable") : ""}
+      </span>
+      <div className="posterManualOriginalRow">
+        <span className="posterManualOriginalText">{title}</span>
+        <button type="button" className="iconbtn" title={copyLabel} aria-label={copyLabel} onClick={copyTitle}>
+          <AppIcon name="content_copy" />
+        </button>
+      </div>
+    </div>
+  );
+}
 
 /**
  * Modal de recherche manuelle de poster
@@ -9,6 +42,7 @@ import { getPosterSizeLabel } from "../utils/helpers.js";
 export default function ManualPosterModal({
   open,
   onClose,
+  originalTitle,
   query,
   setQuery,
   results,
@@ -25,8 +59,9 @@ export default function ManualPosterModal({
   };
 
   return (
-    <Modal open={open} title="Poster manuel" onClose={onClose} width={820}>
-      <div style={{ padding: 12 }}>
+    <Modal open={open} title="Poster manuel" onClose={onClose} width={820} modalClassName="posterManualModal">
+      <div className="posterManualContent">
+        {originalTitle && <OriginalTitle title={originalTitle} />}
         <form onSubmit={handleSubmit} className="posterManualSearch">
           <input
             value={query}

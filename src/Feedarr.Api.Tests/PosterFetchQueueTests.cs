@@ -110,9 +110,9 @@ public sealed class PosterFetchQueueTests
         var firstTask = queue.DequeueAsync(CancellationToken.None).AsTask();
         var secondTask = queue.DequeueAsync(CancellationToken.None).AsTask();
 
-        await Task.WhenAll(firstTask, secondTask);
+        var jobs = await Task.WhenAll(firstTask, secondTask);
 
-        Assert.NotEqual(firstTask.Result.ItemId, secondTask.Result.ItemId);
+        Assert.NotEqual(jobs[0].ItemId, jobs[1].ItemId);
         Assert.Equal(2, queue.GetSnapshot().InFlightCount);
     }
 

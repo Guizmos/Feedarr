@@ -35,11 +35,11 @@ public sealed class StorageUsageCacheServiceTests
         var first = service.GetSnapshotAsync();
         var second = service.GetSnapshotAsync();
 
-        await Task.WhenAll(first, second);
+        var snapshots = await Task.WhenAll(first, second);
 
         Assert.Equal(1, scanCount);
-        Assert.Equal(10, first.Result.DatabaseBytes);
-        Assert.Equal(10, second.Result.DatabaseBytes);
+        Assert.Equal(10, snapshots[0].DatabaseBytes);
+        Assert.Equal(10, snapshots[1].DatabaseBytes);
         var observation = service.GetLastObservation();
         Assert.NotNull(observation);
         Assert.Equal(20, observation.Snapshot.PostersBytes);
