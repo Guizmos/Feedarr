@@ -168,7 +168,8 @@ public sealed class ConfigurationBackupTests
         using var cache = new MemoryCache(new MemoryCacheOptions());
         using (var source = origin.Db.Open())
         {
-            origin.Set(source, "maintenance", new MaintenanceSettings { AutomaticHistoryPurgeEnabled = true, AutomaticDerivedStoreEvictionEnabled = true, TechnicalLogRetentionDays = 120 });
+            origin.Set(source, "maintenance", new MaintenanceSettings { AutomaticHistoryPurgeEnabled = true, AutomaticDerivedStoreEvictionEnabled = true, TechnicalLogRetentionDays = 120,
+                HistoricalEntityRetentionDays = 14, OrphanPosterRetentionDays = 120 });
             origin.Set(source, "history_maintenance_cursor", new { AfterEntity = 777, AfterLog = 888 });
             origin.Set(source, "history_maintenance_report", new { Sentinel = "do-not-export-operational-state" });
         }
@@ -189,6 +190,8 @@ public sealed class ConfigurationBackupTests
         Assert.False(settings.AutomaticHistoryPurgeEnabled);
         Assert.False(settings.AutomaticDerivedStoreEvictionEnabled);
         Assert.Equal(120, settings.TechnicalLogRetentionDays);
+        Assert.Equal(14, settings.HistoricalEntityRetentionDays);
+        Assert.Equal(120, settings.OrphanPosterRetentionDays);
         using var check = target.Db.Open();
         var cursor = check.ExecuteScalar<string>("SELECT value_json FROM app_settings WHERE key='history_maintenance_cursor'");
         Assert.Contains("99", cursor); Assert.Contains("55", cursor); Assert.DoesNotContain("777", cursor);

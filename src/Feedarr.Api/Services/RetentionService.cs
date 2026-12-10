@@ -9,6 +9,7 @@ public sealed partial class RetentionService
     private readonly PosterFetchService? _posters;
     private readonly IPosterFileStore _fileStore;
     private readonly ILogger<RetentionService> _log;
+    private readonly SettingsRepository? _settings;
     private readonly Feedarr.Api.Services.Backup.BackupExecutionCoordinator _historyCoordinator;
 
     public RetentionService(
@@ -16,13 +17,15 @@ public sealed partial class RetentionService
         PosterFetchService? posters,
         IPosterFileStore fileStore,
         ILogger<RetentionService> log,
-        Feedarr.Api.Services.Backup.BackupExecutionCoordinator? historyCoordinator = null)
+        Feedarr.Api.Services.Backup.BackupExecutionCoordinator? historyCoordinator = null,
+        SettingsRepository? settings = null)
     {
         _releases = releases;
         _posters = posters;
         _fileStore = fileStore;
         _log = log;
         _historyCoordinator = historyCoordinator ?? new();
+        _settings = settings;
     }
 
     public (ReleaseRepository.RetentionResult result, int postersPurged, int failedDeletes) ApplyRetention(

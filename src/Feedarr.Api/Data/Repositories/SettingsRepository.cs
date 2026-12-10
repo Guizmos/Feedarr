@@ -318,6 +318,10 @@ public sealed class SettingsRepository
 
             if (json.Contains("technicalLogRetentionDays", StringComparison.OrdinalIgnoreCase) && loaded.TechnicalLogRetentionDays is >= 1 and <= 3650)
                 defaults.TechnicalLogRetentionDays = loaded.TechnicalLogRetentionDays;
+            if (loaded.HistoricalEntityRetentionDays is >= 1 and <= MaintenanceSettings.MaxHistoryRetentionDays)
+                defaults.HistoricalEntityRetentionDays = loaded.HistoricalEntityRetentionDays;
+            if (loaded.OrphanPosterRetentionDays is >= 1 and <= MaintenanceSettings.MaxHistoryRetentionDays)
+                defaults.OrphanPosterRetentionDays = loaded.OrphanPosterRetentionDays;
             if (json.Contains("automaticDerivedStoreEvictionEnabled", StringComparison.OrdinalIgnoreCase))
                 defaults.AutomaticDerivedStoreEvictionEnabled = loaded.AutomaticDerivedStoreEvictionEnabled;
             if (json.Contains("automaticHistoryPurgeEnabled", StringComparison.OrdinalIgnoreCase))

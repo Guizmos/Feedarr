@@ -55,6 +55,61 @@ public sealed partial class RetentionServiceTests
     }
 
     [Fact]
+    public async Task AutomaticMaintenance_ReloadsIndependentRetentionPeriodsWithoutChangingProtections()
+    {
+        using var c = new RetentionTestContext();
+        var entity = AddHistoryEntity(c, "orphan twenty days old");
+        var linked = AddHistoryEntity(c, "entity linked to disabled source");
+        var manual = AddHistoryEntity(c, "manual", origin: "manual");
+        var legacy = AddHistoryEntity(c, "unverified", origin: "legacy_unknown");
+        var poster = AddHistoryFile(c, "tmdb-660-w500.jpg");
+        var referenced = AddHistoryFile(c, "tmdb-661-w500.jpg");
+        var release = c.CreateRelease("disabled release", 100, Path.GetFileName(referenced));
+        var age = DateTimeOffset.UtcNow.AddDays(-20);
+        File.SetLastWriteTimeUtc(poster, age.UtcDateTime);
+        using (var conn = c.Db.Open())
+            conn.Execute("""
+                UPDATE media_entities SET orphaned_at_ts=@age,created_at_ts=@age,updated_at_ts=@age WHERE id=@entity;
+                UPDATE releases SET entity_id=@linked WHERE id=@release;
+                UPDATE sources SET enabled=0 WHERE id=@source;
+                """, new { age = age.ToUnixTimeSeconds(), entity, linked, release, source = c.SourceId });
+        var before = BusinessSnapshot(c);
+        var worker = MaintenanceWorker(c);
+
+        var defaults = await worker.RunCycleAsync();
+        Assert.Equal(30, defaults.Cleanup.HistoricalEntityRetentionDays);
+        Assert.Equal(30, defaults.Cleanup.OrphanPosterRetentionDays);
+        Assert.Equal(0, defaults.Cleanup.EntityCandidates);
+        Assert.Equal(0, defaults.Cleanup.PosterCandidates);
+
+        c.Settings.SaveMaintenance(new() { HistoricalEntityRetentionDays = 10, OrphanPosterRetentionDays = 40 });
+        var shorterEntityGrace = await worker.RunCycleAsync();
+        Assert.True(shorterEntityGrace.DryRun);
+        Assert.Equal(1, shorterEntityGrace.Cleanup.EntityCandidates);
+        Assert.Equal(0, shorterEntityGrace.Cleanup.PosterCandidates);
+
+        c.Settings.SaveMaintenance(new() { HistoricalEntityRetentionDays = 40, OrphanPosterRetentionDays = 10 });
+        var shorterPosterGrace = await worker.RunCycleAsync();
+        Assert.True(shorterPosterGrace.DryRun);
+        Assert.Equal(40, shorterPosterGrace.Cleanup.HistoricalEntityRetentionDays);
+        Assert.Equal(10, shorterPosterGrace.Cleanup.OrphanPosterRetentionDays);
+        Assert.Equal(0, shorterPosterGrace.Cleanup.EntityCandidates);
+        Assert.Equal(1, shorterPosterGrace.Cleanup.PosterCandidates);
+        Assert.Equal(1, shorterPosterGrace.Cleanup.ProtectionReasons["entity:release"]);
+        Assert.Equal(1, shorterPosterGrace.Cleanup.ProtectionReasons["entity:manual_correction"]);
+        Assert.Equal(1, shorterPosterGrace.Cleanup.ProtectionReasons["entity:unknown_provenance"]);
+        Assert.Equal(1, shorterPosterGrace.Cleanup.ProtectionReasons["poster:database_reference"]);
+        Assert.All(new[] { entity, linked, manual, legacy }, id => Assert.True(HistoryExists(c, id)));
+        Assert.True(File.Exists(poster));
+        Assert.True(File.Exists(referenced));
+        Assert.Equal(before, BusinessSnapshot(c));
+
+        var status = System.Text.Json.JsonSerializer.SerializeToElement(worker.GetStatus());
+        Assert.Equal(40, status.GetProperty("historicalEntityRetentionDays").GetInt32());
+        Assert.Equal(10, status.GetProperty("orphanPosterRetentionDays").GetInt32());
+    }
+
+    [Fact]
     public async Task AutomaticMaintenance_BoundedWindowsAdvancePastProtectedCandidatesAndSurviveRestart()
     {
         using var c = new RetentionTestContext();

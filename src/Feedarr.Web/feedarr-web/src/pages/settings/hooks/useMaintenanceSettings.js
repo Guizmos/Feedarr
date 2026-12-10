@@ -6,6 +6,8 @@ export const defaultMaintenanceSettings = {
   automaticHistoryPurgeEnabled: false,
   automaticDerivedStoreEvictionEnabled: false,
   technicalLogRetentionDays: 90,
+  historicalEntityRetentionDays: 30,
+  orphanPosterRetentionDays: 30,
   maintenanceAdvancedOptionsEnabled: false,
   syncSourcesMaxConcurrency: 2,
   posterWorkers: 1,
@@ -43,6 +45,8 @@ export function buildMaintenancePayload(source, overrides = {}) {
     automaticHistoryPurgeEnabled: merged.automaticHistoryPurgeEnabled === true,
     automaticDerivedStoreEvictionEnabled: merged.automaticDerivedStoreEvictionEnabled === true,
     technicalLogRetentionDays: clamp(merged.technicalLogRetentionDays, 1, 3650, 90),
+    historicalEntityRetentionDays: clamp(merged.historicalEntityRetentionDays, 1, 365, 30),
+    orphanPosterRetentionDays: clamp(merged.orphanPosterRetentionDays, 1, 365, 30),
     maintenanceAdvancedOptionsEnabled: !!merged.maintenanceAdvancedOptionsEnabled,
     syncSourcesMaxConcurrency: clamp(merged.syncSourcesMaxConcurrency, 1, 4, defaultMaintenanceSettings.syncSourcesMaxConcurrency),
     posterWorkers: clamp(merged.posterWorkers, 1, 2, defaultMaintenanceSettings.posterWorkers),
@@ -138,7 +142,9 @@ function collectChangedKeys(current, initial) {
   const changed = new Set();
   if (current.automaticHistoryPurgeEnabled !== initial.automaticHistoryPurgeEnabled) changed.add("maintenance.automaticHistoryPurgeEnabled");
   if (current.automaticDerivedStoreEvictionEnabled !== initial.automaticDerivedStoreEvictionEnabled) changed.add("maintenance.automaticDerivedStoreEvictionEnabled");
-  if (Number(current.technicalLogRetentionDays) !== Number(initial.technicalLogRetentionDays)) changed.add("maintenance.technicalLogRetentionDays");
+  for (const key of ["technicalLogRetentionDays", "historicalEntityRetentionDays", "orphanPosterRetentionDays"]) {
+    if (Number(current[key]) !== Number(initial[key])) changed.add(`maintenance.${key}`);
+  }
 
   if (!!current.maintenanceAdvancedOptionsEnabled !== !!initial.maintenanceAdvancedOptionsEnabled) changed.add("maintenance.maintenanceAdvancedOptionsEnabled");
   if (Number(current.syncSourcesMaxConcurrency) !== Number(initial.syncSourcesMaxConcurrency)) changed.add("maintenance.syncSourcesMaxConcurrency");
@@ -234,11 +240,20 @@ export default function useMaintenanceSettings(active = true) {
 
     setFieldErrors({});
     setSaveError("");
-    const days = Number(maintenanceSettings.technicalLogRetentionDays);
-    if (!Number.isInteger(days) || days < 1 || days > 3650) {
-      const message = "La rétention des logs techniques doit être comprise entre 1 et 3650 jours.";
-      setFieldErrors({ technicalLogRetentionDays: message }); setSaveError(message);
-      throw markMaintenanceSettingsError(new Error(message));
+    const retentionErrors = {};
+    for (const [key, maximum, message] of [
+      ["technicalLogRetentionDays", 3650, "La rétention des logs techniques doit être comprise entre 1 et 3650 jours."],
+      ["historicalEntityRetentionDays", 365, "La conservation des entités historiques doit être comprise entre 1 et 365 jours."],
+      ["orphanPosterRetentionDays", 365, "La conservation des posters orphelins doit être comprise entre 1 et 365 jours."],
+    ]) {
+      const days = Number(maintenanceSettings[key]);
+      if (!Number.isInteger(days) || days < 1 || days > maximum) retentionErrors[key] = message;
+    }
+    const [retentionError] = Object.values(retentionErrors);
+    if (retentionError) {
+      setFieldErrors(retentionErrors);
+      setSaveError(retentionError);
+      throw markMaintenanceSettingsError(new Error(retentionError));
     }
 
     try {

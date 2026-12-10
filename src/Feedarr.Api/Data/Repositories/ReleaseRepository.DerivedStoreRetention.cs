@@ -42,6 +42,11 @@ public sealed partial class ReleaseRepository
             , derived_resources AS (
               SELECT c.Id,c.PosterFile,me.poster_store_dir AS PosterStoreDir,c.Reason,
                 CASE
+                  WHEN c.Reason NOT IN ('eligible','grace_period') THEN 0
+                  WHEN {HistoryEntityAgeUnknown} OR {HistoryEntityLatestTimestamp}>@storeCutoff THEN 0
+                  ELSE 1
+                END AS EligibleAtStoreCutoff,
+                CASE
                   WHEN c.Reason NOT IN ('eligible','arr_association','request_identity','p4_provenance','grace_period') THEN c.Reason
                   WHEN {HistoryUnknownData(conn, tx)} THEN 'unknown_data'
                   WHEN {HistoryExtraDependencies(conn, tx)} THEN 'other_dependency'
@@ -63,7 +68,7 @@ public sealed partial class ReleaseRepository
                     OR substr(me.poster_file,-36,32) GLOB '*[^0-9a-f]*' THEN 'unverified_image_provenance'
                   WHEN me.orphaned_at_ts IS NULL OR me.orphaned_at_ts<=0 OR me.created_at_ts<=0 OR me.updated_at_ts<=0
                     OR COALESCE(me.poster_updated_at_ts,0)<=0 OR COALESCE(me.ext_updated_at_ts,0)<=0
-                    OR max(me.orphaned_at_ts,me.created_at_ts,me.updated_at_ts,me.poster_updated_at_ts,me.ext_updated_at_ts)>@cutoff THEN 'grace_period'
+                    OR max(me.orphaned_at_ts,me.created_at_ts,me.updated_at_ts,me.poster_updated_at_ts,me.ext_updated_at_ts)>@storeCutoff THEN 'grace_period'
                   ELSE 'eligible'
                 END AS ResourceReason
               FROM classified c JOIN media_entities me ON me.id=c.Id
@@ -75,7 +80,7 @@ public sealed partial class ReleaseRepository
         using var conn = OpenHistoryRead();
         using var tx = conn.BeginTransaction(deferred: true);
         return conn.Query<(string Reason, long Count)>(DerivedStoreClassification(conn, tx) +
-            "SELECT ResourceReason,COUNT(*) FROM derived_resources GROUP BY ResourceReason", new { cutoff }, tx)
+            "SELECT ResourceReason,COUNT(*) FROM derived_resources GROUP BY ResourceReason", new { cutoff, storeCutoff = cutoff }, tx)
             .ToDictionary(row => row.Reason, row => row.Count);
     }
 
@@ -85,7 +90,7 @@ public sealed partial class ReleaseRepository
         conn.Execute("PRAGMA busy_timeout=500;");
         using var tx = conn.BeginTransaction(deferred: false);
         var current = conn.QuerySingleOrDefault<DerivedStoreResource>(DerivedStoreClassification(conn, tx) +
-            "SELECT Id,PosterFile,PosterStoreDir FROM derived_resources WHERE Id=@id AND ResourceReason='eligible'", new { id, cutoff }, tx);
+            "SELECT Id,PosterFile,PosterStoreDir FROM derived_resources WHERE Id=@id AND ResourceReason='eligible'", new { id, cutoff, storeCutoff = cutoff }, tx);
         if (current is null || !validateSource(current)) return false;
         conn.Execute("UPDATE media_entities SET poster_store_dir=NULL WHERE id=@id", new { id }, tx);
         // No identity, snapshot, timestamp, original poster or cache row is changed.

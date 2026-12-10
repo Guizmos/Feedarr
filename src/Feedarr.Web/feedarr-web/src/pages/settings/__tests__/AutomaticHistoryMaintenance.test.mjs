@@ -53,6 +53,7 @@ test("counters, eviction, durable protections, errors and deferred state", async
     startedAt: "2026-11-28T10:00:00Z", durationMs: 30000, dryRun: false, deferredReason: "time_budget", deferredItems: 8,
     entitiesExamined: 100, storesEligible: 12, storesDeleted: 3, logsExamined: 500, logsEligible: 45, logsDeleted: 40,
     technicalLogClassification: { manual_or_durable_trace: 20 }, cleanup: { entityCandidates: 10, entitiesDeleted: 4,
+      historicalEntityRetentionDays: 15, orphanPosterRetentionDays: 60,
       postersScanned: 250, posterCandidates: 20, postersDeleted: 15, storesScanned: 200, derivedStoresReconstructible: 6,
       derivedStoresDetached: 2, errors: 1, reclaimedBytes: 1024, protectionReasons: { "entity:unknown_provenance": 80 } } } }));
   try {
@@ -66,6 +67,8 @@ test("counters, eviction, durable protections, errors and deferred state", async
     assert.match(text(dialog), /Logs techniques\s+500\s+45\s+40/);
     assert.match(text(dialog), /Provenance historique inconnue/);
     assert.match(text(dialog), /Traces manuelles ou durables/);
+    assert.match(text(dialog), /Conservation des entités historiques\s+15\s+jours/);
+    assert.match(text(dialog), /Conservation des posters orphelins\s+60\s+jours/);
   } finally { delete globalThis.__auto; }
 });
 test("separate opt-ins require confirmation and only stage settings until Save", async () => {
@@ -105,4 +108,25 @@ test("separate sections and accessible switches", async () => {
  }
  assert.equal(all.filter(n=>n.props.type==="checkbox").length,0);
  } finally { delete globalThis.__auto; }
+});
+
+test("history retention fields stage independent covered durations without enabling deletion", async () => {
+  const h = harness();
+  try {
+    h.render(); h.effects(); await flush();
+    const controls = nodes(h.render()).filter(n => n.props.id === "maintenance-entity-days" || n.props.id === "maintenance-poster-days");
+    assert.equal(controls.length, 2);
+    for (const control of controls) {
+      assert.equal(control.props.value, 30);
+      assert.equal(control.props.min, "1");
+      assert.equal(control.props.max, 365);
+    }
+    controls[0].props.onChange({ target: { value: "16" } });
+    controls[1].props.onChange({ target: { value: "73" } });
+    assert.equal(h.state.settings.historicalEntityRetentionDays, "16");
+    assert.equal(h.state.settings.orphanPosterRetentionDays, "73");
+    assert.equal(h.state.settings.automaticHistoryPurgeEnabled, false);
+    assert.equal(h.state.settings.automaticDerivedStoreEvictionEnabled, false);
+    assert.match(text(h.render()), /Modifications à enregistrer/);
+  } finally { delete globalThis.__auto; }
 });

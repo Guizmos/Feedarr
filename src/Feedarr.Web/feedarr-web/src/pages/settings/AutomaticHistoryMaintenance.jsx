@@ -41,6 +41,29 @@ const logReasons = {
   manual_or_durable_trace: "Traces manuelles ou durables", unknown_provenance: "Logs historiques ou non reconnus",
   grace_period: "Logs dans leur délai de conservation",
 };
+const retentionFields = [
+  {
+    key: "technicalLogRetentionDays", id: "maintenance-log-days", maximum: 3650, fallback: 90,
+    label: "Conserver les logs techniques pendant (jours)", labelEn: "Keep technical logs for (days)",
+    tooltip: "Logs techniques", tooltipEn: "Technical logs",
+    help: "Durée de conservation des logs techniques reconnus. Les diagnostics ILogger ont leurs propres limites dans Journalisation.",
+    helpEn: "Retention of recognized technical logs. ILogger diagnostics have separate limits under Logging.",
+  },
+  {
+    key: "historicalEntityRetentionDays", id: "maintenance-entity-days", maximum: 365, fallback: 30,
+    label: "Conservation des entités historiques (jours)", labelEn: "Historical entity retention (days)",
+    tooltip: "Entités historiques", tooltipEn: "Historical entities",
+    help: "Le délai court depuis la dernière utilisation ou modification prise en compte. Seules les entités de provenance automatique, orphelines et sans dépendance sont éligibles. Les associations manuelles, les provenances inconnues et les entités référencées, y compris par des sources désactivées, restent protégées. Un délai plus court rend les entités éligibles plus tôt lors des prochains nettoyages autorisés.",
+    helpEn: "The interval starts at the last relevant use or change. Only unreferenced entities of automatic origin with no dependencies are eligible. Manual associations, unknown provenance and referenced entities, including those from disabled sources, remain protected. A shorter interval makes entities eligible sooner during subsequent authorized cleanups.",
+  },
+  {
+    key: "orphanPosterRetentionDays", id: "maintenance-poster-days", maximum: 365, fallback: 30,
+    label: "Conservation des posters orphelins (jours)", labelEn: "Orphan poster retention (days)",
+    tooltip: "Posters orphelins", tooltipEn: "Orphan posters",
+    help: "Le délai est calculé d’après la date de modification du fichier. Seuls les fichiers reconnus et sans référence sont éligibles. Les posters manuels, inconnus, référencés ou en cours de publication restent protégés. Un délai plus court rend les fichiers éligibles plus tôt, sans déclencher ni autoriser de suppression.",
+    helpEn: "The interval is based on the file modification date. Only recognized, unreferenced files are eligible. Manual, unknown, referenced and actively published posters remain protected. A shorter interval makes files eligible sooner without triggering or authorizing deletion.",
+  },
+];
 function dateLabel(value) {
   if (!value) return "Aucun";
   const date = new Date(value);
@@ -107,6 +130,8 @@ function CycleDetails({ report }) {
     <details className="maintenance-cycle__technical">
       <summary>Détails techniques et protections</summary>
       <dl className="maintenance-cycle__facts">
+        {cleanup.historicalEntityRetentionDays != null && <><dt>Conservation des entités historiques</dt><dd>{cleanup.historicalEntityRetentionDays} jours</dd></>}
+        {cleanup.orphanPosterRetentionDays != null && <><dt>Conservation des posters orphelins</dt><dd>{cleanup.orphanPosterRetentionDays} jours</dd></>}
         {report.directoryNamesEnumerated != null && <><dt>Noms parcourus</dt><dd>{report.directoryNamesEnumerated}</dd></>}
         {report.directoryEnumerationMs != null && <><dt>Durée d’énumération</dt><dd>{(report.directoryEnumerationMs / 1000).toFixed(1)} s</dd></>}
         {protections.map(([reason, label, count]) => <React.Fragment key={reason}><dt>{label}</dt><dd>{count}</dd></React.Fragment>)}
@@ -146,8 +171,12 @@ export default function AutomaticHistoryMaintenance({ settings, initialSettings,
   const report = status?.lastReport;
   const sqlite = status?.sqlite;
   const controlsDisabled = disabled || loading || !settingsLoaded || !!error;
-  const pending = settings && initialSettings && ["automaticHistoryPurgeEnabled", "automaticDerivedStoreEvictionEnabled", "technicalLogRetentionDays"]
-    .some(key => key === "technicalLogRetentionDays" ? Number(settings[key]) !== Number(initialSettings[key]) : settings[key] !== initialSettings[key]);
+  const pending = settings && initialSettings && (
+    settings.automaticHistoryPurgeEnabled !== initialSettings.automaticHistoryPurgeEnabled ||
+    settings.automaticDerivedStoreEvictionEnabled !== initialSettings.automaticDerivedStoreEvictionEnabled ||
+    retentionFields.some(({ key, fallback }) =>
+      Number(settings[key] ?? fallback) !== Number(initialSettings[key] ?? fallback))
+  );
   return (
     <>
       {panel === "general" && <>
@@ -208,22 +237,25 @@ export default function AutomaticHistoryMaintenance({ settings, initialSettings,
                 </div>
               </div>
             </div>
-            <div className="indexer-card">
-              <div className="indexer-row indexer-row--settings">
-                <div className="settings-label-info"><label className="indexer-title" htmlFor="maintenance-log-days">Conserver les logs techniques pendant (jours)</label><InfoTooltip label={tr("Logs techniques", "Technical logs")}>{tr("Durée de conservation des logs techniques reconnus. Les diagnostics ILogger ont leurs propres limites dans Journalisation.", "Retention of recognized technical logs. ILogger diagnostics have separate limits under Logging.")}</InfoTooltip></div>
-                <div className="indexer-actions">
-                  <div className="fieldWrap">
-                    <input id="maintenance-log-days" aria-invalid={!!fieldErrors?.technicalLogRetentionDays}
-                      type="number" min="1" max="3650" step="1" value={settings?.technicalLogRetentionDays ?? 90} disabled={controlsDisabled}
-                      onChange={event => setSettings?.(current => ({ ...current, technicalLogRetentionDays: event.target.value }))} />
+            {retentionFields.map(({ key, id, label, labelEn, tooltip, tooltipEn, help, helpEn, maximum, fallback }) => (
+              <div key={key} className="indexer-card">
+                <div className="indexer-row indexer-row--settings">
+                  <div className="settings-label-info"><label className="indexer-title" htmlFor={id}>{tr(label, labelEn)}</label><InfoTooltip label={tr(tooltip, tooltipEn)}>{tr(help, helpEn)}</InfoTooltip></div>
+                  <div className="indexer-actions">
+                    <div className="fieldWrap">
+                      <input id={id} aria-invalid={!!fieldErrors?.[key]}
+                        type="number" min="1" max={maximum} step="1" value={settings?.[key] ?? fallback} disabled={controlsDisabled}
+                        onChange={event => setSettings?.(current => ({ ...current, [key]: event.target.value }))} />
+                    </div>
                   </div>
                 </div>
               </div>
-            </div>
+            ))}
             <p className="settings-help">{tr("La purge réelle supprime définitivement les données éligibles.", "Live purging permanently deletes eligible data.")}</p>
           </div>
           {pending && <p role="status">Modifications à enregistrer avec le bouton « Enregistrer ».</p>}
-          {fieldErrors?.technicalLogRetentionDays && <p role="alert" className="onboarding__error">{fieldErrors.technicalLogRetentionDays}</p>}
+          {retentionFields.map(({ key }) => fieldErrors?.[key] &&
+            <p key={key} role="alert" className="onboarding__error">{fieldErrors[key]}</p>)}
           {saveError && <p role="alert" className="onboarding__error">{saveError}</p>}
         </section>
       </>}
