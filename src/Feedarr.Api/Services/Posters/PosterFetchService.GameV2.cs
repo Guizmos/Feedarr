@@ -16,6 +16,22 @@ public sealed partial class PosterFetchService
         string? rawgFailureReason = null;
         int? rawgHttpStatus = null;
         var rawgRequestSuppressed = false;
+        void CaptureIgdbFailure(Exception error)
+        {
+            igdbCollectionFailure = new
+            {
+                Stage = "collection",
+                Reason = "game_provider_unavailable",
+                ProviderReason = error.Data["IgdbHttpReason"] as string,
+                HttpStatus = error.Data["IgdbHttpStatus"] as int?,
+                Step = error.Data["IgdbHttpStep"] as string,
+                Offset = error.Data["IgdbOffset"] as int?,
+                Limit = error.Data["IgdbLimit"] as int?,
+                Requests = error.Data["IgdbRequests"] as int?,
+                ExceptionType = error.GetType().Name
+            };
+            igdbDiagnostic = System.Text.Json.JsonSerializer.Serialize(igdbCollectionFailure);
+        }
         void CaptureRawgFailure(Exception error)
         {
             rawgFailureReason = error.Data["RawgFailureReason"] as string;
@@ -119,9 +135,9 @@ public sealed partial class PosterFetchService
             {
                 try { await Collect("igdb").ConfigureAwait(false); }
                 catch (InvalidDataException ex) when (ex.Message == "game_provider_unavailable" && _rawg.IsConfigured())
-                { igdbCollectionFailure = new { Stage = "collection", Reason = "game_provider_unavailable", ExceptionType = ex.GetType().Name }; Record("game_provider_unavailable", "provider_error", ex.GetType().Name, persist: false); }
+                { CaptureIgdbFailure(ex); Record("game_provider_unavailable", "provider_error", ex.GetType().Name, persist: false); }
                 catch (HttpRequestException error) when (_rawg.IsConfigured())
-                { igdbCollectionFailure = new { Stage = "collection", Reason = "game_provider_unavailable", ExceptionType = error.GetType().Name }; Record("game_provider_unavailable", "provider_error", error.GetType().Name, persist: false); }
+                { CaptureIgdbFailure(error); Record("game_provider_unavailable", "provider_error", error.GetType().Name, persist: false); }
             }
             stage = "ranking";
             candidateCount = rows.Count;
@@ -211,6 +227,7 @@ public sealed partial class PosterFetchService
         catch (InvalidDataException ex) when (ex.Message.StartsWith("game_", StringComparison.Ordinal))
         {
             CaptureRawgFailure(ex);
+            if (ex.Data["IgdbHttpStatus"] is int) CaptureIgdbFailure(ex);
             if (ex.Data["IgdbCoverageReason"] is string coverageReason)
             {
                 var detail = new { Reason = coverageReason, Offset = ex.Data["IgdbOffset"], Limit = ex.Data["IgdbLimit"],
