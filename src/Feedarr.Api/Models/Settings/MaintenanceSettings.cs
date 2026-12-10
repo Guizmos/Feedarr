@@ -2,10 +2,15 @@ namespace Feedarr.Api.Models.Settings;
 
 public sealed class MaintenanceSettings
 {
+    internal const int DefaultHistoryRetentionDays = 30;
+    internal const int MaxHistoryRetentionDays = 365;
+
     // Opt-in only. Scheduling otherwise observes candidates without deleting them.
     public bool AutomaticHistoryPurgeEnabled { get; set; } = false;
     public bool AutomaticDerivedStoreEvictionEnabled { get; set; } = false;
     public int TechnicalLogRetentionDays { get; set; } = 90;
+    public int HistoricalEntityRetentionDays { get; set; } = MaintenanceSettings.DefaultHistoryRetentionDays;
+    public int OrphanPosterRetentionDays { get; set; } = MaintenanceSettings.DefaultHistoryRetentionDays;
     public bool MaintenanceAdvancedOptionsEnabled { get; set; } = false;
     public int SyncSourcesMaxConcurrency { get; set; } = 2;
     public int PosterWorkers { get; set; } = 1;
@@ -20,6 +25,8 @@ public sealed class MaintenanceSettingsResponse
     public bool AutomaticHistoryPurgeEnabled { get; set; } = false;
     public bool AutomaticDerivedStoreEvictionEnabled { get; set; } = false;
     public int TechnicalLogRetentionDays { get; set; } = 90;
+    public int HistoricalEntityRetentionDays { get; set; } = MaintenanceSettings.DefaultHistoryRetentionDays;
+    public int OrphanPosterRetentionDays { get; set; } = MaintenanceSettings.DefaultHistoryRetentionDays;
     public bool MaintenanceAdvancedOptionsEnabled { get; set; } = false;
     public int SyncSourcesMaxConcurrency { get; set; } = 2;
     public int PosterWorkers { get; set; } = 1;

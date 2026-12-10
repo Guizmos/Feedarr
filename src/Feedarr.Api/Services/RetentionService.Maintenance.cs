@@ -5,6 +5,7 @@ namespace Feedarr.Api.Services;
 public sealed partial class RetentionService
 {
     internal const int MaintenanceEntityLimit = 100;
+    private const int DerivedStoreGraceDays = 30;
     internal const int MaintenanceFileWindow = 250; // 250 flat files + 250 stores, at most 500
 
     internal void RunMaintenanceWindow(HistoryMaintenanceState state, HistoryMaintenanceReport report,
@@ -35,8 +36,9 @@ public sealed partial class RetentionService
     private void RunMaintenanceEntities(HistoryMaintenanceState state, HistoryMaintenanceReport report,
         Action checkpoint, CancellationToken ct)
     {
-        var cutoff = report.StartedAt.AddDays(-30).ToUnixTimeSeconds();
-        var rows = _releases.HistoryEntityWindow(cutoff, state.AfterEntity, MaintenanceEntityLimit);
+        var cutoff = report.StartedAt.AddDays(-report.Cleanup.HistoricalEntityRetentionDays).ToUnixTimeSeconds();
+        var storeCutoff = report.StartedAt.AddDays(-DerivedStoreGraceDays).ToUnixTimeSeconds();
+        var rows = _releases.HistoryEntityWindow(cutoff, storeCutoff, state.AfterEntity, MaintenanceEntityLimit);
         foreach (var batch in rows.Chunk(10))
         {
             ct.ThrowIfCancellationRequested();
@@ -80,8 +82,9 @@ public sealed partial class RetentionService
                 ct.ThrowIfCancellationRequested();
                 var resourceCounts = report.Cleanup.DerivedStoreClassification;
                 resourceCounts[row.ResourceReason] = resourceCounts.GetValueOrDefault(row.ResourceReason) + 1;
-                // A3 already deletes eligible entities; A4 concerns retained identities.
-                if (row.Reason == "eligible" || row.ResourceReason != "eligible") continue;
+                // Preserve the original store eviction cohort independently of the
+                // configured entity grace period. Skip an entity deleted in this pass.
+                if (row.Reason == "eligible" || row.EligibleAtStoreCutoff || row.ResourceReason != "eligible") continue;
                 if (report.PhysicalCandidatesExamined >= MaintenanceFileWindow * 2)
                 {
                     report.DeferredItems++;
@@ -89,7 +92,7 @@ public sealed partial class RetentionService
                     continue;
                 }
                 report.DerivedStoreResourcesExamined++;
-                TryEvictDerivedStore(row.Id, row.PosterFile, row.PosterStoreDir, cutoff, report, ct);
+                TryEvictDerivedStore(row.Id, row.PosterFile, row.PosterStoreDir, storeCutoff, report, ct);
             }
             // Commit-before-checkpoint: a crash can replay a completed unit safely.
             HistoryFaultPoint?.Invoke("after-maintenance-entity-batch");

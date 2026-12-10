@@ -787,17 +787,34 @@ public sealed partial class ReleaseRepository
         return rows.AsList();
     }
 
+    internal const string LibraryMissingPosterSql = "COALESCE(releases.poster_file, me.poster_file, '') = ''";
+
+    private const string LibraryPosterRowsSql = """
+        FROM releases
+        JOIN sources ON sources.id = releases.source_id AND sources.enabled = 1
+        LEFT JOIN media_entities me ON me.id = releases.entity_id
+        """;
+
+    internal const string LibraryPosterCoverageSql = $"""
+        SELECT COUNT(*) AS Total, COUNT(CASE WHEN {LibraryMissingPosterSql} THEN 1 END) AS Missing
+        {LibraryPosterRowsSql};
+        """;
+
+    public (int Total, int Missing) GetLibraryPosterCoverage()
+    {
+        using var conn = _db.Open();
+        return conn.QuerySingle<(int, int)>(LibraryPosterCoverageSql);
+    }
+
     public List<long> GetIdsMissingPoster(int limit)
     {
         using var conn = _db.Open();
         var lim = Math.Clamp(limit <= 0 ? 200 : limit, 1, 1000);
         var rows = conn.Query<long>(
-            """
+            $"""
             SELECT releases.id
-            FROM releases
-            LEFT JOIN media_entities me
-              ON me.id = releases.entity_id
-            WHERE (COALESCE(releases.poster_file, me.poster_file) IS NULL OR COALESCE(releases.poster_file, me.poster_file) = '')
+            {LibraryPosterRowsSql}
+            WHERE {LibraryMissingPosterSql}
             ORDER BY releases.published_at_ts DESC, releases.id DESC
             LIMIT @lim;
             """,

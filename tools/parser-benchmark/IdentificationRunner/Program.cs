@@ -13,6 +13,12 @@ if (args.Length != 1) return 2;
 var options = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
 options.Converters.Add(new JsonStringEnumConverter());
 using var document = JsonDocument.Parse(File.ReadAllText(args[0]));
+if (document.RootElement.TryGetProperty("exactComparison", out var exact))
+{
+    var replay = exact.Deserialize<ExactReplayInput[]>(options)!;
+    Console.WriteLine(JsonSerializer.Serialize(new { decisions = replay.Select(ExactComparison.Evaluate).ToArray() }, options));
+    return 0;
+}
 if (document.RootElement.TryGetProperty("captureComparison", out var captures))
 {
     var replay = JsonSerializer.Deserialize<CaptureReplayInput[]>(captures.GetRawText(), options)!;

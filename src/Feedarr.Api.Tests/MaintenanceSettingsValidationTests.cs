@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Dapper;
 using Feedarr.Api.Controllers;
 using Feedarr.Api.Data;
 using Feedarr.Api.Data.Repositories;
@@ -104,12 +105,60 @@ public sealed class MaintenanceSettingsValidationTests
         var payload = SerializeToElement(ok.Value);
 
         Assert.Equal(90, GetPropertyInsensitive(payload, "technicalLogRetentionDays").GetInt32());
+        Assert.Equal(30, GetPropertyInsensitive(payload, "historicalEntityRetentionDays").GetInt32());
+        Assert.Equal(30, GetPropertyInsensitive(payload, "orphanPosterRetentionDays").GetInt32());
         Assert.False(GetPropertyInsensitive(payload, "automaticHistoryPurgeEnabled").GetBoolean());
         Assert.False(GetPropertyInsensitive(payload, "automaticDerivedStoreEvictionEnabled").GetBoolean());
         Assert.Equal(4, GetPropertyInsensitive(payload, "syncSourcesMaxConcurrency").GetInt32());
         Assert.Equal(1, GetPropertyInsensitive(payload, "posterWorkers").GetInt32());
         Assert.Equal("auto", GetPropertyInsensitive(payload, "providerRateLimitMode").GetString());
         Assert.Empty(GetPropertyInsensitive(payload, "configuredProviders").EnumerateArray());
+    }
+
+    [Theory]
+    [InlineData(0, 30, "historicalEntityRetentionDays")]
+    [InlineData(366, 30, "historicalEntityRetentionDays")]
+    [InlineData(30, 0, "orphanPosterRetentionDays")]
+    [InlineData(30, 366, "orphanPosterRetentionDays")]
+    public void PutMaintenance_RejectsOutOfRangeHistoryRetention(int entities, int posters, string field)
+    {
+        using var fixture = new ControllerFixture();
+        var controller = fixture.CreateController();
+        var bad = Assert.IsType<BadRequestObjectResult>(controller.PutMaintenance(new MaintenanceSettings
+        {
+            HistoricalEntityRetentionDays = entities,
+            OrphanPosterRetentionDays = posters
+        }));
+        Assert.Contains(field, Assert.IsType<ValidationProblemDetails>(bad.Value).Errors.Keys);
+        Assert.Equal(30, fixture.Settings.GetMaintenance(new()).HistoricalEntityRetentionDays);
+        Assert.Equal(30, fixture.Settings.GetMaintenance(new()).OrphanPosterRetentionDays);
+    }
+
+    [Fact]
+    public void MaintenanceRetentionDefaultsForLegacyPayloadAndPersistsIndependentlyOfOptIns()
+    {
+        using var fixture = new ControllerFixture();
+        var controller = fixture.CreateController();
+        using (var conn = fixture.Db.Open())
+            conn.Execute("""
+                INSERT INTO app_settings(key,value_json,updated_at_ts)
+                VALUES('maintenance','{"syncSourcesMaxConcurrency":3}',1);
+                """);
+        var settings = fixture.Settings.GetMaintenance(new());
+        Assert.Equal(30, settings.HistoricalEntityRetentionDays);
+        Assert.Equal(30, settings.OrphanPosterRetentionDays);
+
+        settings.HistoricalEntityRetentionDays = 1;
+        settings.OrphanPosterRetentionDays = 365;
+        var saved = Assert.IsType<MaintenanceSettingsResponse>(Assert.IsType<OkObjectResult>(controller.PutMaintenance(settings)).Value);
+        Assert.Equal(1, saved.HistoricalEntityRetentionDays);
+        Assert.Equal(365, saved.OrphanPosterRetentionDays);
+        settings = fixture.Settings.GetMaintenance(new());
+        Assert.Equal(1, settings.HistoricalEntityRetentionDays);
+        Assert.Equal(365, settings.OrphanPosterRetentionDays);
+        Assert.Equal(3, settings.SyncSourcesMaxConcurrency);
+        Assert.False(settings.AutomaticHistoryPurgeEnabled);
+        Assert.False(settings.AutomaticDerivedStoreEvictionEnabled);
     }
 
     [Fact]
@@ -181,11 +230,12 @@ public sealed class MaintenanceSettingsValidationTests
 
         public ControllerFixture()
         {
-            var db = CreateDb(_workspace);
-            new MigrationsRunner(db, NullLogger<MigrationsRunner>.Instance).Run();
-            Settings = new SettingsRepository(db);
+            Db = CreateDb(_workspace);
+            new MigrationsRunner(Db, NullLogger<MigrationsRunner>.Instance).Run();
+            Settings = new SettingsRepository(Db);
         }
 
+        public Db Db { get; }
         public SettingsRepository Settings { get; }
 
         public SettingsController CreateController(AppOptions? options = null)

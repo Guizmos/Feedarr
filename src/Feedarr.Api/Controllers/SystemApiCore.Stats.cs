@@ -27,14 +27,9 @@ public sealed partial class SystemApiCore
         using var conn = _db.Open();
 
         using var summaryCounts = await conn.QueryMultipleAsync(new CommandDefinition(
-            """
+            $"""
             SELECT COUNT(1) FROM sources WHERE enabled = 1;
-            SELECT COUNT(1) AS releasesCount,
-                   COUNT(CASE WHEN COALESCE(releases.poster_file, me.poster_file) IS NULL
-                                OR COALESCE(releases.poster_file, me.poster_file) = '' THEN 1 END) AS missingPoster
-            FROM releases
-            JOIN sources s ON s.id = releases.source_id AND s.enabled = 1
-            LEFT JOIN media_entities me ON me.id = releases.entity_id;
+            {ReleaseRepository.LibraryPosterCoverageSql}
             """, cancellationToken: ct));
         var activeIndexers = summaryCounts.ReadSingle<int>();
         var (releasesCount, missingPoster) = summaryCounts.ReadSingle<(int, int)>();
@@ -567,18 +562,8 @@ public sealed partial class SystemApiCore
 
         using var conn = _db.Open();
 
-        var releasesCount = conn.ExecuteScalar<int>(
-            "SELECT COUNT(1) FROM releases JOIN sources s ON s.id = releases.source_id AND s.enabled = 1;");
-        var withPoster = conn.ExecuteScalar<int>(
-            """
-            SELECT COUNT(1)
-            FROM releases
-            JOIN sources s ON s.id = releases.source_id AND s.enabled = 1
-            LEFT JOIN media_entities me ON me.id = releases.entity_id
-            WHERE COALESCE(releases.poster_file, me.poster_file) IS NOT NULL
-              AND COALESCE(releases.poster_file, me.poster_file) != '';
-            """);
-        var missingPoster = releasesCount - withPoster;
+        var (releasesCount, missingPoster) = conn.QuerySingle<(int, int)>(ReleaseRepository.LibraryPosterCoverageSql);
+        var withPoster = releasesCount - missingPoster;
 
         var releasesByCategory = conn.Query<(string unifiedCategory, int count)>(
             """

@@ -48,6 +48,36 @@ public sealed partial class RetentionServiceTests
     }
 
     [Fact]
+    public async Task DerivedEviction_EntityRetentionDoesNotChangeTheThirtyDayStoreCohort()
+    {
+        using var c = new RetentionTestContext();
+        var unlinked = DerivedResource(c, ageDays: 60);
+        var arrRetained = DerivedResource(c, ageDays: 60, tmdbId: 101);
+        DerivedResource(c, ageDays: 20, tmdbId: 102);
+        using (var conn = c.Db.Open())
+            conn.Execute("DELETE FROM media_entity_arr_status WHERE entity_id=@Id", new { unlinked.Id });
+
+        c.Settings.SaveMaintenance(new() { HistoricalEntityRetentionDays = 90, OrphanPosterRetentionDays = 1 });
+        var worker = MaintenanceWorker(c);
+        var longer = await worker.RunCycleAsync();
+        Assert.True(longer.DryRun);
+        Assert.Equal(0, longer.Cleanup.EntityCandidates);
+        Assert.Equal(1, longer.DerivedStoreResourcesExamined);
+        Assert.Equal(1, longer.Cleanup.DerivedStoresReconstructible);
+        Assert.Equal(1, longer.Cleanup.DerivedStoreClassification["grace_period"]);
+
+        c.Settings.SaveMaintenance(new() { HistoricalEntityRetentionDays = 10, OrphanPosterRetentionDays = 365 });
+        var shorter = await worker.RunCycleAsync();
+        Assert.Equal(1, shorter.Cleanup.EntityCandidates);
+        Assert.Equal(longer.DerivedStoreResourcesExamined, shorter.DerivedStoreResourcesExamined);
+        Assert.Equal(longer.Cleanup.DerivedStoresReconstructible, shorter.Cleanup.DerivedStoresReconstructible);
+        Assert.Equal(longer.Cleanup.DerivedStoreClassification.OrderBy(row => row.Key),
+            shorter.Cleanup.DerivedStoreClassification.OrderBy(row => row.Key));
+        Assert.True(Directory.Exists(unlinked.Directory));
+        Assert.True(Directory.Exists(arrRetained.Directory));
+    }
+
+    [Fact]
     public async Task DerivedEviction_ValidationSharesTheFiveHundredPhysicalCandidateBudget()
     {
         using var c = new RetentionTestContext();

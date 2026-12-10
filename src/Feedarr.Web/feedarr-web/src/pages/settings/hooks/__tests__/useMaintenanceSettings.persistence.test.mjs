@@ -65,3 +65,28 @@ test("central Save persists maintenance and logging independently with the same 
     assert.equal(Object.values(h.render().pulseKinds).every(kind => kind === "ok"), true);
   } finally { h.cleanup(); }
 });
+
+test("entity and poster retention validate independently and save without an activation header", async () => {
+  const h = harness();
+  try {
+    await h.render().loadMaintenanceSettings();
+    assert.equal(h.render().maintenanceSettings.historicalEntityRetentionDays, 30);
+    assert.equal(h.render().maintenanceSettings.orphanPosterRetentionDays, 30);
+    h.render().setMaintenanceSettings(current => ({ ...current, historicalEntityRetentionDays: 0, orphanPosterRetentionDays: 366 }));
+    await assert.rejects(h.render().saveMaintenanceSettings());
+    assert.equal(h.writes.length, 0);
+    assert.ok(h.render().fieldErrors.historicalEntityRetentionDays);
+    assert.ok(h.render().fieldErrors.orphanPosterRetentionDays);
+    h.render().setMaintenanceSettings(current => ({ ...current, historicalEntityRetentionDays: "1", orphanPosterRetentionDays: "365" }));
+    const keys = await h.render().saveMaintenanceSettings();
+    assert.deepEqual([...keys], ["maintenance.historicalEntityRetentionDays", "maintenance.orphanPosterRetentionDays"]);
+    assert.equal(h.writes.length, 1);
+    const [, body, options] = h.writes[0];
+    assert.equal(body.historicalEntityRetentionDays, 1);
+    assert.equal(body.orphanPosterRetentionDays, 365);
+    assert.equal(body.automaticHistoryPurgeEnabled, false);
+    assert.equal(body.automaticDerivedStoreEvictionEnabled, false);
+    assert.deepEqual(options.headers, {});
+    assert.equal(h.render().isDirty, false);
+  } finally { h.cleanup(); }
+});

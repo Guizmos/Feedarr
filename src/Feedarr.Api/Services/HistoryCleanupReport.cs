@@ -1,3 +1,5 @@
+using Feedarr.Api.Models.Settings;
+
 namespace Feedarr.Api.Services;
 
 public sealed record HistoryCleanupRequest(
@@ -18,7 +20,9 @@ public sealed class HistoryCacheCohort
 public sealed class HistoryCleanupReport
 {
     public bool DryRun { get; init; }
-    public int GraceDays => 30;
+    public int HistoricalEntityRetentionDays { get; init; } = MaintenanceSettings.DefaultHistoryRetentionDays;
+    public int OrphanPosterRetentionDays { get; init; } = MaintenanceSettings.DefaultHistoryRetentionDays;
+    public int GraceDays => HistoricalEntityRetentionDays;
     public TechnicalLogPreview? TechnicalLogsPreview { get; set; }
     public long EntitiesBefore { get; set; }
     public long EntitiesAfter { get; set; }

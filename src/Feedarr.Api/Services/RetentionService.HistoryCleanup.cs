@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using Feedarr.Api.Models.Settings;
 using Feedarr.Api.Services.Posters;
 
 namespace Feedarr.Api.Services;
@@ -30,10 +31,17 @@ public sealed partial class RetentionService
 
     private HistoryCleanupReport CleanupHistoryCore(HistoryCleanupRequest request, CancellationToken ct)
     {
-        var report = new HistoryCleanupReport { DryRun = request.DryRun, WindowAfterPoster = request.AfterPoster, WindowAfterStore = request.AfterStore, PublicationBusy = _releases.PosterLifecycle.HasPublications };
+        var settings = _settings?.GetMaintenance(new()) ?? new MaintenanceSettings();
+        var report = new HistoryCleanupReport
+        {
+            DryRun = request.DryRun, WindowAfterPoster = request.AfterPoster, WindowAfterStore = request.AfterStore,
+            PublicationBusy = _releases.PosterLifecycle.HasPublications,
+            HistoricalEntityRetentionDays = settings.HistoricalEntityRetentionDays,
+            OrphanPosterRetentionDays = settings.OrphanPosterRetentionDays
+        };
         if (!request.DryRun) _log.LogInformation("Explicit bounded history cleanup started limit={Limit}", request.Limit);
         var now = DateTimeOffset.UtcNow;
-        var cutoff = now.AddDays(-30).ToUnixTimeSeconds();
+        var cutoff = now.AddDays(-report.HistoricalEntityRetentionDays).ToUnixTimeSeconds();
         var logDays = request.TechnicalLogRetentionDays ?? 90;
         var logs = _releases.TechnicalLogWindow(0, MaintenanceLogLimit, now.AddDays(-logDays).ToUnixTimeSeconds());
         report.TechnicalLogsPreview = new(logDays, logs.Count, logs.Count(row => row.Reason == "eligible"),
@@ -41,7 +49,7 @@ public sealed partial class RetentionService
         var reasons = _releases.HistoryEntityCounts(cutoff);
         report.EntityClassification = reasons;
         report.CacheCohorts = _releases.HistoryCacheCohorts();
-        report.DerivedStoreClassification = _releases.DerivedStoreCounts(cutoff);
+        report.DerivedStoreClassification = _releases.DerivedStoreCounts(now.AddDays(-DerivedStoreGraceDays).ToUnixTimeSeconds());
         report.EntitiesBefore = reasons.Values.Sum();
         report.EntityCandidates = reasons.GetValueOrDefault("eligible");
         report.ProtectedEntities = report.EntitiesBefore - report.EntityCandidates;
@@ -109,7 +117,13 @@ public sealed partial class RetentionService
     {
         if (_posters is null) throw new InvalidOperationException("Poster storage is unavailable.");
         var root = _posters.PostersDirPath;
-        var report = new HistoryCleanupReport { DryRun = false, RestoreProtected = HistoryRestoreProtected() };
+        var settings = _settings?.GetMaintenance(new()) ?? new MaintenanceSettings();
+        var report = new HistoryCleanupReport
+        {
+            DryRun = false, RestoreProtected = HistoryRestoreProtected(),
+            HistoricalEntityRetentionDays = settings.HistoricalEntityRetentionDays,
+            OrphanPosterRetentionDays = settings.OrphanPosterRetentionDays
+        };
         if (!Directory.Exists(root)) return report;
         if (!PosterPathResolver.IsUnlinkedPath(root))
             throw new IOException("Symlink poster root is not eligible for cleanup.");
@@ -125,6 +139,7 @@ public sealed partial class RetentionService
         bool lookupReferences = false, bool audit = true)
     {
         var resolver = new PosterPathResolver(root);
+        var cutoffUtc = now.UtcDateTime.AddDays(-report.OrphanPosterRetentionDays);
         foreach (var file in files.Take(request.ScanLimit))
         {
             ct.ThrowIfCancellationRequested();
@@ -140,7 +155,7 @@ public sealed partial class RetentionService
                 else if (info.Length <= 0) protectedReason = "empty_or_nonregular_file";
                 else if (!OwnedLegacyPoster.IsMatch(file)) protectedReason = "unknown_or_manual_file";
                 else if (referenced.Contains(file) || (lookupReferences && _releases.HistoryPosterReferenced(file))) protectedReason = "database_reference";
-                else if (info.LastWriteTimeUtc > now.UtcDateTime.AddDays(-30)) protectedReason = "file_grace_period";
+                else if (info.LastWriteTimeUtc > cutoffUtc) protectedReason = "file_grace_period";
                 else if (report.RestoreProtected) protectedReason = "pending_restore";
                 if (protectedReason.Length > 0)
                 {
@@ -162,7 +177,7 @@ public sealed partial class RetentionService
                 // Re-read filesystem age and references after acquiring the publication lease.
                 info.Refresh();
                 if (!info.Exists) { report.MissingPosterFiles++; continue; }
-                if (!PosterPathResolver.IsUnlinkedPath(full, root) || info.Length <= 0 || info.LastWriteTimeUtc > now.UtcDateTime.AddDays(-30))
+                if (!PosterPathResolver.IsUnlinkedPath(full, root) || info.Length <= 0 || info.LastWriteTimeUtc > cutoffUtc)
                 { report.ProtectedPosters++; AddHistoryReason(report, "poster:changed_before_delete"); continue; }
                 var bytes = info.Length;
                 if (_releases.DeleteHistoryPosterIfUnreferenced(file, () =>

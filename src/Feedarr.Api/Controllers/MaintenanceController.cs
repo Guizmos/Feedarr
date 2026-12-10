@@ -492,13 +492,13 @@ public sealed partial class MaintenanceController : ControllerBase
                 _log.LogInformation("Maintenance CleanupPosters started");
 
                 var postersDir = _posterFetch.PostersDirPath;
+                var flatCleanup = retention.CleanupLegacyPosters();
                 if (!Directory.Exists(postersDir))
                 {
                     _log.LogInformation("Maintenance CleanupPosters completed scanned={Scanned} orphaned={Orphaned} deleted={Deleted}", 0, 0, 0);
-                    return Ok(new { ok = true, scanned = 0, orphaned = 0, deleted = 0, freedBytes = 0L });
+                    return Ok(new { ok = true, scanned = 0, orphaned = 0, deleted = 0, freedBytes = 0L, orphanPosterRetentionDays = flatCleanup.OrphanPosterRetentionDays });
                 }
 
-                var flatCleanup = retention.CleanupLegacyPosters();
                 var scanned = flatCleanup.PostersScanned;
                 var orphaned = flatCleanup.PosterCandidates;
                 var deleted = flatCleanup.PostersDeleted;
@@ -522,7 +522,7 @@ public sealed partial class MaintenanceController : ControllerBase
                     storeDirsDeleted,
                     storeFreedBytes);
 
-                return Ok(new { ok = true, scanned, orphaned, deleted, freedBytes, storeDirsDeleted, storeFreedBytes, errors = flatCleanup.Errors + stores.Cleanup.Errors, budgetExpired = stores.BudgetExpired, publicationBusy = flatCleanup.PublicationBusy, protectedPosters = flatCleanup.ProtectedPosters });
+                return Ok(new { ok = true, scanned, orphaned, deleted, freedBytes, storeDirsDeleted, storeFreedBytes, errors = flatCleanup.Errors + stores.Cleanup.Errors, budgetExpired = stores.BudgetExpired, publicationBusy = flatCleanup.PublicationBusy, protectedPosters = flatCleanup.ProtectedPosters, orphanPosterRetentionDays = flatCleanup.OrphanPosterRetentionDays });
             });
             return run.Entered ? run.Result! : Conflict(new { error = "Backup or restore operation in progress." });
         }

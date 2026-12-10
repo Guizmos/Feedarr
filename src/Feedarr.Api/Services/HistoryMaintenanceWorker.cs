@@ -44,6 +44,8 @@ public sealed class HistoryMaintenanceWorker : BackgroundService
             automaticHistoryPurgeEnabled = settings.AutomaticHistoryPurgeEnabled,
             automaticDerivedStoreEvictionEnabled = settings.AutomaticDerivedStoreEvictionEnabled,
             technicalLogRetentionDays = settings.TechnicalLogRetentionDays,
+            historicalEntityRetentionDays = settings.HistoricalEntityRetentionDays,
+            orphanPosterRetentionDays = settings.OrphanPosterRetentionDays,
             logLimit = RetentionService.MaintenanceLogLimit,
             sqlite = _releases.ReadSqliteStorage(),
             initialDelaySeconds = InitialDelay.TotalSeconds,
@@ -101,6 +103,8 @@ public sealed class HistoryMaintenanceWorker : BackgroundService
             Cleanup = new HistoryCleanupReport
             {
                 DryRun = dryRun,
+                HistoricalEntityRetentionDays = settings.HistoricalEntityRetentionDays,
+                OrphanPosterRetentionDays = settings.OrphanPosterRetentionDays,
                 Scope = "Entity and file/store counts cover this bounded automatic window only; no global cache scan."
             }
         };
@@ -125,6 +129,8 @@ public sealed class HistoryMaintenanceWorker : BackgroundService
                     report.Cleanup = new HistoryCleanupReport
                     {
                         DryRun = report.DryRun,
+                        HistoricalEntityRetentionDays = current.HistoricalEntityRetentionDays,
+                        OrphanPosterRetentionDays = current.OrphanPosterRetentionDays,
                         Scope = "Entity and file/store counts cover this bounded automatic window only; no global cache scan."
                     };
                     var state = _releases.ReadHistoryMaintenance<HistoryMaintenanceState>("cursor") ?? new();

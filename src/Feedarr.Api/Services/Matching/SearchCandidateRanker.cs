@@ -59,6 +59,15 @@ internal static class SearchCandidateRanker
 {
     internal static CandidateRankingResult Rank(CandidateRankingContext context,
         IReadOnlyList<ProviderSearchCandidate> results, CandidateRankingPolicy? policy = null)
+        => RankCore(context, results, policy, useRawScore: false, evidence: null);
+
+    // Used by the offline V3 policy. The legacy projection remains the default.
+    internal static CandidateRankingResult RankRaw(CandidateRankingContext context,
+        IReadOnlyList<ProviderSearchCandidate> results, CandidateRankingPolicy? policy = null, MatchingEvidenceVector? evidence = null)
+        => RankCore(context, results, policy, useRawScore: true, evidence);
+
+    private static CandidateRankingResult RankCore(CandidateRankingContext context,
+        IReadOnlyList<ProviderSearchCandidate> results, CandidateRankingPolicy? policy, bool useRawScore, MatchingEvidenceVector? evidence)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(results);
@@ -76,9 +85,9 @@ internal static class SearchCandidateRanker
         foreach (var group in results.GroupBy(r => Key(r.Identity)))
         {
             var rows = group.ToArray();
-            var evaluated = rows.SelectMany(r => context.Queries.Select((q, i) => Evaluate(context, q, i, r, policy)))
+            var evaluated = rows.SelectMany(r => context.Queries.Select((q, i) => Evaluate(context, q, i, r, policy, useRawScore, evidence)))
                 .OrderBy(r => r.Decision == CandidateDecision.Reject ? 1 : 0)
-                .ThenByDescending(r => r.EvidenceScore ?? r.Confidence).ThenBy(r => r.QueryIndex)
+                .ThenByDescending(DecisionScore).ThenBy(r => r.QueryIndex)
                 .ThenBy(r => string.Join("|", r.PositiveReasons), StringComparer.Ordinal)
                 .ThenBy(r => string.Join("|", r.Contradictions.Select(c => c.Code)), StringComparer.Ordinal).First();
             // Repeated hits for one identity are not independent votes. Inconsistent
@@ -88,19 +97,19 @@ internal static class SearchCandidateRanker
                 rows.Select(r => r.Episode).Where(v => v.HasValue).Distinct().Count() > 1 ||
                 rows.Select(r => r.Category).Where(v => v.HasValue).Distinct().Count() > 1;
             if (evaluated.Decision != CandidateDecision.Reject && (conflicts || (rows.Length > 1 && rows.Any(r => context.Queries.All((q) =>
-                    Evaluate(context, q, 0, r, policy).Contradictions.Any(c => c.IsStrong))))))
+                    Evaluate(context, q, 0, r, policy, useRawScore).Contradictions.Any(c => c.IsStrong))))))
                 evaluated = evaluated with { Decision = CandidateDecision.Ambiguous,
                     Contradictions = Array.AsReadOnly(evaluated.Contradictions.Append(new("conflicting-provider-records", true)).ToArray()) };
             evaluations.Add(evaluated);
         }
         var ranked = evaluations.OrderBy(r => r.Decision == CandidateDecision.Reject ? 1 : 0)
-            .ThenByDescending(r => r.EvidenceScore ?? r.Confidence).ThenBy(r => Key(r.Identity).Provider, StringComparer.Ordinal)
+            .ThenByDescending(DecisionScore).ThenBy(r => Key(r.Identity).Provider, StringComparer.Ordinal)
             .ThenBy(r => r.Identity.MediaType).ThenBy(r => Key(r.Identity).Id, StringComparer.Ordinal).ToArray();
         var eligible = ranked.Where(r => r.Decision != CandidateDecision.Reject).ToArray();
         if (eligible.Length == 0)
             return new(CandidateDecision.Reject, null, false, Array.AsReadOnly(new[] { "all-provider-results-rejected" }), Array.AsReadOnly(ranked));
         var minimumGap = policy.ContextualVideoDecision && eligible[0].PositiveReasons.Contains("p7-contextual-video") ? .05 : policy.MinimumConfidenceGap;
-        if (eligible.Length > 1 && (eligible[0].EvidenceScore ?? eligible[0].Confidence) - (eligible[1].EvidenceScore ?? eligible[1].Confidence) < minimumGap)
+        if (Margin(eligible) is { } margin && margin < minimumGap)
         {
             ranked = ranked.Select(r => r.Decision == CandidateDecision.Accept
                 ? r with { Decision = CandidateDecision.Ambiguous,
@@ -111,6 +120,18 @@ internal static class SearchCandidateRanker
         return new(best.Decision, best.Decision == CandidateDecision.Accept ? best.Identity : null, false,
             Array.AsReadOnly(new[] { best.Decision == CandidateDecision.Accept ? "unique-supported-identity" : "insufficient-independent-evidence" }),
             Array.AsReadOnly(ranked));
+    }
+
+    private static double DecisionScore(RankedSearchCandidate candidate) => candidate.EvidenceScore ?? candidate.Confidence;
+
+    // Ranked candidates arrive in decision order. An ambiguous rival stays in
+    // the comparison. A rejected row is kept for diagnostics and has no margin role.
+    internal static double? Margin(IEnumerable<RankedSearchCandidate> ranked)
+    {
+        using var rivals = ranked.Where(r => r.Decision != CandidateDecision.Reject).GetEnumerator();
+        if (!rivals.MoveNext()) return null;
+        var best = DecisionScore(rivals.Current);
+        return rivals.MoveNext() ? best - DecisionScore(rivals.Current) : null;
     }
 
     internal static ProviderSearchCandidate[] PruneMovieYearContradictionsBeforeBudget(
@@ -172,8 +193,9 @@ internal static class SearchCandidateRanker
             group.First().Year <= episodeDate.Year + new CandidateRankingPolicy().ParsedYearTolerance).SelectMany(group => group).ToArray();
     }
 
-    private static RankedSearchCandidate Evaluate(CandidateRankingContext context, SearchCandidate query,
-        int queryIndex, ProviderSearchCandidate candidate, CandidateRankingPolicy policy)
+    internal static RankedSearchCandidate Evaluate(CandidateRankingContext context, SearchCandidate query,
+        int queryIndex, ProviderSearchCandidate candidate, CandidateRankingPolicy policy, bool useRawScore = false,
+        MatchingEvidenceVector? evidence = null)
     {
         var positive = new List<string>();
         var contradictions = new List<CandidateContradiction>();
@@ -202,9 +224,7 @@ internal static class SearchCandidateRanker
             context.AirDate is not null && tv.AirDate == context.AirDate);
         // A verified cross-catalogue ID link is independent identity evidence, not
         // another vote for a repeated search hit. Explicit episode/date checks still apply.
-        var corroboratedTv = tv?.CorroboratingIdentity is { } other && other.MediaType == SearchMediaType.Series &&
-            !string.Equals(other.Provider, identity.Provider, StringComparison.OrdinalIgnoreCase) &&
-            !string.IsNullOrWhiteSpace(other.Id) && (candidate.KnownExternalIdentities ?? Array.Empty<SearchIdentity>()).Contains(other);
+        var corroboratedTv = VerifiedTelevisionLink(candidate, tv) is not null;
         if (context.AirDate is not null)
         {
             if (identity.MediaType == SearchMediaType.Series && candidate.Year.HasValue &&
@@ -238,10 +258,8 @@ internal static class SearchCandidateRanker
             if (game?.Pc is null) { sufficient = false; Contradict("pc-platform-unavailable", false); }
             else if (game.Pc == false) Contradict("pc-platform-mismatch");
             else positive.Add("verified-pc-platform");
-            var gameEdition = game?.Edition ?? (context.GameEdition is "remake" or "remaster" &&
-                string.Equals(context.GameEdition, game?.Kind, StringComparison.OrdinalIgnoreCase) ? context.GameEdition : null);
-            if (context.GameEdition != gameEdition && !(context.GameEdition is null && game?.Edition is "remake" or "remaster" &&
-                (context.ConfirmedYear ?? query.Year) is { } gameYear && candidate.Year == gameYear)) Contradict("game-edition-mismatch");
+            if (!GameRivalScope.MatchesEdition(game, context.GameEdition, context.ConfirmedYear ?? query.Year, candidate.Year))
+                Contradict("game-edition-mismatch");
             // Related remakes/editions omitted by provider search remain competitors, not votes.
             if (game?.RelatedIdentities.Count > 0 && context.GameEdition is null && context.ConfirmedYear is null && query.Year is null)
             { sufficient = false; Contradict("game-related-editions-unresolved", false); }
@@ -305,8 +323,7 @@ internal static class SearchCandidateRanker
         var normalizedQuery = TitleNormalizer.NormalizeTitleStrict(query.Title);
         var titles = new[] { (Title: candidate.Title, Alternate: false, Official: (OfficialProviderTitle?)null) }
             .Concat((candidate.AlternativeTitles ?? Array.Empty<string>()).Select(t => (Title: t, Alternate: true, Official: (OfficialProviderTitle?)null)))
-            .Concat((candidate.OfficialTitles ?? Array.Empty<OfficialProviderTitle>())
-                .Where(t => Key(t.Identity) == Key(identity) && ValidTitleSource(t))
+            .Concat(OwnedRankingTitles(candidate)
                 .Select(t => (Title: t.Title, Alternate: true, Official: (OfficialProviderTitle?)t)))
             .Where(t => !string.IsNullOrWhiteSpace(t.Title))
             .Select(t => (Title: TitleNormalizer.NormalizeTitleStrict(t.Title), RawTitle: t.Title, t.Alternate, t.Official));
@@ -380,9 +397,6 @@ internal static class SearchCandidateRanker
             normalizedQuery.All(c => char.IsDigit(c) || c == ' ') && !trusted)
         { Contradict("numeric-title-needs-independent-identity", false); sufficient = false; }
 
-        // Weights are evidence classes, not a promise of statistical precision:
-        // title .80, media .10, independent year/identity support up to .10.
-        var confidence = .80 * best.Score + (identity.MediaType == context.ExpectedMediaType && identity.MediaType != SearchMediaType.Unknown ? .10 : 0);
         var rssSupport = context.Category is UnifiedCategory.Film or UnifiedCategory.Serie &&
             context.RssEvidence?.Supports(candidate) == true;
         if (rssSupport) positive.Add("rss-id-and-official-synopsis-agree");
@@ -398,7 +412,8 @@ internal static class SearchCandidateRanker
             else { sufficient = false; Contradict("programme-subject-needs-episode-evidence", false); }
         }
         if (networkSupport) positive.Add("verified-broadcast-network-suffix");
-        if (trusted || tvSupport || corroboratedTv || networkSupport || animeSupport || gameSupport || audioSupport || printSupport) confidence += .10;
+        var independentSupport = trusted || tvSupport || corroboratedTv || networkSupport || animeSupport ||
+            gameSupport || audioSupport || printSupport;
         if (corroboratedTv) positive.Add("verified-cross-provider-tv-identity");
         if (animeSupport) positive.Add("verified-anime-structure");
         if (tvSupport) positive.Add("verified-tv-structure");
@@ -409,6 +424,7 @@ internal static class SearchCandidateRanker
         var year = context.ConfirmedYear ?? (context.AirDate is null ? query.Year : null);
         var hypothesis = context.ConfirmedYear is null && query.YearEvidence == CandidateYearEvidence.Hypothesis;
         if (query.Year.HasValue && query.YearEvidence == CandidateYearEvidence.None) Contradict("query-year-evidence-missing");
+        double? yearContribution = null;
         if (year.HasValue && candidate.Year.HasValue)
         {
             var distance = Math.Abs((long)year.Value - candidate.Year.Value);
@@ -420,7 +436,7 @@ internal static class SearchCandidateRanker
                 // Hypothesis agreement never earns confirmed/parsed year support.
             }
             else if (distance > tolerance) Contradict(context.ConfirmedYear.HasValue ? "confirmed-year-mismatch" : "parsed-year-mismatch");
-            else { confidence += distance == 0 ? .10 : .06; positive.Add(distance == 0 ? "year-agrees" : "parsed-year-nearby"); }
+            else { yearContribution = distance == 0 ? .10 : .06; positive.Add(distance == 0 ? "year-agrees" : "parsed-year-nearby"); }
         }
         else if (year.HasValue) { Contradict("provider-year-unavailable", false); sufficient &= trusted; }
         if (hypothesis && !trusted && !tvSupport && !networkSupport && !animeSupport) { Contradict("hypothesis-needs-independent-evidence", false); sufficient = false; }
@@ -433,16 +449,45 @@ internal static class SearchCandidateRanker
             else if (expected != actual) Contradict(field + "-mismatch");
             else positive.Add(field + "-agrees");
         }
-        confidence = Math.Round(Math.Clamp(confidence, 0, 1), 6, MidpointRounding.AwayFromZero);
-        // Preserve the decision margin when base confidence is already saturated.
-        // RSS corroboration is one additional evidence class, not a trusted ID override.
-        var evidenceScore = confidence + (rssSupport ? .10 : 0);
-        confidence = Math.Min(1, evidenceScore);
+        evidence?.RecordEvaluation(context, query, candidate, best.RawTitle, best.Score, best.Official, compound,
+            year, hypothesis, positive, contradictions);
+        // Keep the addition order identical in both score projections.
+        var confidence = .80 * best.Score + (identity.MediaType == context.ExpectedMediaType && identity.MediaType != SearchMediaType.Unknown ? .10 : 0);
+        if (independentSupport) confidence += .10;
+        if (yearContribution.HasValue) confidence += yearContribution.Value;
+        var scores = ProjectScores(confidence, rssSupport, useRawScore);
         var decision = contradictions.Any(c => c.IsStrong) ? CandidateDecision.Reject :
-            sufficient && confidence >= (contextualVideo ? .90 : policy.AcceptConfidence) ? CandidateDecision.Accept : CandidateDecision.Ambiguous;
+            sufficient && scores.Decision >= (contextualVideo ? .90 : policy.AcceptConfidence) ? CandidateDecision.Accept : CandidateDecision.Ambiguous;
         var canonical = Key(identity);
-        return new(new SearchIdentity(canonical.Provider, canonical.Type, canonical.Id), queryIndex, confidence, Array.AsReadOnly(positive.ToArray()), Array.AsReadOnly(contradictions.ToArray()), decision, compound, trailingYearHypothesis, evidenceScore);
+        return new(new SearchIdentity(canonical.Provider, canonical.Type, canonical.Id), queryIndex, scores.Display, Array.AsReadOnly(positive.ToArray()), Array.AsReadOnly(contradictions.ToArray()), decision, compound, trailingYearHypothesis, scores.Evidence);
     }
+
+    internal static (double Evidence, double Display, double Decision) ProjectScores(
+        double baseScore, bool rssSupport, bool useRawScore)
+    {
+        var rss = rssSupport ? .10 : 0;
+        if (useRawScore)
+        {
+            var raw = baseScore + rss;
+            return (raw, Math.Round(Math.Clamp(raw, 0, 1), 6, MidpointRounding.AwayFromZero), raw);
+        }
+
+        // V2 rounds and clamps the base before RSS. Its threshold uses confidence
+        // and its ordering and margin use EvidenceScore, which can retain RSS above 1.
+        var evidence = Math.Round(Math.Clamp(baseScore, 0, 1), 6, MidpointRounding.AwayFromZero) + rss;
+        var display = Math.Min(1, evidence);
+        return (evidence, display, display);
+    }
+
+    internal static SearchIdentity? VerifiedTelevisionLink(ProviderSearchCandidate candidate, TelevisionEvidence? tv)
+        => tv?.CorroboratingIdentity is { } other && other.MediaType == SearchMediaType.Series &&
+            !string.Equals(other.Provider, candidate.Identity.Provider, StringComparison.OrdinalIgnoreCase) &&
+            !string.IsNullOrWhiteSpace(other.Id) && (candidate.KnownExternalIdentities ?? Array.Empty<SearchIdentity>()).Contains(other)
+                ? other : null;
+
+    internal static IEnumerable<OfficialProviderTitle> OwnedRankingTitles(ProviderSearchCandidate candidate) =>
+        (candidate.OfficialTitles ?? Array.Empty<OfficialProviderTitle>())
+            .Where(t => Key(t.Identity) == Key(candidate.Identity) && ValidTitleSource(t));
 
     internal static bool ValidTitleSource(OfficialProviderTitle title) =>
         title.Source == ProviderTitleSource.ProviderTitles && title.Identity.Provider is ("jikan" or "igdb" or "rawg") || title.Kind switch
@@ -453,7 +498,7 @@ internal static class SearchCandidateRanker
         _ => false
     };
 
-    private static (string Provider, SearchMediaType Type, string Id) Key(SearchIdentity identity)
+    internal static (string Provider, SearchMediaType Type, string Id) Key(SearchIdentity identity)
         => (identity.Provider?.Trim().ToLowerInvariant() ?? "", identity.MediaType, identity.Id?.Trim() ?? "");
     private static string[] Numbers(string title) => title.Split(' ', StringSplitOptions.RemoveEmptyEntries)
         .Where(t => t.Any(char.IsDigit)).ToArray();

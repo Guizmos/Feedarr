@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using Dapper;
 using Feedarr.Api.Data;
 using Feedarr.Api.Data.Repositories;
@@ -10,6 +11,7 @@ using Feedarr.Api.Services.Matching;
 using Feedarr.Api.Services.Posters;
 using Feedarr.Api.Services.Security;
 using Feedarr.Api.Services.Titles;
+using Feedarr.Api.Services.Torznab;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Caching.Memory;
@@ -28,6 +30,69 @@ namespace Feedarr.Api.Tests;
 /// </summary>
 public sealed class PostersControllerThumbTests
 {
+    [Fact]
+    public async Task RetroFetchAndLiveCoverageUseTheSameActiveReleases()
+    {
+        using var fixture = new ThumbContext();
+        var controller = fixture.CreateController();
+        var entityId = fixture.CreateEntity("shared.jpg");
+        fixture.CreatePosterFile("shared.jpg");
+        var inherited = fixture.CreateRelease(null);
+        var emptyOverride = fixture.CreateRelease("");
+        fixture.CreateRelease("shared.jpg");
+        var disabled = fixture.CreateRelease(null);
+        using var conn = fixture.Db.Open();
+        var disabledSource = conn.ExecuteScalar<long>("""
+            INSERT INTO sources(name, enabled, torznab_url, api_key, auth_mode, created_at_ts, updated_at_ts)
+            VALUES('disabled', 0, 'http://disabled.test/api', 'key', 'query', 1, 1);
+            SELECT last_insert_rowid();
+            """);
+        conn.Execute("""
+            UPDATE releases SET entity_id = @entityId WHERE id IN (@inherited, @emptyOverride);
+            UPDATE releases SET source_id = @disabledSource WHERE id = @disabled;
+            """, new { entityId, inherited, emptyOverride, disabledSource, disabled });
+
+        fixture.Releases.RefreshPosterStatsSnapshot(DateTimeOffset.UtcNow.ToUnixTimeSeconds(), 21600, 86400);
+        Assert.Equal(2, fixture.Releases.GetMissingPosterCount());
+        AssertCoverage(3, 1);
+
+        var retro = Assert.IsType<AcceptedResult>(await controller.RetroFetch(
+            new Controllers.PostersController.RetroFetchDto { Limit = 1 }, CancellationToken.None));
+        Assert.Equal(new[] { emptyOverride }, JsonSerializer.SerializeToElement(retro.Value)
+            .GetProperty("ids").EnumerateArray().Select(id => id.GetInt64()).ToArray());
+
+        fixture.Releases.UpsertMany(fixture.SourceId, "TEST", [
+            new TorznabItem { Guid = "synced", Title = "Arrival (2016) 1080p BluRay", CategoryId = 2000, CategoryIds = [2000] }
+        ]);
+        var synced = conn.ExecuteScalar<long>("SELECT id FROM releases WHERE guid = 'synced';");
+        AssertCoverage(4, 2);
+
+        fixture.Releases.SetManualMatch(synced, "tmdb", "movie", "329865");
+        fixture.Releases.SavePoster(synced, 329865, null, "shared.jpg", "movie");
+        AssertCoverage(4, 1);
+
+        fixture.Releases.SavePoster(emptyOverride, null, null, "shared.jpg");
+        AssertCoverage(4, 0);
+        Assert.IsType<OkObjectResult>(await controller.RetroFetch(null, CancellationToken.None));
+
+        conn.Execute("UPDATE sources SET enabled = 1 WHERE id = @disabledSource;", new { disabledSource });
+        AssertCoverage(5, 1);
+        Assert.Equal(new[] { disabled }, fixture.Releases.GetIdsMissingPoster(10));
+        conn.Execute("UPDATE sources SET enabled = 0;");
+        AssertCoverage(0, 0);
+        Assert.Empty(fixture.Releases.GetIdsMissingPoster(10));
+        Assert.Equal(2, fixture.Releases.GetMissingPosterCount());
+
+        void AssertCoverage(int total, int missing)
+        {
+            var coverage = JsonSerializer.SerializeToElement(Assert.IsType<OkObjectResult>(controller.GetMissingCount()).Value);
+            Assert.Equal(total, coverage.GetProperty("total").GetInt32());
+            Assert.Equal(missing, coverage.GetProperty("count").GetInt32());
+            var local = JsonSerializer.SerializeToElement(Assert.IsType<OkObjectResult>(controller.GetCount()).Value);
+            Assert.Equal(1, local.GetProperty("count").GetInt32());
+        }
+    }
+
     // ── fallback legacy ───────────────────────────────────────────────────────
 
     [Fact]

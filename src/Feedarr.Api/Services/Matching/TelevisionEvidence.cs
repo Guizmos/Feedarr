@@ -15,6 +15,8 @@ internal sealed record TelevisionEvidence(SearchIdentity Identity, bool? SeasonE
 
 internal static class TelevisionCandidates
 {
+    internal const int NormalEvidence = 6;
+    internal const int NormalLogicalRequestLimit = 30;
     internal const int ExtendedCandidates = 150;
     internal const int ExtendedEvidence = 12;
     internal const int LogicalRequestLimit = 40;
@@ -88,9 +90,9 @@ internal static class TelevisionCandidates
             .OrderByDescending(c => c.EvidenceScore ?? c.Confidence).ThenBy(c => c.Identity.Provider, StringComparer.Ordinal).ThenBy(c => c.Identity.Id, StringComparer.Ordinal)
             .Take(AliasFallbackLimit).Select(c => c.Identity).ToHashSet() : new HashSet<SearchIdentity>();
         var plausible = rows.Where(r => relevant.Contains(r.Identity) || fallback.Contains(r.Identity)).ToArray();
-        var evidenceLimit = projectionLimit == ExtendedCandidates ? ExtendedEvidence : 6;
+        var evidenceLimit = projectionLimit == ExtendedCandidates ? ExtendedEvidence : NormalEvidence;
         diagnostic?.Invoke($"plausible={plausible.Length};relevant={relevant.Count};aliasFallback={fallback.Count};weakSkipped={rows.Count - plausible.Length};limit={evidenceLimit};season={parsed.Season};episode={parsed.Episode};airDate={parsed.AirDate};broadcastYear={parsed.BroadcastYear}");
-        configureRequestLimit?.Invoke(projectionLimit == ExtendedCandidates ? LogicalRequestLimit : 30);
+        configureRequestLimit?.Invoke(projectionLimit == ExtendedCandidates ? LogicalRequestLimit : NormalLogicalRequestLimit);
         if (plausible.Length > evidenceLimit) throw new InvalidDataException("tv_evidence_budget");
         var verified = new Dictionary<SearchIdentity, JsonElement>();
         try

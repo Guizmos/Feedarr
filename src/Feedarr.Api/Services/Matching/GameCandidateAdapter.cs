@@ -32,6 +32,10 @@ internal static class GameCandidateAdapter
             UnifiedCategory.JeuWindows, SearchMediaType.Game, GameEdition: QualifiedEdition(raw, scope));
     }
 
+    internal static string? CandidateEdition(GameEvidence? game, string? requested) =>
+        game?.Edition ?? (requested is "remake" or "remaster" &&
+            string.Equals(requested, game?.Kind, StringComparison.OrdinalIgnoreCase) ? requested : null);
+
     internal static string? QualifiedEdition(string raw, GameSearchScope scope)
     {
         var edition = EditionOf(raw) ?? scope.BareEdition;

@@ -216,6 +216,10 @@ public sealed class SettingsController : ControllerBase
 
         if (dto.TechnicalLogRetentionDays is < 1 or > 3650)
             errors["technicalLogRetentionDays"] = ["La rétention des logs techniques doit être comprise entre 1 et 3650 jours."];
+        if (dto.HistoricalEntityRetentionDays is < 1 or > MaintenanceSettings.MaxHistoryRetentionDays)
+            errors["historicalEntityRetentionDays"] = ["La conservation des entités historiques doit être comprise entre 1 et 365 jours."];
+        if (dto.OrphanPosterRetentionDays is < 1 or > MaintenanceSettings.MaxHistoryRetentionDays)
+            errors["orphanPosterRetentionDays"] = ["La conservation des posters orphelins doit être comprise entre 1 et 365 jours."];
         if (dto.SyncSourcesMaxConcurrency < 1 || dto.SyncSourcesMaxConcurrency > 4)
             errors["syncSourcesMaxConcurrency"] = ["La concurrence des sources doit être comprise entre 1 et 4."];
         if (dto.PosterWorkers < 1 || dto.PosterWorkers > 2)
@@ -249,6 +253,8 @@ public sealed class SettingsController : ControllerBase
         var saved = new MaintenanceSettings
         {
             TechnicalLogRetentionDays = dto.TechnicalLogRetentionDays,
+            HistoricalEntityRetentionDays = dto.HistoricalEntityRetentionDays,
+            OrphanPosterRetentionDays = dto.OrphanPosterRetentionDays,
             AutomaticHistoryPurgeEnabled = dto.AutomaticHistoryPurgeEnabled,
             AutomaticDerivedStoreEvictionEnabled = dto.AutomaticDerivedStoreEvictionEnabled,
             MaintenanceAdvancedOptionsEnabled = dto.MaintenanceAdvancedOptionsEnabled,
@@ -473,6 +479,8 @@ public sealed class SettingsController : ControllerBase
         return new MaintenanceSettingsResponse
         {
             TechnicalLogRetentionDays = loaded.TechnicalLogRetentionDays,
+            HistoricalEntityRetentionDays = loaded.HistoricalEntityRetentionDays,
+            OrphanPosterRetentionDays = loaded.OrphanPosterRetentionDays,
             AutomaticHistoryPurgeEnabled = loaded.AutomaticHistoryPurgeEnabled,
             AutomaticDerivedStoreEvictionEnabled = loaded.AutomaticDerivedStoreEvictionEnabled,
             MaintenanceAdvancedOptionsEnabled = loaded.MaintenanceAdvancedOptionsEnabled,

@@ -2,6 +2,7 @@ import InfoTooltip from "../../ui/InfoTooltip.jsx";
 import { tr } from "../../app/uiText.js";
 import React from "react";
 import Modal from "../../ui/Modal.jsx";
+import usePolling from "../../hooks/usePolling.js";
 import ExternalProviderInstancesSection from "./ExternalProviderInstancesSection.jsx";
 
 export default function SettingsProviders({
@@ -13,6 +14,7 @@ export default function SettingsProviders({
     posterCount,
     missingPosterCount,
     releasesCount,
+    loadPosterCounts,
     retroActive,
     retroLoading,
     retroStopLoading,
@@ -22,6 +24,8 @@ export default function SettingsProviders({
     handleRetroFetch,
     handleRetroFetchStop,
   } = controller;
+
+  usePolling(() => void loadPosterCounts(), 4000, posterModalOpen);
 
   return (
     <>
@@ -47,6 +51,14 @@ export default function SettingsProviders({
             </div>
             <div className="indexer-card">
               <div className="indexer-row indexer-row--settings">
+                <span className="indexer-title">Releases totales</span>
+                <div className="indexer-actions">
+                  <span className="indexer-status">{releasesCount}</span>
+                </div>
+              </div>
+            </div>
+            <div className="indexer-card">
+              <div className="indexer-row indexer-row--settings">
                 <span className="settings-label-info"><span className="indexer-title">Posters manquants</span><InfoTooltip label={tr("Posters manquants", "Missing posters")}>{tr("Retro Fetch recherche les posters manquants via les fournisseurs de métadonnées configurés.", "Retro Fetch searches for missing posters using the configured metadata providers.")}</InfoTooltip></span>
                 <div className="indexer-actions">
                   <span className="indexer-status">{Math.max(0, missingPosterCount || 0)}</span>
@@ -58,9 +70,9 @@ export default function SettingsProviders({
                 <span className="indexer-title">Pourcentage de matching</span>
                 <div className="indexer-actions">
                   <span className="indexer-status">
-                    {releasesCount > 0
-                      ? Math.round(((releasesCount - (missingPosterCount || 0)) / releasesCount) * 100)
-                      : 0}%
+                    {(releasesCount > 0
+                      ? ((releasesCount - missingPosterCount) / releasesCount) * 100
+                      : 0).toFixed(2)}%
                   </span>
                 </div>
               </div>

@@ -858,8 +858,8 @@ public sealed class PostersController : ControllerBase
     [HttpGet("missing-count")]
     public IActionResult GetMissingCount()
     {
-        var count = _releases.GetMissingPosterCount();
-        return Ok(new { count });
+        var (total, count) = _releases.GetLibraryPosterCoverage();
+        return Ok(new { count, total });
     }
 
     // GET /api/posters/stats

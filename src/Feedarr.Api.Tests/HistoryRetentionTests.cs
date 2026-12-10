@@ -39,6 +39,35 @@ public sealed partial class RetentionServiceTests
             File.GetLastWriteTimeUtc(path).Ticks + ":" + Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))));
 
     [Fact]
+    public async Task HistoryRetention_ManualPreviewAndLegacyCleanupReadSavedPeriodsWithoutDeletingFiles()
+    {
+        using var c = new RetentionTestContext();
+        var entity = AddHistoryEntity(c, "manual preview entity");
+        var file = AddHistoryFile(c, "tmdb-665-w500.jpg");
+        var age = DateTimeOffset.UtcNow.AddDays(-20);
+        File.SetLastWriteTimeUtc(file, age.UtcDateTime);
+        using (var conn = c.Db.Open())
+            conn.Execute("UPDATE media_entities SET orphaned_at_ts=@age,created_at_ts=@age,updated_at_ts=@age WHERE id=@entity",
+                new { entity, age = age.ToUnixTimeSeconds() });
+
+        c.Settings.SaveMaintenance(new() { HistoricalEntityRetentionDays = 15, OrphanPosterRetentionDays = 45 });
+        var controller = c.CreateMaintenanceController();
+        var preview = Assert.IsType<HistoryCleanupReport>(Assert.IsType<OkObjectResult>(
+            await controller.PreviewHistoryCleanup(c.Service, CancellationToken.None)).Value);
+        Assert.Equal(15, preview.HistoricalEntityRetentionDays);
+        Assert.Equal(45, preview.OrphanPosterRetentionDays);
+        Assert.Equal(1, preview.EntityCandidates);
+        Assert.Equal(0, preview.PosterCandidates);
+
+        var attempted = c.Service.CleanupLegacyPosters();
+        Assert.Equal(45, attempted.OrphanPosterRetentionDays);
+        Assert.Equal(1, attempted.ProtectionReasons["poster:file_grace_period"]);
+        Assert.Equal(0, attempted.PosterDeleteAttempts);
+        Assert.True(File.Exists(file));
+        Assert.True(HistoryExists(c, entity));
+    }
+
+    [Fact]
     public async Task HistoryCleanupCannotRunDuringConfigurationRestore()
     {
         var coordinator = new Feedarr.Api.Services.Backup.BackupExecutionCoordinator();

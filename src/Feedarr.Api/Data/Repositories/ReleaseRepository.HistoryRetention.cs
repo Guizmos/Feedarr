@@ -14,6 +14,7 @@ public sealed partial class ReleaseRepository
         public long Id { get; set; }
         public string? PosterFile { get; set; }
         public string Reason { get; set; } = "unknown_data";
+        public bool EligibleAtStoreCutoff { get; set; }
         public string ResourceReason { get; set; } = "unknown_data";
         public string? PosterStoreDir { get; set; }
     }
@@ -74,6 +75,14 @@ public sealed partial class ReleaseRepository
         return extraReferences.Count > 0 ? string.Join(" OR ", extraReferences) : "0";
     }
 
+    private const string HistoryEntityAgeUnknown = """
+        me.orphaned_at_ts IS NULL OR me.orphaned_at_ts<=0 OR me.created_at_ts<=0 OR me.updated_at_ts<=0
+        """;
+    private const string HistoryEntityLatestTimestamp = """
+        max(me.orphaned_at_ts,me.created_at_ts,me.updated_at_ts,
+            COALESCE(me.poster_updated_at_ts,0),COALESCE(me.ext_updated_at_ts,0))
+        """;
+
     private static string HistoryClassification(SqliteConnection conn, SqliteTransaction tx, bool window = false)
     {
         var unknown = HistoryUnknownData(conn, tx);
@@ -96,9 +105,8 @@ public sealed partial class ReleaseRepository
                     OR me.request_tmdb_updated_at_ts IS NOT NULL THEN 'request_identity'
                   WHEN {HistoryManualMetadata} THEN 'manual_metadata'
                   WHEN {unknown} THEN 'unknown_data'
-                  WHEN me.orphaned_at_ts IS NULL OR me.orphaned_at_ts<=0 OR me.created_at_ts<=0 OR me.updated_at_ts<=0
-                    OR max(me.orphaned_at_ts,me.created_at_ts,me.updated_at_ts,
-                      COALESCE(me.poster_updated_at_ts,0),COALESCE(me.ext_updated_at_ts,0))>@cutoff THEN 'grace_period'
+                  WHEN {HistoryEntityAgeUnknown}
+                    OR {HistoryEntityLatestTimestamp}>@cutoff THEN 'grace_period'
                   ELSE 'eligible'
                 END AS Reason
               FROM {(window ? "(SELECT * FROM media_entities WHERE id>@after ORDER BY id LIMIT @limit)" : "media_entities")} me
@@ -122,12 +130,12 @@ public sealed partial class ReleaseRepository
             "SELECT Id,PosterFile FROM classified WHERE Reason='eligible' ORDER BY Id LIMIT @limit", new { cutoff, limit }, tx).AsList();
     }
 
-    internal List<HistoryClassifiedEntity> HistoryEntityWindow(long cutoff, long after, int limit)
+    internal List<HistoryClassifiedEntity> HistoryEntityWindow(long cutoff, long storeCutoff, long after, int limit)
     {
         using var conn = OpenHistoryRead();
         using var tx = conn.BeginTransaction(deferred: true);
         return conn.Query<HistoryClassifiedEntity>(DerivedStoreClassification(conn, tx, window: true) +
-            "SELECT Id,PosterFile,PosterStoreDir,Reason,ResourceReason FROM derived_resources ORDER BY Id", new { cutoff, after, limit }, tx).AsList();
+            "SELECT Id,PosterFile,PosterStoreDir,Reason,ResourceReason,EligibleAtStoreCutoff FROM derived_resources ORDER BY Id", new { cutoff, storeCutoff, after, limit }, tx).AsList();
     }
 
     // Bounded operational state, deliberately outside configuration backup allowlists.

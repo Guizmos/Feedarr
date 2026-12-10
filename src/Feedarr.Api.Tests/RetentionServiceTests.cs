@@ -237,7 +237,7 @@ public sealed partial class RetentionServiceTests
                 NullLogger<PosterFetchService>.Instance, thumbQueue: thumbQueue, fileStore: fileStore);
 
             Coordinator = coordinator ?? new Feedarr.Api.Services.Backup.BackupExecutionCoordinator();
-            Service = new RetentionService(Releases, Posters, fileStore ?? new PosterFileStore(), NullLogger<RetentionService>.Instance, Coordinator);
+            Service = new RetentionService(Releases, Posters, fileStore ?? new PosterFileStore(), NullLogger<RetentionService>.Instance, Coordinator, Settings);
 
             using var conn = Db.Open();
             var ts = DateTimeOffset.UtcNow.ToUnixTimeSeconds();

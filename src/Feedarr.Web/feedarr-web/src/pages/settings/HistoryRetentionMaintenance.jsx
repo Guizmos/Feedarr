@@ -61,6 +61,8 @@ export default function HistoryRetentionMaintenance({ hidden = false, disabled =
     {error && <p role="alert" className="onboarding__error">{error}</p>}
     {report && <>
       <dl>
+        {report.historicalEntityRetentionDays != null && <><dt>Conservation des entités historiques</dt><dd>{report.historicalEntityRetentionDays} jours</dd></>}
+        {report.orphanPosterRetentionDays != null && <><dt>Conservation des posters orphelins</dt><dd>{report.orphanPosterRetentionDays} jours</dd></>}
         <dt>Entities candidates (total / lot)</dt><dd>{report.entityCandidates} / {report.entityBatchCandidates}</dd>
         <dt>Entities protégées</dt><dd>{report.protectedEntities}</dd>
         <dt>Posters candidats / examinés (fenêtre courante)</dt><dd>{report.posterCandidates} / {report.postersScanned}</dd>
