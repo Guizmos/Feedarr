@@ -156,8 +156,8 @@ internal static class ExactIdentityPolicy
          OfficialCompoundTitle.Match(TitleNormalizer.NormalizeTitleStrict(query.Title), row) is not null ||
          OfficialCompoundTitle.Recognize(query, context, row, out _) is not null) &&
         SearchCandidateRanker.Evaluate(context, query, 0, row, policy).Contradictions.All(c => !c.IsStrong ||
-            c.Code == "game-edition-mismatch" && context.GameEdition is not null &&
-            (row.Game?.Identity != row.Identity || GameCandidateAdapter.CandidateEdition(row.Game, context.GameEdition) is null));
+            c.Code is "game-edition-mismatch" or "pc-platform-mismatch" &&
+            !GameRivalScope.Incompatible(context, row));
 
     private static bool ConflictingScope(IEnumerable<ProviderSearchCandidate> group) =>
         group.Select(r => r.Television?.SeasonExists).OfType<bool>().Distinct().Skip(1).Any() ||

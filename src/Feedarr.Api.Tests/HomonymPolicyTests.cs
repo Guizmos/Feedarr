@@ -125,6 +125,61 @@ public sealed class HomonymPolicyTests
     }
 
     [Fact]
+    public void SharedEditionPredicateMatchesTheLegacyRankerTruthTable()
+    {
+        var id = new SearchIdentity("igdb", SearchMediaType.Game, "1");
+        string?[] editions = [null, "", "remake", "remaster", "deluxe", "Remake", "dlc|deluxe"];
+        string?[] kinds = [null, "Main Game", "Remake", "remaster", "Bundle"];
+        int?[] years = [null, 2023, 2024];
+        var proofs = from edition in editions from kind in kinds
+                     select new GameEvidence(id, true, edition, [], kind);
+        foreach (var proof in proofs.Cast<GameEvidence?>().Append(null))
+        foreach (var requested in editions)
+        foreach (var confirmed in years)
+        foreach (var queried in years)
+        foreach (var candidate in years)
+        {
+            var legacyEdition = GameCandidateAdapter.CandidateEdition(proof, requested);
+            var expected = !(requested != legacyEdition && !(requested is null && proof?.Edition is "remake" or "remaster" &&
+                (confirmed ?? queried) is { } year && candidate == year));
+            Assert.Equal(expected, GameRivalScope.MatchesEdition(proof, requested, confirmed ?? queried, candidate));
+        }
+    }
+
+    [Fact]
+    public void KnownDeluxeBundlesDoNotBlockAnUnqualifiedBaseGame()
+    {
+        const string raw = "Alan.Wake.2-Mephisto";
+        var context = GameCandidateAdapter.Context(raw);
+        var rows = GameCandidateAdapter.Project("igdb", JsonSerializer.Deserialize<JsonElement>("""
+            [
+              {"id":185246,"name":"Alan Wake II","alternative_names":[{"name":"Alan Wake 2"}],"platforms":[6]},
+              {"id":250806,"name":"Alan Wake II: Deluxe Edition","alternative_names":[{"name":"Alan Wake 2"}],
+                "platforms":[6],"version_title":"Deluxe Edition","version_parent":185246,"game_type":{"type":"Bundle"}},
+              {"id":311975,"name":"Alan Wake II: Deluxe Edition","alternative_names":[{"name":"Alan Wake 2"}],
+                "platforms":[6],"version_title":"Deluxe Edition","version_parent":185246,"game_type":{"type":"Bundle"}}
+            ]
+            """)).Select(row => row.Candidate).ToArray();
+
+        foreach (var pool in new[] { rows, rows.Reverse().ToArray() })
+        {
+            var rank = SearchCandidateRanker.RankRaw(context, pool);
+            var exact = Run(raw, context, pool);
+            Assert.Equal(rows[0].Identity, rank.SelectedIdentity);
+            Assert.Equal(rows[0].Identity, exact.Identity);
+            Assert.Equal(ExactIdentityOutcome.Admissible, exact.Outcome);
+            Assert.Equal(2, exact.Homonyms!.Identities.Count(i => i.Standing == HomonymStanding.Excluded));
+            Assert.Equal(ExactIdentityOutcome.Abstain, Run(raw, context, pool, complete: false).Outcome);
+        }
+
+        var bundle = rows[1];
+        var unknown = bundle with { Game = bundle.Game! with { Edition = null } };
+        Assert.Equal(ExactIdentityOutcome.Abstain, Run(raw, context, [rows[0], unknown, rows[2]]).Outcome);
+        var conflicting = bundle with { Game = bundle.Game! with { Edition = "ultimate" } };
+        Assert.Equal("conflicting-provider-records", Run(raw, context, [.. rows, conflicting]).Reason);
+    }
+
+    [Fact]
     public void GameEditionOrPlatformHasToBeKnownAndUncollectedRelationPreventsResolution()
     {
         var winner = Row("1", SearchMediaType.Game, provider: "igdb");

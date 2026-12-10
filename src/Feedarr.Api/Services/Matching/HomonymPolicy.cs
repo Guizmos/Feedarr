@@ -130,16 +130,15 @@ internal static class HomonymPolicy
 
     private static bool HasSpecializedScope(CandidateRankingContext context, ProviderSearchCandidate row)
     {
-        if (context.ExpectedMediaType == SearchMediaType.Game && row.Game?.Identity == row.Identity && row.Game.Pc == true)
-            return context.GameEdition is null || GameCandidateAdapter.CandidateEdition(row.Game, context.GameEdition) == context.GameEdition;
+        if (context.ExpectedMediaType == SearchMediaType.Game)
+            return GameRivalScope.Supports(context, row);
         return VerifiedEpisodeDate(context, row) is { } date && date == context.AirDate;
     }
 
     private static bool IncompatibleSpecializedScope(CandidateRankingContext context, ProviderSearchCandidate row)
     {
-        if (context.ExpectedMediaType == SearchMediaType.Game && row.Game?.Identity == row.Identity)
-            return row.Game.Pc == false || context.GameEdition is { } requested &&
-                GameCandidateAdapter.CandidateEdition(row.Game, requested) is { } observed && observed != requested;
+        if (context.ExpectedMediaType == SearchMediaType.Game)
+            return GameRivalScope.Incompatible(context, row);
         return VerifiedEpisodeDate(context, row) is { } date && date != context.AirDate;
     }
 

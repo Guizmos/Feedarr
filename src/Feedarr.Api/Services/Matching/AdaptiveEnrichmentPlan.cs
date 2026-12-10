@@ -72,7 +72,7 @@ internal static class AdaptiveEnrichmentPlanner
             var query = exact.RetainedQuery(context, id, assessed);
             var facts = evidence.Where(e => e.Identity == id && e.AppliesTo(query)).ToArray();
             if (excludedByExact.Contains(id) || id.MediaType != context.ExpectedMediaType ||
-                assessed?.Contradictions.Any(veto => Definitive(veto, id, facts)) == true ||
+                assessed?.Contradictions.Any(veto => Definitive(veto, id, facts, context, rows)) == true ||
                 facts.Any(f => f.Provenance is "television-verified-season" or "television-verified-episode" &&
                     f.State == EvidenceState.Contradictory && f.Reliability == EvidenceReliability.Verified))
             {
@@ -223,14 +223,15 @@ internal static class AdaptiveEnrichmentPlanner
                 EnrichmentPriority.DiscriminatingScope : EnrichmentPriority.OwnedTitle, programmeProofs.ToArray());
     }
 
-    private static bool Definitive(CandidateContradiction veto, SearchIdentity id, IReadOnlyList<MatchingEvidence> facts)
+    private static bool Definitive(CandidateContradiction veto, SearchIdentity id, IReadOnlyList<MatchingEvidence> facts,
+        CandidateRankingContext context, IReadOnlyList<ProviderSearchCandidate> rows)
     {
         if (!veto.IsStrong) return false;
         if (veto.Code == "title-similarity-insufficient" && id.MediaType is SearchMediaType.Movie or SearchMediaType.Series)
             return false; // Existing owner-bound alias enrichment can repair this.
         return veto.Code switch
         {
-            "game-edition-mismatch" => HasValue(facts, "game-effective-edition") || HasValue(facts, "game-evidence-edition"),
+            "game-edition-mismatch" or "pc-platform-mismatch" => rows.All(row => GameRivalScope.Incompatible(context, row)),
             "audio-release-type-mismatch" => HasValue(facts, "audio-evidence-kind"),
             "audio-edition-mismatch" => HasValue(facts, "audio-evidence-edition"),
             "print-scope-mismatch" => HasValue(facts, "print-evidence-scope"),

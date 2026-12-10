@@ -9,6 +9,12 @@ using System.Security.Cryptography;
 
 namespace Feedarr.Api.Services.Igdb;
 
+internal sealed record IgdbExactFirstCollection(JsonElement ExactWindow, IReadOnlyList<GameObservation> Candidates,
+    string? CoverageFailure)
+{
+    internal bool Complete => CoverageFailure is null;
+}
+
 public sealed partial class IgdbClient
 {
     internal bool MatchingEnabled => GetCreds() is not null;
@@ -18,19 +24,68 @@ public sealed partial class IgdbClient
     // window avoids relevance-order drift between pages; row 101 still refuses
     // truncation. Terminal empty probe + full-window recheck remain mandatory.
     private sealed record CompleteResponse(JsonElement Value);
-    internal async Task<JsonElement> ReadMatchingCandidatesAsync(string title, CancellationToken ct)
+    internal Task<JsonElement> ReadMatchingCandidatesAsync(string title, CancellationToken ct) =>
+        ReadMatchingCandidatesAsync(title, exact: false, ct);
+
+    // Offline plan. Each window costs at most three requests, including its
+    // terminal probe and recheck. Both windows share one attempt deadline.
+    internal async Task<IgdbExactFirstCollection> ReadExactFirstMatchingCandidatesAsync(string title, CancellationToken ct)
     {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(60));
+        var exact = await ReadExactMatchingCandidatesAsync(title, deadline.Token).ConfigureAwait(false);
+        var first = GameCandidateAdapter.Project("igdb", exact, completeIgdbCollection: true);
+        // Completeness of a literal filter does not cover related editions or
+        // alternative spellings admitted by the ranker. Keep the exact window
+        // for inspection and obtain broader coverage before ranking.
+        JsonElement broad;
+        try
+        {
+            broad = await ReadMatchingCandidatesAsync(title, deadline.Token).ConfigureAwait(false);
+        }
+        catch (InvalidDataException error) when (error.Message == "game_search_coverage_unavailable")
+        {
+            return new(exact, [], error.Data["IgdbCoverageReason"] as string ?? error.Message);
+        }
+        var expanded = GameCandidateAdapter.Project("igdb", broad, completeIgdbCollection: true);
+        var byIdentity = first.ToDictionary(row => row.Candidate.Identity);
+        var rawExact = exact.EnumerateArray().ToDictionary(row => row.GetProperty("id").GetInt32());
+        foreach (var (row, raw) in expanded.Zip(broad.EnumerateArray()))
+        {
+            var id = raw.GetProperty("id").GetInt32();
+            if (rawExact.TryGetValue(id, out var firstRecord) && !SameMatchingRecord(firstRecord, raw))
+                return new(exact, [], "conflicting-provider-records");
+            byIdentity.TryAdd(row.Candidate.Identity, row);
+        }
+        if (byIdentity.Count > MatchingPageSize * MatchingMaximumPages)
+            return new(exact, [], "candidate_budget_exceeded");
+        if (byIdentity.Values.Any(row => row.Candidate.Game!.RelatedIdentities.Any(id => !byIdentity.ContainsKey(id))))
+            return new(exact, [], "related_identity_not_covered");
+        return new(exact, byIdentity.Values.ToArray(), null);
+    }
+
+    internal Task<JsonElement> ReadExactMatchingCandidatesAsync(string title, CancellationToken ct) =>
+        ReadMatchingCandidatesAsync(title, exact: true, ct);
+
+    private async Task<JsonElement> ReadMatchingCandidatesAsync(string title, bool exact, CancellationToken ct)
+    {
+        if (exact && (string.IsNullOrWhiteSpace(title) || title.Length > 200 || title.Any(char.IsControl)))
+            throw new ArgumentException("game_query_unsupported", nameof(title));
         var credentials = GetCreds() ?? throw new InvalidDataException("game_provider_unavailable");
         var fingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
             credentials.ClientId + "\0" + credentials.ClientSecret)));
         var fetched = false;
-        var response = await _matchingState.Responses.GetAsync($"igdb-window-v1:{fingerprint}:{CleanQuery(title)}",
-            async token => { fetched = true; return new CompleteResponse(await ReadCompleteMatchingWindowAsync(title, credentials, token).ConfigureAwait(false)); },
+        var strategy = exact ? "igdb-exact-window-v1" : "igdb-window-v1";
+        var response = await _matchingState.Responses.GetAsync($"{strategy}:{fingerprint}:{CleanQuery(title)}",
+            async token => { fetched = true; return new CompleteResponse(await ReadCompleteMatchingWindowAsync(title, credentials, exact, token).ConfigureAwait(false)); },
             value => GetCreds() == credentials && ValidMatchingResponse(value.Value), ct).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
         MatchingAttemptDiagnostics.Current?.Response("igdb", fetched ? "provider_response" : "cache_or_coalesced");
         return response!.Value;
     }
+
+    private static bool SameMatchingRecord(JsonElement a, JsonElement b) =>
+        JsonNode.DeepEquals(JsonNode.Parse(a.GetRawText()), JsonNode.Parse(b.GetRawText()));
 
     private static bool ValidMatchingResponse(JsonElement value)
     {
@@ -56,7 +111,7 @@ public sealed partial class IgdbClient
         return error;
     }
 
-    private async Task<JsonElement> ReadCompleteMatchingWindowAsync(string title, (string ClientId, string ClientSecret) credentials, CancellationToken ct)
+    private async Task<JsonElement> ReadCompleteMatchingWindowAsync(string title, (string ClientId, string ClientSecret) credentials, bool exact, CancellationToken ct)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(60));
@@ -69,6 +124,10 @@ public sealed partial class IgdbClient
         var offset = 0;
         const int window = MatchingPageSize * MatchingMaximumPages + 1;
         var requests = 0;
+        var literal = $"\"{EscapeIgdb(CleanQuery(title))}\"";
+        // An exact filter has stable ID order. Keep the provider's relevance order for broad search.
+        var plan = exact ? $"where name ~ {literal} | alternative_names.name ~ {literal}; sort id asc;"
+            : $"search {literal};";
         InvalidDataException Coverage(string reason)
         {
             var error = new InvalidDataException("game_search_coverage_unavailable");
@@ -80,7 +139,6 @@ public sealed partial class IgdbClient
             error.Data["IgdbRequests"] = requests;
             return error;
         }
-        static bool Same(JsonElement a, JsonElement b) => JsonNode.DeepEquals(JsonNode.Parse(a.GetRawText()), JsonNode.Parse(b.GetRawText()));
         static int Identity(JsonElement item)
         {
             if (item.ValueKind != JsonValueKind.Object || !item.TryGetProperty("id", out var id) ||
@@ -92,8 +150,7 @@ public sealed partial class IgdbClient
         {
             ct.ThrowIfCancellationRequested();
             offset = offsetValue; requests++;
-            // Search keeps IGDB's relevance ordering; do not combine search with sort.
-            var body = $"search \"{EscapeIgdb(CleanQuery(title))}\"; fields id,name,alternative_names.name,first_release_date,platforms,game_type.type,version_title,version_parent,remakes,remasters,cover.url,summary,genres.name,total_rating,total_rating_count; limit {limit}; offset {offset};";
+            var body = $"{plan} fields id,name,alternative_names.name,first_release_date,platforms,game_type.type,version_title,version_parent,remakes,remasters,cover.url,summary,genres.name,total_rating,total_rating_count; limit {limit}; offset {offset};";
             using var request = new HttpRequestMessage(HttpMethod.Post, "https://api.igdb.com/v4/games")
             { Content = new StringContent(body, Encoding.UTF8, "text/plain") };
             request.Headers.Add("Client-ID", credentials.ClientId);
@@ -129,10 +186,10 @@ public sealed partial class IgdbClient
         {
             if ((await Page(collected.Count, window, "terminal_probe").ConfigureAwait(false)).GetArrayLength() != 0)
                 throw Coverage("terminal_probe_nonempty");
-            if (!Same(first, await Page(0, window, "window_recheck").ConfigureAwait(false))) throw Coverage("window_changed");
+            if (!SameMatchingRecord(first, await Page(0, window, "window_recheck").ConfigureAwait(false))) throw Coverage("window_changed");
         }
         ct.ThrowIfCancellationRequested();
-        MatchingAttemptDiagnostics.Current?.Collection("igdb_single_window", "complete", requests, requests);
+        MatchingAttemptDiagnostics.Current?.Collection(exact ? "igdb_exact_window" : "igdb_single_window", "complete", requests, requests);
         return JsonSerializer.SerializeToElement(collected);
     }
 }

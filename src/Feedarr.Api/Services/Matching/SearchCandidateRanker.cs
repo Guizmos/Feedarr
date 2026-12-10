@@ -258,9 +258,8 @@ internal static class SearchCandidateRanker
             if (game?.Pc is null) { sufficient = false; Contradict("pc-platform-unavailable", false); }
             else if (game.Pc == false) Contradict("pc-platform-mismatch");
             else positive.Add("verified-pc-platform");
-            var gameEdition = GameCandidateAdapter.CandidateEdition(game, context.GameEdition);
-            if (context.GameEdition != gameEdition && !(context.GameEdition is null && game?.Edition is "remake" or "remaster" &&
-                (context.ConfirmedYear ?? query.Year) is { } gameYear && candidate.Year == gameYear)) Contradict("game-edition-mismatch");
+            if (!GameRivalScope.MatchesEdition(game, context.GameEdition, context.ConfirmedYear ?? query.Year, candidate.Year))
+                Contradict("game-edition-mismatch");
             // Related remakes/editions omitted by provider search remain competitors, not votes.
             if (game?.RelatedIdentities.Count > 0 && context.GameEdition is null && context.ConfirmedYear is null && query.Year is null)
             { sufficient = false; Contradict("game-related-editions-unresolved", false); }
