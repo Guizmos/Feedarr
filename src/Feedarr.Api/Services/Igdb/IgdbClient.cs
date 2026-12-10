@@ -67,7 +67,7 @@ public sealed partial class IgdbClient
         return (resolvedClientId, resolvedClientSecret);
     }
 
-    private async Task<string?> GetTokenAsync(CancellationToken ct)
+    private async Task<string?> GetTokenAsync(CancellationToken ct, bool reportMatchingHttpFailure = false)
     {
         // Fast path: check cached token without acquiring semaphore
         var cachedToken = Volatile.Read(ref _token);
@@ -98,7 +98,11 @@ public sealed partial class IgdbClient
                 using var resp = await _http.PostAsync(tokenUrl, tokenForm, ct).ConfigureAwait(false);                var ok = resp.IsSuccessStatusCode;
                 _stats.RecordIgdb(ok, sw.ElapsedMilliseconds);
                 recorded = true;
-                if (!ok) return null;
+                if (!ok)
+                {
+                    if (reportMatchingHttpFailure) throw MatchingHttpFailure(resp, "oauth_token");
+                    return null;
+                }
 
                 await using var stream = await resp.Content.ReadAsStreamAsync(ct);
                 var data = await JsonSerializer.DeserializeAsync<TokenResponse>(stream, JsonOpts, ct).ConfigureAwait(false);                if (data is null || string.IsNullOrWhiteSpace(data.AccessToken)) return null;
