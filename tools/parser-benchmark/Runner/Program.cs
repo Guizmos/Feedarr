@@ -4,7 +4,7 @@ using System.Text.Json;
 using Feedarr.Api.Models;
 using Feedarr.Api.Services.Titles;
 
-if (args.Length != 3 || !int.TryParse(args[1], out var iterations) || iterations is < 1 or > 100 ||
+if ((args.Length != 3 && (args.Length != 4 || args[3] != "--temporal")) || !int.TryParse(args[1], out var iterations) || iterations is < 1 or > 100 ||
     !int.TryParse(args[2], out var warmup) || warmup is < 1 or > 20)
     return 2;
 
@@ -19,6 +19,7 @@ if (entries.Count == 0 || entries.Any(row => !Enum.IsDefined(row.Category)) ||
     entries.Select(row => row.Id).Distinct().Count() != entries.Count) return 2;
 
 var parser = new TitleParser();
+var qualifyTemporal = args.Length == 4;
 // JIT, static regex initialization and cold-start costs are excluded and disclosed.
 for (var i = 0; i < warmup; i++)
     foreach (var row in entries) parser.Parse(row.Raw, row.Category);
@@ -43,10 +44,22 @@ foreach (var row in entries)
     }
     rowTimes.Sort();
     times.AddRange(rowTimes);
-    results.Add(new { id = row.Id, parsed, medianMicroseconds = rowTimes[rowTimes.Count / 2] });
+    var median = rowTimes[rowTimes.Count / 2];
+    if (qualifyTemporal)
+    {
+        // Keep optional qualification outside the legacy parser timing.
+        var (projection, temporal) = parser.ParseWithTemporalEvidence(row.Raw, row.Category);
+        if (JsonSerializer.Serialize(parsed) != JsonSerializer.Serialize(projection))
+            throw new InvalidOperationException("Temporal qualification changed the parser projection");
+        results.Add(new { id = row.Id, parsed, temporal, medianMicroseconds = median });
+    }
+    else
+        results.Add(new { id = row.Id, parsed, medianMicroseconds = median });
 }
 total.Stop();
 times.Sort();
+var options = new JsonSerializerOptions();
+if (qualifyTemporal) options.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter());
 Console.WriteLine(JsonSerializer.Serialize(new
 {
     rows = results,
@@ -60,5 +73,5 @@ Console.WriteLine(JsonSerializer.Serialize(new
         runtime = RuntimeInformation.FrameworkDescription,
         architecture = RuntimeInformation.ProcessArchitecture.ToString()
     }
-}));
+}, options));
 return 0;

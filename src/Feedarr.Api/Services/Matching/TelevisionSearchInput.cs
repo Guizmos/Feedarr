@@ -8,18 +8,21 @@ namespace Feedarr.Api.Services.Matching;
 // Search-time interpretation only: persisted titles/categories remain untouched.
 internal static class TelevisionSearchInput
 {
-    internal static ParsedTitle Parse(string raw)
+    internal static ParsedTitle Parse(string raw) => Parse(new TitleInterpretation(raw));
+
+    internal static ParsedTitle Parse(TitleInterpretation interpretation)
     {
-        var parser = new TitleParser();
-        var series = parser.Parse(raw, UnifiedCategory.Serie);
-        var broadcast = parser.Parse(raw, UnifiedCategory.Emission);
-        var parsed = broadcast.AirDate is not null || !series.Season.HasValue ? broadcast : series;
+        var broadcast = interpretation.Read(UnifiedCategory.Emission).Parsed;
+        var parsed = broadcast;
+        if (broadcast.AirDate is null && interpretation.Read(UnifiedCategory.Serie).Parsed is { Season: not null } series)
+            parsed = series;
         // A calendar-season label is not an ordinal provider season. With a full,
         // concordant air date, verify the episode by date instead of inventing a mapping.
         if (parsed.Season is >= 1900 and <= 2099 && parsed.AirDate is { Length: >= 4 } date)
         {
             if (int.Parse(date[..4], CultureInfo.InvariantCulture) == parsed.Season)
             {
+                parsed = parsed.Copy();
                 parsed.BroadcastYear = parsed.Season;
                 parsed.Season = null;
                 parsed.Episode = null;
@@ -29,14 +32,17 @@ internal static class TelevisionSearchInput
         return parsed;
     }
 
-    internal static IReadOnlyList<SearchCandidate> Queries(string raw)
+    internal static IReadOnlyList<SearchCandidate> Queries(string raw) => Queries(new TitleInterpretation(raw));
+
+    internal static IReadOnlyList<SearchCandidate> Queries(TitleInterpretation interpretation)
     {
-        var parsed = Parse(raw);
+        var raw = interpretation.Raw;
+        var parsed = Parse(interpretation);
         if (string.IsNullOrWhiteSpace(parsed.TitleClean)) return Array.Empty<SearchCandidate>();
         var year = parsed.AirDate is null ? parsed.Year : null;
-        var explicitOriginalYear = year.HasValue && Regex.IsMatch(raw, @"[\[(]\s*" + year + @"\s*[\])]") && parsed.Source is not ("HDTV" or "TVRip");
+        var explicitOriginalYear = year.HasValue && interpretation.HasLegacyYearDelimiter(year.Value) && parsed.Source is not ("HDTV" or "TVRip");
         var evidence = year.HasValue ? explicitOriginalYear ? CandidateYearEvidence.Parsed : CandidateYearEvidence.Hypothesis : CandidateYearEvidence.None;
-        var title = parsed.EpisodeSubject is null ? parsed.TitleClean : parsed.TitleClean + " - " + parsed.EpisodeSubject;
+        var title = parsed.BroadcastQuerySubject is { } subject ? parsed.TitleClean + " - " + subject : parsed.TitleClean;
         var primary = new SearchCandidate(title, year, evidence, SearchCandidateOrigin.Primary);
         var queries = new List<SearchCandidate> { primary };
         var split = title.IndexOf(" - ", StringComparison.Ordinal);

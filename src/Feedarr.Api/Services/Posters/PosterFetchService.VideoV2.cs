@@ -15,16 +15,19 @@ public sealed partial class PosterFetchService
     internal static string? ResolveVideoType(ReleaseForPoster snapshot, UnifiedCategory category)
         => ResolveVideoType(snapshot, category, out _);
 
-    internal static string? ResolveVideoType(ReleaseForPoster snapshot, UnifiedCategory category, out string refusalReason)
+    internal static string? ResolveVideoType(ReleaseForPoster snapshot, UnifiedCategory category, out string refusalReason,
+        TitleInterpretation? interpretation = null)
+        => ResolveQualifiedVideoType(snapshot, category, TitleInterpretation.For(snapshot.Title, interpretation), out refusalReason);
+
+    internal static string? ResolveExistingVideoType(ReleaseForPoster snapshot, UnifiedCategory category, out string refusalReason,
+        TitleInterpretation? interpretation = null)
     {
+        interpretation = TitleInterpretation.For(snapshot.Title, interpretation);
         refusalReason = "video_type_unproven";
         if (category is UnifiedCategory.Film or UnifiedCategory.Animation && !string.IsNullOrWhiteSpace(snapshot.Title))
         {
-            var strong = new TitleParser().Parse(snapshot.Title, UnifiedCategory.Serie);
-            var episodicParents = (snapshot.CategoryIds ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries)
-                .Select(value => int.TryParse(value, out var id) ? id : 0)
-                .Append(snapshot.StdCategoryId ?? 0).Append(snapshot.CategoryId ?? 0).Append(snapshot.SpecCategoryId ?? 0)
-                .Where(CategorySelection.IsStandardById).Select(CategorySelection.ToStandardParentId).Distinct().ToArray();
+            var strong = interpretation.Read(UnifiedCategory.Serie).Parsed;
+            var episodicParents = StandardRoutingParents(snapshot);
             var validFamily = episodicParents.Length <= 1 && episodicParents.All(p => p is 2000 or 5000);
             var proven = strong.Season.HasValue && (strong.Episode.HasValue || category == UnifiedCategory.Animation &&
                 (strong.Source is not null || strong.Resolution is not null || strong.Codec is not null));
@@ -36,16 +39,12 @@ public sealed partial class PosterFetchService
         if (category is UnifiedCategory.Serie or UnifiedCategory.Emission) return "tv";
         if (category is not (UnifiedCategory.Animation or UnifiedCategory.Spectacle or UnifiedCategory.Autre) || string.IsNullOrWhiteSpace(snapshot.Title))
         { refusalReason = "unsupported_category_or_missing_title"; return null; }
-        var parents = (snapshot.CategoryIds ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Select(value => int.TryParse(value, out var id) ? id : 0)
-            .Append(snapshot.StdCategoryId ?? 0).Append(snapshot.CategoryId ?? 0).Append(snapshot.SpecCategoryId ?? 0)
-            .Where(CategorySelection.IsStandardById).Select(CategorySelection.ToStandardParentId).Distinct().ToArray();
+        var parents = StandardRoutingParents(snapshot);
         // Mixed standard families and non-video families cannot be overridden by title tokens.
         if (parents.Length > 1) { refusalReason = "conflicting_standard_families"; return null; }
         if (parents.Any(parent => parent is not (2000 or 5000))) { refusalReason = "non_video_standard_family"; return null; }
-        var parser = new TitleParser();
-        var episodic = parser.Parse(snapshot.Title, UnifiedCategory.Serie);
-        var broadcast = parser.Parse(snapshot.Title, UnifiedCategory.Emission);
+        var episodic = interpretation.Read(UnifiedCategory.Serie).Parsed;
+        var broadcast = interpretation.Read(UnifiedCategory.Emission).Parsed;
         var tv = snapshot.Season.HasValue || snapshot.Episode.HasValue || episodic.Season.HasValue ||
             episodic.Episode.HasValue || broadcast.AirDate is not null;
         // Animation is often filed under Movies/Anime by indexers. A complete
@@ -72,8 +71,8 @@ public sealed partial class PosterFetchService
             TmdbIdentity.NormalizeType(snapshot.TmdbMediaType) != "tv" &&
             !string.IsNullOrWhiteSpace(snapshot.Title))
         {
-            var fresh = parser.Parse(snapshot.Title, category);
-            var queries = SearchCandidateGenerator.Generate(new(snapshot.Title, category));
+            var fresh = interpretation.Read(category).Parsed;
+            var queries = SearchCandidateGenerator.Generate(new(snapshot.Title, category), interpretation);
             if (queries.Count > 0 && queries.All(q => q.YearEvidence == CandidateYearEvidence.Parsed &&
                 q.Year is >= 1801 and <= 2099 && !string.IsNullOrWhiteSpace(q.Title) &&
                 (!snapshot.Year.HasValue || snapshot.Year == q.Year &&
@@ -117,9 +116,10 @@ public sealed partial class PosterFetchService
             _releases.ValidateMatching(context.ReleaseId);
             var type = context.VideoType;
             if (type is not ("movie" or "tv")) return Abstain("video_type_unproven_or_conflicting");
+            var title = TitleInterpretation.For(current.RawTitle, context.TitleInterpretation);
             // Interpret TV tokens without changing the persisted category (Animation/Spectacle/Autre).
             var parsingCategory = type == "tv" && context.UnifiedCategory is not (UnifiedCategory.Serie or UnifiedCategory.Emission)
-                ? new TitleParser().Parse(current.RawTitle ?? "", UnifiedCategory.Emission).AirDate is not null ? UnifiedCategory.Emission : UnifiedCategory.Serie
+                ? title.Read(UnifiedCategory.Emission).Parsed.AirDate is not null ? UnifiedCategory.Emission : UnifiedCategory.Serie
                 : context.UnifiedCategory == UnifiedCategory.Autre ? UnifiedCategory.Film : context.UnifiedCategory;
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(TimeSpan.FromSeconds(60));
@@ -127,9 +127,9 @@ public sealed partial class PosterFetchService
             if (await TryFetchRssIdentityAsync(context, current, rssEvidence, timeout.Token, Enter,
                 error => Record("derived_pending", error is OperationCanceledException ? "cancellation" : "materialization_error", error.GetType().Name)).ConfigureAwait(false) is { } direct)
                 return direct;
-            var queries = SearchCandidateGenerator.Generate(new(current.RawTitle ?? "", parsingCategory));
+            var queries = SearchCandidateGenerator.Generate(new(current.RawTitle, parsingCategory), title);
             if (queries.Count == 0) return Abstain("no_query");
-            var parsed = type == "tv" ? TelevisionSearchInput.Parse(current.RawTitle ?? "") : new TitleParser().Parse(current.RawTitle ?? "", parsingCategory);
+            var parsed = type == "tv" ? TelevisionSearchInput.Parse(title) : title.Read(parsingCategory).Parsed;
             if (type == "tv") MatchingAttemptDiagnostics.Current?.Collection("tv_input",
                 $"season={parsed.Season};episode={parsed.Episode};airDate={parsed.AirDate};broadcastYear={parsed.BroadcastYear};yearRoles={string.Join('+', queries.Select(q => q.YearEvidence).Distinct())};queries={queries.Count}");
             var rankingContext = new CandidateRankingContext(queries, parsingCategory,
@@ -191,7 +191,7 @@ public sealed partial class PosterFetchService
                         return evidenceProvider == "tmdb" ? await RunTmdbAsync(inner => _tmdb.GetTelevisionEvidenceAsync(path, inner), token).ConfigureAwait(false) :
                             await RunTvMazeAsync(inner => _tvmaze.GetMatchingEvidenceAsync(path, inner), token).ConfigureAwait(false);
                     }, context.TvmazeEnabled, timeout.Token,
-                    diagnostic => MatchingAttemptDiagnostics.Current?.Collection("tv_evidence", diagnostic), rankingContext, limit => logicalLimit = limit).ConfigureAwait(false);
+                    diagnostic => MatchingAttemptDiagnostics.Current?.Collection("tv_evidence", diagnostic), rankingContext, limit => logicalLimit = limit, interpretation: title).ConfigureAwait(false);
             MovieExactYearPriority? yearPriority = null;
             if (type == "movie")
             {

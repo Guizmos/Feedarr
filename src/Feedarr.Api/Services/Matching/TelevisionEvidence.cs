@@ -29,9 +29,9 @@ internal static class TelevisionCandidates
     internal static async Task<ProviderSearchCandidate[]> EnrichAsync(
         IReadOnlyList<SearchCandidate> queries, UnifiedCategory category, string rawTitle,
         IReadOnlyList<ProviderSearchCandidate> candidates,
-        Func<string, string, CancellationToken, Task<JsonElement?>> get, bool tvmaze, CancellationToken ct, Action<string>? diagnostic = null, CandidateRankingContext? rankingContext = null, Action<int>? configureRequestLimit = null)
+        Func<string, string, CancellationToken, Task<JsonElement?>> get, bool tvmaze, CancellationToken ct, Action<string>? diagnostic = null, CandidateRankingContext? rankingContext = null, Action<int>? configureRequestLimit = null, TitleInterpretation? interpretation = null)
     {
-        var parsed = TelevisionSearchInput.Parse(rawTitle);
+        var parsed = TelevisionSearchInput.Parse(TitleInterpretation.For(rawTitle, interpretation));
         var context = rankingContext ?? new(queries, category, SearchMediaType.Series, Season: parsed.Season, Episode: parsed.Episode, AirDate: parsed.AirDate);
         var logicalCalls = 0;
         var memoHits = 0;

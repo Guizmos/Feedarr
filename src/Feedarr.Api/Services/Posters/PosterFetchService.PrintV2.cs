@@ -36,10 +36,11 @@ public sealed partial class PosterFetchService
             else
             {
                 var raw = state.RawTitle ?? "";
-                var (author, title) = category == UnifiedCategory.Book ? ParseBookQuery(raw) : (null, new Feedarr.Api.Services.Titles.TitleParser().Parse(raw, category).TitleClean ?? raw);
+                var interpretation = new Feedarr.Api.Services.Titles.TitleInterpretation(raw);
+                var (author, title) = category == UnifiedCategory.Book ? ParseBookQuery(raw) : (null, interpretation.Read(category).Parsed.TitleClean ?? raw);
                 var isbn = category == UnifiedCategory.Book ? TryExtractIsbn(raw) : null;
                 if (isbn is not null) title = title.Replace(isbn, "", StringComparison.Ordinal).Trim();
-                var context = PrintCandidateAdapter.Context(raw, category, title, author, isbn);
+                var context = PrintCandidateAdapter.Context(raw, category, title, author, isbn, interpretation);
                 if (title.Length > 200 || title.Length == 0 || System.Text.RegularExpressions.Regex.IsMatch(raw,
                     @"(?i)(https?://|www\.|@|(?:api[_-]?key|token|passkey|password)\s*[=:]|bearer\s+\S+)")) return Abstain("print_query_unsupported");
                 var rows = new List<PrintObservation>();

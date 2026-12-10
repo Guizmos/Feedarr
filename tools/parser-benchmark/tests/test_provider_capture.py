@@ -136,6 +136,21 @@ class ProviderCaptureTests(unittest.TestCase):
         refs['entries'][0]['identity']['status'] = 'unreviewed'
         self.assertIsNone(capture.measure(p, [d], refs)['identificationRateHistorical'])
 
+    def test_unavailable_historical_selection_has_no_historical_denominator(self):
+        plan = plan_for([])
+        expected = {'Provider': 'tmdb', 'MediaType': 'Movie', 'Id': '1'}
+        refs = {'planSha256': b.digest(plan), 'entries': [{'id': 'a', 'identity': {
+            'status': 'validated', 'expected': expected, 'outcome': 'identity-verified',
+            'reviewer': 'independent-human', 'validatedAtUtc': '2026-11-12T12:00:00+00:00',
+            'independentEvidence': 'independent manual check'}}]}
+        decision = {'Id': 'a', 'Sufficient': True, 'ProtectedDiagnosticOnly': False,
+                    'Historical': {'Decision': 'NotEvaluable', 'SelectedIdentity': None},
+                    'V2': {'SelectedIdentity': expected}}
+        m = capture.measure(plan, [decision], refs)
+        self.assertEqual(0, m['historicalValidatedCovered'])
+        self.assertIsNone(m['identificationRateHistorical'])
+        self.assertEqual(1, m['identificationRateV2'])
+
     def test_config_requires_local_explicit_env_refs_and_permissions(self):
         path = self.root / 'config.json'; b.write(path, enabled()); self.assertEqual(1, capture.load_config(path)['version'])
         config = enabled(); config['providers']['tmdb']['credentialEnv']['bearer'] = 'actual-secret-value'
@@ -146,7 +161,7 @@ class ProviderCaptureTests(unittest.TestCase):
             with self.assertRaises(ValueError): capture.load_config(path)
 
 
-    def test_offline_captured_comparison_uses_all_real_selection_functions(self):
+    def test_offline_captured_comparison_keeps_current_selection_separate_from_unavailable_history(self):
         import identification
         q = {'Title': 'Public Work', 'Year': 2020, 'YearEvidence': 'Parsed', 'Origin': 'Primary'}
         def hit(provider, media, identifier):
@@ -173,9 +188,11 @@ class ProviderCaptureTests(unittest.TestCase):
         decisions = {r['Id']: r for r in json.loads(result.stdout)['decisions']}
         self.assertEqual('Ambiguous', decisions['movie']['V2']['Decision'])
         self.assertTrue(decisions['movie']['ActiveGuard']['PreserveExisting'])
-        for name, provider in [('movie', 'tmdb'), ('series', 'tvmaze'), ('igdb', 'igdb'), ('rawg', 'rawg')]:
-            self.assertEqual('Accept', decisions[name]['Historical']['Decision'])
-            self.assertEqual(provider, decisions[name]['Historical']['SelectedIdentity']['Provider'])
+        for name in ['movie', 'series', 'igdb', 'rawg']:
+            self.assertEqual('NotEvaluable', decisions[name]['Historical']['Decision'])
+            self.assertIsNone(decisions[name]['Historical']['SelectedIdentity'])
+        for name, provider in [('series', 'tvmaze'), ('igdb', 'igdb'), ('rawg', 'rawg')]:
+            self.assertEqual(provider, decisions[name]['V2']['Candidates'][0]['Identity']['Provider'])
 
 
     def test_reference_scope_maps_do_not_turn_an_abstention_into_an_error(self):
@@ -210,6 +227,12 @@ class ProviderCaptureTests(unittest.TestCase):
         self.assertEqual(a, z); self.assertEqual(150, len(a['releases']))
         self.assertEqual(120, sum(r['originalReview'] for r in a['releases']))
         self.assertEqual(2, sum(r['manual'] for r in a['releases']))
+
+        for row in replay:
+            row['historical']['availability'] = 'historical_engine_unavailable'
+        modern_only = capture.prepare(corpus, result, selection)
+        capture.verify_plan(modern_only)
+        self.assertTrue(all(not r['historicalRequests'] and r['v2Requests'] for r in modern_only['releases']))
 
 
     def test_explicit_retry_archives_incomplete_capture_and_consumes_quota(self):

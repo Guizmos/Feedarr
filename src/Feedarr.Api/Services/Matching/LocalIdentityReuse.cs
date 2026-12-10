@@ -11,7 +11,12 @@ internal static class LocalIdentityReuse
     internal static string? Scope(ReleaseForPoster release)
     {
         if (!UnifiedCategoryMappings.TryParse(release.UnifiedCategory, out var category)) return null;
-        var video = PosterFetchService.ResolveVideoType(release, category);
+        // The narrow provider-routing exception for recurring spectacles does not
+        // widen the set of locally reusable identities.
+        if (category is (UnifiedCategory.Film or UnifiedCategory.Animation or UnifiedCategory.Spectacle or
+            UnifiedCategory.Autre or UnifiedCategory.Serie or UnifiedCategory.Emission) &&
+            PosterFetchService.IsRomCollection(release.Title)) return null;
+        var video = PosterFetchService.ResolveExistingVideoType(release, category, out _);
         return video ?? (category is UnifiedCategory.Animation or UnifiedCategory.Spectacle or UnifiedCategory.Autre ? null : category.ToString());
     }
 

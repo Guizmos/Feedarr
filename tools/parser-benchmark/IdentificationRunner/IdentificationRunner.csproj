@@ -7,6 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../../src/Feedarr.Api/Feedarr.Api.csproj" />
-    <Compile Include="$(HistoricalPlanSource)" Link="HistoricalPlan.generated.cs" />
+    <Compile Remove="RunnerRouting.cs" Condition="'$(RoutingOnly)' != 'true'" />
+    <Compile Remove="Program.cs;CaptureComparison.cs" Condition="'$(RoutingOnly)' == 'true'" />
   </ItemGroup>
 </Project>

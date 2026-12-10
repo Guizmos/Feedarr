@@ -2,9 +2,13 @@ namespace Feedarr.Api.Services.Titles;
 
 public sealed class ParsedTitle
 {
+    internal ParsedTitle Copy() => (ParsedTitle)MemberwiseClone();
+
     public string TitleClean { get; set; } = "";
     public string? Edition { get; set; }
     public string? EpisodeSubject { get; set; }
+    // Only the existing broadcast-separator evidence participates in V2 query planning.
+    internal string? BroadcastQuerySubject { get; set; }
     public int? BroadcastYear { get; set; }
     public int? Year { get; set; }
     public int? Season { get; set; }

@@ -19,9 +19,11 @@ public sealed partial class PosterFetchService
             if (!_jikan.MatchingEnabled) return Abstain("jikan_not_configured", 503);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(TimeSpan.FromSeconds(60));
-            var rows = await JikanCandidateAdapter.CollectAsync(state.RawTitle ?? "",
+            var rawTitle = state.RawTitle ?? "";
+            var input = JikanCandidateAdapter.Context(rawTitle);
+            var rows = await JikanCandidateAdapter.CollectAsync(rawTitle, input,
                 (path, token) => RunOthersAsync(inner => _jikan.ReadMatchingAsync(path, inner), token), timeout.Token).ConfigureAwait(false);
-            var ranked = SearchCandidateRanker.Rank(JikanCandidateAdapter.Context(state.RawTitle ?? ""), rows.Select(r => r.Candidate).ToArray());
+            var ranked = SearchCandidateRanker.Rank(input, rows.Select(r => r.Candidate).ToArray());
             if (ranked.Decision != CandidateDecision.Accept || ranked.SelectedIdentity is not { } identity)
                 return Abstain(ranked.Decision.ToString().ToLowerInvariant());
             if (_releases.ReadMatchingShadowState(releaseId) != state) throw new ReleaseRepository.StaleMatchException();

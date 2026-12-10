@@ -49,19 +49,20 @@ internal static class SearchCandidateGenerator
         @"^(?<title>.+) (?<year>(?:19|20)\d{2})$",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
-    internal static IReadOnlyList<SearchCandidate> Generate(SearchCandidateInput input)
+    internal static IReadOnlyList<SearchCandidate> Generate(SearchCandidateInput input, TitleInterpretation? interpretation = null)
     {
         ArgumentNullException.ThrowIfNull(input);
         if (input.HasEstablishedExternalIdentity || input.HasManualCorrection ||
             string.IsNullOrWhiteSpace(input.RawTitle))
             return Array.Empty<SearchCandidate>();
 
+        interpretation = TitleInterpretation.For(input.RawTitle, interpretation);
         if (input.Category is UnifiedCategory.Serie or UnifiedCategory.Emission)
-            return TelevisionSearchInput.Queries(input.RawTitle);
+            return TelevisionSearchInput.Queries(interpretation);
 
         // Reuse contextual recognition; aggressive matching normalization would
         // silently remove legitimate title numbers or edition names here.
-        var parsed = new TitleParser().Parse(input.RawTitle, input.Category);
+        var parsed = interpretation.Read(input.Category).Parsed;
         if (string.IsNullOrWhiteSpace(parsed.TitleClean)) return Array.Empty<SearchCandidate>();
         var searchYear = parsed.Year;
         var primary = new SearchCandidate(parsed.TitleClean, searchYear,

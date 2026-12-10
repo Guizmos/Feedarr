@@ -25,11 +25,14 @@ internal static class JikanCandidateAdapter
         return match.Success ? Formats.First(f => f.Equals(match.Groups["f"].Value, StringComparison.OrdinalIgnoreCase)) : null;
     }
 
-    internal static async Task<IReadOnlyList<JikanObservation>> CollectAsync(string rawTitle,
+    internal static Task<IReadOnlyList<JikanObservation>> CollectAsync(string rawTitle,
         Func<string, CancellationToken, Task<JsonElement?>> get, CancellationToken ct)
+        => CollectAsync(rawTitle, Context(rawTitle), get, ct);
+
+    internal static async Task<IReadOnlyList<JikanObservation>> CollectAsync(string rawTitle,
+        CandidateRankingContext input, Func<string, CancellationToken, Task<JsonElement?>> get, CancellationToken ct)
     {
-        var parsed = new TitleParser().Parse(QueryRaw(rawTitle), UnifiedCategory.Anime);
-        var queries = SearchCandidateGenerator.Generate(new(QueryRaw(rawTitle), UnifiedCategory.Anime));
+        var queries = input.Queries;
         if (queries.Any(q => q.Title.Length > 200) || Regex.IsMatch(rawTitle,
             @"(?i)(https?://|www\.|@|(?:api[_-]?key|token|passkey|password)\s*[=:]|bearer\s+\S+)"))
             throw new InvalidDataException("jikan_query_unsupported");
@@ -76,7 +79,7 @@ internal static class JikanCandidateAdapter
         var results = found.Values.Select(item => {
             var candidate = Project(item);
             var bases = (candidate.OfficialTitles ?? Array.Empty<OfficialProviderTitle>())
-                .Where(t => SeasonSuffix.Match(t.Title) is { Success: true } match && int.Parse(match.Groups["n"].Value, CultureInfo.InvariantCulture) == parsed.Season)
+                .Where(t => SeasonSuffix.Match(t.Title) is { Success: true } match && int.Parse(match.Groups["n"].Value, CultureInfo.InvariantCulture) == input.Season)
                 .Select(t => SeasonSuffix.Replace(t.Title, "")).ToArray();
             return new JikanObservation(candidate with { AlternativeTitles = bases }, item);
         }).ToList();
@@ -101,16 +104,16 @@ internal static class JikanCandidateAdapter
             if (ordinals.Length == 1) ordinal = ordinals[0];
             // Empty relations may mean unknown data in Jikan. Never infer S01 from absence of a prequel.
             var episodeVerified = false;
-            if (parsed.Episode is > 0 && (!parsed.Season.HasValue || ordinal == parsed.Season) && proof.Format != "Movie" && (!proof.Episodes.HasValue || parsed.Episode <= proof.Episodes))
+            if (input.Episode is > 0 && (!input.Season.HasValue || ordinal == input.Season) && proof.Format != "Movie" && (!proof.Episodes.HasValue || input.Episode <= proof.Episodes))
             {
-                var episodeRoot = await Read($"anime/{id}/episodes/{parsed.Episode}").ConfigureAwait(false);
-                if (episodeRoot is { } er && er.TryGetProperty("data", out var episode) && Number(episode, "mal_id") == parsed.Episode &&
+                var episodeRoot = await Read($"anime/{id}/episodes/{input.Episode}").ConfigureAwait(false);
+                if (episodeRoot is { } er && er.TryGetProperty("data", out var episode) && Number(episode, "mal_id") == input.Episode &&
                     DateTimeOffset.TryParse(Text(episode, "aired"), CultureInfo.InvariantCulture, DateTimeStyles.None, out var aired) && aired <= DateTimeOffset.UtcNow)
                     episodeVerified = true;
             }
             // A declared ordinal can qualify a provider title; no season guessing from list order.
-            var bases = ordinal == parsed.Season ? titles.Where(t => SeasonSuffix.IsMatch(t.Title)).Select(t => SeasonSuffix.Replace(t.Title, "")).ToArray() : null;
-            candidate = candidate with { Season = ordinal, Episode = episodeVerified ? parsed.Episode : null, AlternativeTitles = bases,
+            var bases = ordinal == input.Season ? titles.Where(t => SeasonSuffix.IsMatch(t.Title)).Select(t => SeasonSuffix.Replace(t.Title, "")).ToArray() : null;
+            candidate = candidate with { Season = ordinal, Episode = episodeVerified ? input.Episode : null, AlternativeTitles = bases,
                 Anime = proof with { SeasonOrdinal = ordinal, EpisodeVerified = episodeVerified } };
             results[results.IndexOf(row)] = new(candidate, full);
         }
@@ -157,7 +160,15 @@ internal static class JikanCandidateAdapter
         }
         return Text(item, legacyField);
     }
-    internal static CandidateRankingContext Context(string raw) { var parsed = new TitleParser().Parse(QueryRaw(raw), UnifiedCategory.Anime); return new(SearchCandidateGenerator.Generate(new(QueryRaw(raw), UnifiedCategory.Anime)), UnifiedCategory.Anime, SearchMediaType.Anime, Season: parsed.Season, Episode: parsed.Episode, AnimeFormat: FormatHint(raw)); }
+    internal static CandidateRankingContext Context(string raw)
+    {
+        var interpretation = new TitleInterpretation(QueryRaw(raw));
+        var parsed = interpretation.Read(UnifiedCategory.Anime).Parsed;
+        return new(SearchCandidateGenerator.Generate(new(interpretation.Raw, UnifiedCategory.Anime), interpretation),
+            UnifiedCategory.Anime, SearchMediaType.Anime, Season: parsed.Season, Episode: parsed.Episode,
+            AnimeFormat: FormatHint(raw));
+    }
+
     private static int? Year(JsonElement item)
     {
         var year = Number(item, "year");
