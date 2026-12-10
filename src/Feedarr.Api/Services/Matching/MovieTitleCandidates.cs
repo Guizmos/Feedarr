@@ -8,11 +8,15 @@ internal static class MovieTitleCandidates
     // Same small evidence window as television; search collection remains unchanged.
     internal const int MaximumIdentities = 6;
 
-    internal static async Task<ProviderSearchCandidate[]> EnrichAsync(
+    internal static Task<ProviderSearchCandidate[]> EnrichAsync(
         CandidateRankingContext context, ProviderSearchCandidate[] candidates,
+        Func<string, CancellationToken, Task<JsonElement?>> get, CancellationToken ct) =>
+        EnrichAsync(candidates, EvidenceIdentities(context, candidates), get, ct);
+
+    internal static async Task<ProviderSearchCandidate[]> EnrichAsync(
+        ProviderSearchCandidate[] candidates, SearchIdentity[] identities,
         Func<string, CancellationToken, Task<JsonElement?>> get, CancellationToken ct)
     {
-        var identities = EvidenceIdentities(context, candidates);
         if (identities.Length == 0) return candidates;
         var titles = new Dictionary<SearchIdentity, OfficialProviderTitle[]>();
         foreach (var identity in identities)
