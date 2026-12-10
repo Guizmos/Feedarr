@@ -68,7 +68,7 @@ internal sealed class MovieExactYearPriority
         return response;
     }
 
-    private static JsonElement? Aliases(JsonElement? response, string id)
+    internal static JsonElement? Aliases(JsonElement? response, string id)
     {
         if (response is not { ValueKind: JsonValueKind.Object } root ||
             TelevisionCandidates.Number(root, "id")?.ToString(CultureInfo.InvariantCulture) != id ||
@@ -226,13 +226,13 @@ internal sealed class MovieExactYearPriority
         OfficialCompoundTitle.Match(normalized, candidate, allowContained: _context.Queries.Any(q => q.YearEvidence == CandidateYearEvidence.Parsed && q.Year == candidate.Year)) is not null ||
         _context.Queries.Any(q => OfficialCompoundTitle.Recognize(q, _context, candidate, out _) is not null);
 
-    private static bool PositiveIdentityConflict(JsonElement? response, ProviderSearchCandidate candidate)
+    internal static bool PositiveIdentityConflict(JsonElement? response, ProviderSearchCandidate candidate, bool requireSamePrimaryYear = true)
     {
         if (response is not { ValueKind: JsonValueKind.Object } root) return false;
         var id = candidate.Identity.Id;
         if (root.TryGetProperty("id", out _) && TelevisionCandidates.Number(root, "id")?.ToString(CultureInfo.InvariantCulture) != id ||
             root.TryGetProperty("media_type", out var type) && (type.ValueKind != JsonValueKind.String || type.GetString() != "movie")) return true;
-        if (TelevisionCandidates.Text(root, "release_date") is { } date && DateOnly.TryParseExact(date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed) && candidate.Year != parsed.Year) return true;
+        if (requireSamePrimaryYear && TelevisionCandidates.Text(root, "release_date") is { } date && DateOnly.TryParseExact(date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed) && candidate.Year != parsed.Year) return true;
         if (TelevisionCandidates.Text(root, "original_title") is { Length: > 0 } title &&
             !OfficialCompoundTitle.Verified(candidate).Any(t => t.Kind == ProviderTitleKind.Original && TitleNormalizer.NormalizeTitleStrict(t.Title) == TitleNormalizer.NormalizeTitleStrict(title))) return true;
         return new[] { "release_dates", "alternative_titles" }.Any(field => root.TryGetProperty(field, out var block) && block.ValueKind == JsonValueKind.Object && !OwnerMatches(block, id));
@@ -240,6 +240,24 @@ internal sealed class MovieExactYearPriority
 
     private static bool OwnerMatches(JsonElement block, string id) =>
         !block.TryGetProperty("id", out _) || TelevisionCandidates.Number(block, "id")?.ToString(CultureInfo.InvariantCulture) == id;
+
+    internal static (int? OriginalYear, string? ImdbId) ReadOriginalHistory(JsonElement? response, ProviderSearchCandidate candidate)
+    {
+        if (candidate.Identity is not { Provider: "tmdb", MediaType: SearchMediaType.Movie } ||
+            response is not { ValueKind: JsonValueKind.Object } root ||
+            TelevisionCandidates.Number(root, "id")?.ToString(CultureInfo.InvariantCulture) != candidate.Identity.Id)
+            return (null, null);
+        if (History.TryRead(root, candidate, out var history))
+            return (history!.HasOriginalDate ? history.FirstOriginalYear : null, history.ImdbId);
+
+        // A malformed chronology cannot corroborate an original year. The
+        // typed TMDB record can still attest its IMDb link independently.
+        if (TelevisionCandidates.Text(root, "original_title") is not { Length: > 0 } ||
+            PositiveIdentityConflict(root, candidate, requireSamePrimaryYear: candidate.Year.HasValue))
+            return (null, null);
+        var imdb = TelevisionCandidates.Text(root, "imdb_id");
+        return (null, imdb is not null && Regex.IsMatch(imdb, @"^tt\d{7,10}$") ? imdb : null);
+    }
 
     private sealed record History(int PrimaryYear, int FirstYear, int FirstOriginalYear, HashSet<int> Years, bool HasOriginalDate, bool AmbiguousEdition, string? ImdbId, string Proofs)
     {

@@ -39,13 +39,14 @@ internal static class VideoSearchCollector
     internal static Task<VideoSearchCollection> CollectYearsAsync(IEnumerable<string> titles,
         IEnumerable<string> languages, IEnumerable<int> years,
         Func<string, string, int, int?, CancellationToken, Task<TmdbClient.VideoMatchingPage?>> getPage,
-        CancellationToken ct, Func<IReadOnlyList<TmdbClient.ObservedSearchResult>, bool>? extendWhen = null)
+        CancellationToken ct, Func<IReadOnlyList<TmdbClient.ObservedSearchResult>, bool>? extendWhen = null,
+        int maximumPageBudget = ExtendedPages)
     {
         var locales = languages.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         var window = years.Distinct().ToArray();
         var plans = titles.Distinct(StringComparer.Ordinal).SelectMany(title => window.SelectMany(year =>
             locales.Select(language => new Plan(title, language, year)))).ToArray();
-        return CollectPlansAsync(plans, getPage, ct, MaximumPages, extendWhen, ExtendedPages);
+        return CollectPlansAsync(plans, getPage, ct, Math.Min(MaximumPages, maximumPageBudget), extendWhen, maximumPageBudget);
     }
 
     private static async Task<VideoSearchCollection> CollectPlansAsync(Plan[] plans,

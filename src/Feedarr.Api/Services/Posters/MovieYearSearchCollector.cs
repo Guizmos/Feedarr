@@ -10,7 +10,8 @@ internal static class MovieYearSearchCollector
     internal static async Task<VideoSearchCollection> CollectAsync(CandidateRankingContext context,
         IEnumerable<string> languages,
         Func<string, string, int, int?, CancellationToken, Task<TmdbClient.VideoMatchingPage?>> getPage,
-        CancellationToken ct, Action<VideoCollectionDiagnostic>? diagnostic = null)
+        CancellationToken ct, Action<VideoCollectionDiagnostic>? diagnostic = null,
+        int maximumPageBudget = VideoSearchCollector.ExtendedPages)
     {
         var titles = context.Queries.Select(q => q.Title).ToArray();
         var locales = languages.ToArray();
@@ -27,14 +28,14 @@ internal static class MovieYearSearchCollector
             (title, language, page, token) => getPage(title, language, page, null, token), ct, remaining, Promising, maximum).ConfigureAwait(false);
         if (!reliableMovie)
         {
-            var general = await General(VideoSearchCollector.MaximumPages, VideoSearchCollector.ExtendedPages).ConfigureAwait(false);
+            var general = await General(Math.Min(VideoSearchCollector.MaximumPages, maximumPageBudget), maximumPageBudget).ConfigureAwait(false);
             diagnostic?.Invoke(VideoCollectionDiagnostic.From(general));
             return general;
         }
 
         var tolerance = new CandidateRankingPolicy().ParsedYearTolerance;
         var years = new[] { year }.Concat(Enumerable.Range(year - tolerance, tolerance * 2 + 1).Where(y => y != year));
-        var targeted = (await VideoSearchCollector.CollectYearsAsync(titles, locales, years, getPage, ct, Promising).ConfigureAwait(false))
+        var targeted = (await VideoSearchCollector.CollectYearsAsync(titles, locales, years, getPage, ct, Promising, maximumPageBudget).ConfigureAwait(false))
             with { SearchMode = "targeted_year" };
         diagnostic?.Invoke(VideoCollectionDiagnostic.From(targeted));
         if (!targeted.Complete) return targeted;
@@ -47,7 +48,7 @@ internal static class MovieYearSearchCollector
             targetedRanking.Decision != CandidateDecision.Reject || MovieExactYearPriority.HasResolvableNumericCandidate(targetedRanking))
             return targeted;
 
-        var fallback = await General(Math.Max(0, targeted.PageLimit - targeted.Counters.SearchRequests), Math.Max(0, VideoSearchCollector.ExtendedPages - targeted.Counters.SearchRequests)).ConfigureAwait(false);
+        var fallback = await General(Math.Max(0, targeted.PageLimit - targeted.Counters.SearchRequests), Math.Max(0, maximumPageBudget - targeted.Counters.SearchRequests)).ConfigureAwait(false);
         // Only a complete fallback may expose candidates. Carry targeted records too, so no
         // disagreement between filtered/general responses can disappear during ranking.
         var combined = fallback with
