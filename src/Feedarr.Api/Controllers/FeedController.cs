@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Dapper;
 using Feedarr.Api.Data;
+using Feedarr.Api.Data.Repositories;
 using Feedarr.Api.Models;
 using Feedarr.Api.Services.Categories;
 using Feedarr.Api.Helpers;
@@ -758,7 +759,7 @@ public sealed partial class FeedController : ControllerBase
             where.Add("releases.published_at_ts >= @publishedAfter");
             args.Add("publishedAfter", publishedAfter);
         }
-        if (missingPoster) where.Add("COALESCE(releases.poster_file, me.poster_file, '') = ''");
+        if (missingPoster) where.Add(ReleaseRepository.LibraryMissingPosterSql);
         // Facets cover the matching catalog, not just the current page. Do not narrow
         // them by the selected quality/category, so the user can change either filter.
         var facetWhere = where.Where(w => !w.Contains("= @unifiedCategory")).ToList();

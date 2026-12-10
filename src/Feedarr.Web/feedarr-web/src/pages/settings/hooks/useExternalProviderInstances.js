@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { apiGet } from "../../../api/client.js";
 import { triggerPosterPolling } from "../../../hooks/usePosterPollingService.js";
 import { useRetroFetchProgress } from "../../../hooks/useRetroFetchProgress.js";
@@ -56,9 +56,12 @@ export default function useExternalProviderInstances() {
   const [externalToggleOpen, setExternalToggleOpen] = useState(false);
   const [externalToggleInstance, setExternalToggleInstance] = useState(null);
 
-  const [posterCount, setPosterCount] = useState(0);
-  const [missingPosterCount, setMissingPosterCount] = useState(0);
-  const [releasesCount, setReleasesCount] = useState(0);
+  const [{ posterCount, missingPosterCount, releasesCount }, setPosterCounts] = useState({
+    posterCount: 0,
+    missingPosterCount: 0,
+    releasesCount: 0,
+  });
+  const posterCountsInFlight = useRef(false);
   const [providerStats, setProviderStats] = useState(EMPTY_STATS);
 
   const [retroLoading, setRetroLoading] = useState(false);
@@ -151,15 +154,32 @@ export default function useExternalProviderInstances() {
     setExternalLoading(false);
   }, []);
 
-  const loadProviderStats = useCallback(async () => {
+  const loadPosterCounts = useCallback(async () => {
+    if (posterCountsInFlight.current) return;
+    posterCountsInFlight.current = true;
     try {
-      const [pc, mc, prov] = await Promise.all([
+      const [local, coverage] = await Promise.all([
         apiGet("/api/posters/count"),
         apiGet("/api/posters/missing-count"),
-        apiGet("/api/system/providers"),
       ]);
-      setPosterCount(Number(pc?.count ?? 0));
-      setMissingPosterCount(Number(mc?.count ?? 0));
+      setPosterCounts({
+        posterCount: Number(local?.count ?? 0),
+        missingPosterCount: Number(coverage?.count ?? 0),
+        releasesCount: Number(coverage?.total ?? 0),
+      });
+    } catch {
+      // Keep the last complete snapshot until the next successful refresh.
+    } finally {
+      posterCountsInFlight.current = false;
+    }
+  }, []);
+
+  const loadProviderStats = useCallback(async () => {
+    try {
+      const [prov] = await Promise.all([
+        apiGet("/api/system/providers"),
+        loadPosterCounts(),
+      ]);
       if (prov && typeof prov === "object") {
         const nextStats = {};
         Object.entries(prov).forEach(([providerKey, value]) => {
@@ -175,11 +195,9 @@ export default function useExternalProviderInstances() {
         setProviderStats(EMPTY_STATS);
       }
     } catch {
-      setPosterCount(0);
-      setMissingPosterCount(0);
       setProviderStats(EMPTY_STATS);
     }
-  }, []);
+  }, [loadPosterCounts]);
 
   const openExternalModalAdd = useCallback((providerKey = "") => {
     resetExternalModal();
@@ -473,10 +491,10 @@ export default function useExternalProviderInstances() {
     const { error } = await startRetroFetch();
     if (error) {
       setRetroMsg(error);
-      setRetroLoading(false);
     } else {
       triggerPosterPolling("retro-fetch");
     }
+    setRetroLoading(false);
   }
 
   async function handleRetroFetchStop() {
@@ -504,6 +522,7 @@ export default function useExternalProviderInstances() {
     loadExternalFlags,
     saveExternalKeys,
     loadProviderStats,
+    loadPosterCounts,
     canAddExternalProvider,
     externalValidationByProvider,
     allProvidersAdded,
@@ -549,7 +568,6 @@ export default function useExternalProviderInstances() {
     posterCount,
     missingPosterCount,
     releasesCount,
-    setReleasesCount,
     retroActive,
     retroLoading,
     retroStopLoading,

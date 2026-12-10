@@ -11,7 +11,7 @@ import { createDomEnvironment } from "../../test/domEnvironment.mjs";
 import { defaultUi } from "./hooks/useUiSettings.js";
 const require = createRequire(import.meta.url);
 const compiled = await build({
-  stdin: { contents: `export {default as MatchingReplay} from './src/pages/settings/MatchingReplayPanel.jsx'; export {default as Automatic} from './src/pages/settings/AutomaticHistoryMaintenance.jsx'; export {default as Maintenance} from './src/pages/settings/SettingsMaintenance.jsx'; export {default as MetadataPage} from './src/pages/settings/SettingsProviders.jsx'; export {default as UI} from './src/pages/settings/SettingsUI.jsx'; export {default as Users} from './src/pages/settings/SettingsUsers.jsx'; export {default as Backup} from './src/pages/settings/SettingsBackup.jsx'; export {default as Sync} from './src/components/indexers/IndexersSyncSettingsCard.jsx'; export {default as Providers} from './src/pages/Providers.jsx'; export {default as Indexers} from './src/pages/Indexers.jsx'; export {default as Metadata} from './src/pages/settings/ExternalProviderInstancesSection.jsx'; export {default as Applications} from './src/pages/settings/SettingsApplications.jsx'; export {SubbarProvider} from './src/layout/SubbarContext.jsx';`, resolveDir: fileURLToPath(new URL("../../../", import.meta.url)), loader: "jsx" },
+  stdin: { contents: `export {default as MatchingReplay} from './src/pages/settings/MatchingReplayPanel.jsx'; export {default as Automatic} from './src/pages/settings/AutomaticHistoryMaintenance.jsx'; export {default as Maintenance} from './src/pages/settings/SettingsMaintenance.jsx'; export {default as MetadataPage} from './src/pages/settings/SettingsProviders.jsx'; export {default as useProviderInstances} from './src/pages/settings/hooks/useExternalProviderInstances.js'; export {default as UI} from './src/pages/settings/SettingsUI.jsx'; export {default as Users} from './src/pages/settings/SettingsUsers.jsx'; export {default as Backup} from './src/pages/settings/SettingsBackup.jsx'; export {default as Sync} from './src/components/indexers/IndexersSyncSettingsCard.jsx'; export {default as Providers} from './src/pages/Providers.jsx'; export {default as Indexers} from './src/pages/Indexers.jsx'; export {default as Metadata} from './src/pages/settings/ExternalProviderInstancesSection.jsx'; export {default as Applications} from './src/pages/settings/SettingsApplications.jsx'; export {SubbarProvider} from './src/layout/SubbarContext.jsx';`, resolveDir: fileURLToPath(new URL("../../../", import.meta.url)), loader: "jsx" },
   loader: { ".css": "empty" }, jsx: "automatic", bundle: true, platform: "node", format: "esm", write: false,
   define: { "import.meta.env": JSON.stringify({ BASE_URL: "/" }) },
   plugins: [{ name: "react", setup(b) { b.onResolve({ filter: /^(?:react(?:$|[-/])|lucide-react$)/ }, args => ({ path: pathToFileURL(require.resolve(args.path)).href, external: true })); } }],
@@ -161,4 +161,58 @@ test("matching diagnostic uses shared spaced actions and preserves the analysis 
     assert.deepEqual(writes, [{ count: 10, mode: "tmdb", budget: 30, generation: 4, selection: { method: "ids", releaseIds: [42, 43] } }]);
     assert.ok([...actions.querySelectorAll('button')].some(button => button.textContent === "Actualiser"));
   } finally { await act(async () => root.unmount()); env.restore(); }
+});
+
+test("the Posters modal refreshes a single library coverage snapshot and keeps the separate file count", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const env = createDomEnvironment();
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(document.getElementById("root"));
+  let coverage = { total: 3942, count: 39 };
+  let local = { count: 1250 };
+  const requests = [];
+  globalThis.fetch = async (url) => {
+    const path = new URL(url, window.location.origin).pathname;
+    requests.push(path);
+    const data = path === "/api/posters/count" ? local : coverage;
+    assert.ok(["/api/posters/count", "/api/posters/missing-count"].includes(path));
+    return Response.json(data);
+  };
+
+  function Harness({ open }) {
+    const controller = pages.useProviderInstances();
+    return React.createElement(pages.MetadataPage, { controller, posterModalOpen: open, closePosterModal() {} });
+  }
+
+  function rows() {
+    return [...document.querySelectorAll('[role="dialog"] .indexer-row')].map((row) =>
+      [row.querySelector(".indexer-title").textContent, row.querySelector(".indexer-status").textContent.trim()]);
+  }
+
+  try {
+    await act(async () => root.render(React.createElement(Harness, { open: false })));
+    assert.deepEqual(requests, []);
+    await act(async () => root.render(React.createElement(Harness, { open: true })));
+    assert.deepEqual(rows(), [
+      ["Posters locaux", "1250"],
+      ["Releases totales", "3942"],
+      ["Posters manquants", "39"],
+      ["Pourcentage de matching", "99.01%"],
+    ]);
+    coverage = { total: 3943, count: 38 };
+    await act(async () => t.mock.timers.tick(4000));
+    assert.deepEqual(rows().map(([, value]) => value), ["1250", "3943", "38", "99.04%"]);
+
+    coverage = { total: 0, count: 0 };
+    local = { count: 1251 };
+    await act(async () => document.dispatchEvent(new window.Event("visibilitychange")));
+    assert.deepEqual(rows().map(([, value]) => value), ["1251", "0", "0", "0.00%"]);
+    await act(async () => root.render(React.createElement(Harness, { open: false })));
+    const requestCount = requests.length;
+    await act(async () => t.mock.timers.tick(4000));
+    assert.equal(requests.length, requestCount);
+  } finally {
+    await act(async () => root.unmount());
+    env.restore();
+  }
 });

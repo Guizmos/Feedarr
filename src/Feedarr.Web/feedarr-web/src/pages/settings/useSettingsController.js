@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { apiGet } from "../../api/client.js";
 import { sleep } from "./settingsUtils.js";
 
 // Specialized hooks
@@ -43,7 +42,6 @@ export default function useSettingsController(section = "general") {
   const loadExternalFlagsRef = useRef(providers.loadExternalFlags);
   const loadProviderStatsRef = useRef(providers.loadProviderStats);
   const saveExternalKeysRef = useRef(providers.saveExternalKeys);
-  const setReleasesCountRef = useRef(providers.setReleasesCount);
   const loadMaintenanceSettingsRef = useRef(maintenanceSettings.loadMaintenanceSettings);
 
   // Additional refs for action handlers
@@ -66,7 +64,6 @@ export default function useSettingsController(section = "general") {
   loadExternalFlagsRef.current = providers.loadExternalFlags;
   loadProviderStatsRef.current = providers.loadProviderStats;
   saveExternalKeysRef.current = providers.saveExternalKeys;
-  setReleasesCountRef.current = providers.setReleasesCount;
   loadMaintenanceSettingsRef.current = maintenanceSettings.loadMaintenanceSettings;
   handleClearCacheRef.current = maintenance.handleClearCache;
   handlePurgeLogsRef.current = maintenance.handlePurgeLogs;
@@ -92,10 +89,6 @@ export default function useSettingsController(section = "general") {
     setLoading(true);
     setErr("");
     try {
-      // Load system status for releasesCount
-      const status = await apiGet("/api/system/status");
-      setReleasesCountRef.current(Number(status?.releasesCount ?? status?.ReleasesCount ?? 0));
-
       // Load all settings in parallel
       await Promise.all([
         loadExternalFlagsRef.current(),
