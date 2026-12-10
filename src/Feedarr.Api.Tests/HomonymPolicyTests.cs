@@ -1,0 +1,176 @@
+using System.Text.Json;
+using Feedarr.Api.Models;
+using Feedarr.Api.Services.Matching;
+using Feedarr.Api.Services.Titles;
+
+namespace Feedarr.Api.Tests;
+
+public sealed class HomonymPolicyTests
+{
+    private static ProviderSearchCandidate Row(string id, SearchMediaType type, int? year = null, string provider = "tmdb")
+    {
+        var identity = new SearchIdentity(provider, type, id);
+        return new(identity, "Alpha", year, OfficialTitles: [
+            new("Alpha", identity, ProviderTitleKind.Alternative, ProviderTitleSource.AlternativeTitlesEndpoint)
+        ]);
+    }
+
+    private static CandidateRankingContext Context(SearchMediaType type, UnifiedCategory category, int? year = null,
+        CandidateYearEvidence yearEvidence = CandidateYearEvidence.Parsed) =>
+        new([new("Alpha", year, year.HasValue ? yearEvidence : CandidateYearEvidence.None, SearchCandidateOrigin.Primary)], category, type);
+
+    private static ExactIdentityDecision Run(string raw, CandidateRankingContext context, ProviderSearchCandidate[] rows,
+        ExactPremiereEvidence[]? premieres = null, bool complete = true)
+        => ExactIdentityPolicy.Evaluate(new(raw), context, rows, complete, premieres: premieres);
+
+    [Fact]
+    public void QualifiedOriginalYearCanExcludeAProvenIncompatibleYearButKeepsUnknownOrNearbyRival()
+    {
+        var context = Context(SearchMediaType.Movie, UnifiedCategory.Film, 2024);
+        var selected = Row("1", SearchMediaType.Movie, 2024);
+        var distant = Row("2", SearchMediaType.Movie, 1984);
+        const string raw = "Alpha (2024).WEB.1080p";
+        var exact = Run(raw, context, [selected, distant]);
+        Assert.Equal(ExactIdentityOutcome.Admissible, exact.Outcome);
+        Assert.Equal(HomonymOutcome.Discriminated, exact.Homonyms!.Outcome);
+        Assert.Contains(exact.Homonyms.Identities, i => i.Identity == distant.Identity &&
+            i.Standing == HomonymStanding.Excluded && i.Reason == "qualified-work-year-mismatch");
+
+        foreach (var year in new int?[] { null, 2023 })
+        {
+            var withoutExclusion = Run(raw, context, [distant with { Year = year }, selected]);
+            Assert.Equal(ExactIdentityOutcome.Abstain, withoutExclusion.Outcome);
+            Assert.Equal(HomonymOutcome.Favoured, withoutExclusion.Homonyms!.Outcome);
+            Assert.Contains(withoutExclusion.Homonyms.Identities, i => i.Identity == distant.Identity && i.Standing == HomonymStanding.Plausible);
+        }
+
+        Assert.Equal(ExactIdentityOutcome.Abstain,
+            Run("Alpha sortie française 2024", context, [selected, distant]).Outcome);
+    }
+
+    [Fact]
+    public void StrongIndependentPremieresCanResolveCloseHomonymsEvenWhenScoringTies()
+    {
+        var (winner, winnerWitness) = Television("1", "30", 2024);
+        var (rival, rivalWitness) = Television("2", "31", 2023);
+        var context = Context(SearchMediaType.Series, UnifiedCategory.Serie, 2024);
+        const string raw = "Alpha (2024).WEB.1080p";
+        ExactPremiereEvidence[] premises = [new(winner.Identity, winnerWitness, 2024), new(rival.Identity, rivalWitness, 2023)];
+        var forward = Run(raw, context, [winner, rival], premises);
+        Assert.Equal(ExactIdentityOutcome.Admissible, forward.Outcome);
+        Assert.Equal(winner.Identity, forward.Identity);
+        Assert.Equal("homonym-discriminated-by-established-evidence", forward.Reason);
+        Assert.Contains(forward.Homonyms!.Identities, i => i.Identity == rival.Identity && i.Reason == "independently-verified-work-year-mismatch");
+        Assert.Equal(CandidateDecision.Ambiguous, SearchCandidateRanker.RankRaw(context, [winner, rival]).Decision);
+        var reverse = Run(raw, context, [rival, winner], premises.Reverse().ToArray());
+        Assert.Equal(JsonSerializer.Serialize(forward.Homonyms), JsonSerializer.Serialize(reverse.Homonyms));
+    }
+
+    [Fact]
+    public void HypothesisNeedsTwoScopedPremieresAndDuplicatesCannotReplaceRivalEvidence()
+    {
+        var (winner, witness) = Television("1", "30", 2024);
+        var (rival, otherWitness) = Television("2", "31", 2023);
+        var context = Context(SearchMediaType.Series, UnifiedCategory.Serie, 2024, CandidateYearEvidence.Hypothesis);
+        const string raw = "Alpha.2024.INTEGRALE.VFF.1080p.WEBRip";
+        var proof = new ExactPremiereEvidence(winner.Identity, witness, 2024);
+        var nonProof = Run(raw, context with { Queries = [context.Queries[0], context.Queries[0]] },
+            [winner, rival, winner], [proof, proof]);
+        Assert.Equal(ExactIdentityOutcome.Abstain, nonProof.Outcome);
+        Assert.Equal(HomonymOutcome.Favoured, nonProof.Homonyms!.Outcome);
+        Assert.Equal(winner.Identity, nonProof.Homonyms.Preferred);
+        Assert.Equal(2, nonProof.Homonyms.Identities.Count);
+
+        var opponent = new ExactPremiereEvidence(rival.Identity, otherWitness, 2023);
+        Assert.Equal(winner.Identity, Run(raw, context, [winner, rival], [proof, opponent]).Identity);
+        Assert.Equal(ExactIdentityOutcome.Abstain, Run(raw, context, [winner, rival],
+            [proof, opponent, opponent with { Year = 2024 }]).Outcome);
+        Assert.Equal(ExactIdentityOutcome.Abstain, Run(raw, context, [winner, rival],
+            [proof, opponent with { Witness = witness }]).Outcome);
+        var unknown = Row("3", SearchMediaType.Series);
+        var remaining = Run(raw, context, [winner, rival, unknown], [proof, opponent]);
+        Assert.Equal(ExactIdentityOutcome.Abstain, remaining.Outcome);
+        Assert.Contains(remaining.Homonyms!.Identities, i => i.Identity == rival.Identity && i.Standing == HomonymStanding.Excluded);
+        Assert.Contains(remaining.Homonyms.Identities, i => i.Identity == unknown.Identity && i.Standing == HomonymStanding.Plausible);
+    }
+
+    [Fact]
+    public void VerifiedIdentityExcludesKnownDistinctIdentityButNotAClaimInAnotherNamespace()
+    {
+        var winner = Row("1", SearchMediaType.Movie);
+        var rival = Row("2", SearchMediaType.Movie);
+        var context = Context(SearchMediaType.Movie, UnifiedCategory.Film) with { TrustedIdentityHint = winner.Identity };
+        var chosen = Run("Alpha", context, [winner, rival]);
+        Assert.Equal(winner.Identity, chosen.Identity);
+        Assert.Contains(chosen.Homonyms!.Identities, i => i.Identity == rival.Identity && i.Reason == "verified-release-identity-mismatch");
+        Assert.Equal(ExactIdentityOutcome.Abstain, Run("Alpha", context, [winner, Row("2", SearchMediaType.Movie, provider: "other")]).Outcome);
+        Assert.Equal(ExactIdentityOutcome.PreserveExisting, Run("Alpha", context with { HasManualCorrection = true }, [winner, rival]).Outcome);
+        Assert.Equal("incomplete-candidate-coverage", Run("Alpha", context, [winner, rival], complete: false).Reason);
+    }
+
+    [Fact]
+    public void SharedAliasIsNotIndependentAndSharedExternalIdentityIsNotAMerger()
+    {
+        var winner = Row("1", SearchMediaType.Movie, 2024);
+        var rival = Row("2", SearchMediaType.Movie, 2024);
+        var context = Context(SearchMediaType.Movie, UnifiedCategory.Film, 2024);
+        var tied = Run("Alpha (2024)", context, [winner, rival, winner]);
+        Assert.Equal(HomonymOutcome.Collision, tied.Homonyms!.Outcome);
+        Assert.All(tied.Homonyms.Identities, row => Assert.Equal(HomonymStanding.Plausible, row.Standing));
+
+        var imdb = new SearchIdentity("imdb", SearchMediaType.Movie, "tt1234567");
+        var linked = Run("Alpha (2024)", context with { TrustedIdentityHint = winner.Identity },
+            [winner with { KnownExternalIdentities = [imdb] }, rival with { KnownExternalIdentities = [imdb] }]);
+        Assert.Equal("conflicting-provider-records", linked.Reason);
+    }
+
+    [Fact]
+    public void GameEditionOrPlatformHasToBeKnownAndUncollectedRelationPreventsResolution()
+    {
+        var winner = Row("1", SearchMediaType.Game, provider: "igdb");
+        var rival = Row("2", SearchMediaType.Game, provider: "igdb");
+        winner = winner with { Game = new(winner.Identity, true, "deluxe", [rival.Identity]) };
+        var context = Context(SearchMediaType.Game, UnifiedCategory.JeuWindows) with { GameEdition = "deluxe" };
+        const string raw = "Alpha Deluxe Edition";
+        var wrongEdition = rival with { Game = new(rival.Identity, true, "ultimate", [winner.Identity]) };
+        var wrongPlatform = rival with { Game = new(rival.Identity, false, "deluxe", []) };
+        foreach (var incompatible in new[] { wrongEdition, wrongPlatform })
+        {
+            var selected = Run(raw, context, [winner, incompatible]);
+            Assert.Equal(winner.Identity, selected.Identity);
+            Assert.Contains(selected.Homonyms!.Identities, i => i.Identity == incompatible.Identity &&
+                i.Reason == "verified-specialized-scope-mismatch");
+        }
+        foreach (var missing in new[] { rival, rival with { Game = new(rival.Identity, true, null, []) },
+            rival with { OfficialTitles = null, Game = new(rival.Identity, true, null, []) } })
+            Assert.Equal(ExactIdentityOutcome.Abstain, Run(raw, context, [winner, missing]).Outcome);
+        var unseen = winner with { Game = winner.Game! with { RelatedIdentities = [rival.Identity with { Id = "3" }] } };
+        Assert.Equal(ExactIdentityOutcome.Abstain, Run(raw, context, [unseen, wrongEdition]).Outcome);
+    }
+
+    [Fact]
+    public void TvBroadcastDateDiscriminatesOnlyAtTheSameVerifiedEpisodeScope()
+    {
+        var winner = Row("1", SearchMediaType.Series);
+        var rival = Row("2", SearchMediaType.Series);
+        static ProviderSearchCandidate WithDate(ProviderSearchCandidate row, string date) => row with
+        {
+            Season = 2, Episode = 3,
+            Television = new(row.Identity, true, true, date, EpisodeIdentity: new(row.Identity, 9, 2, 3))
+        };
+        winner = WithDate(winner, "2024-01-03");
+        rival = WithDate(rival, "2024-02-02");
+        var context = Context(SearchMediaType.Series, UnifiedCategory.Serie) with { Season = 2, Episode = 3, AirDate = "2024-01-03" };
+        Assert.Equal(winner.Identity, Run("Alpha.S02E03", context, [winner, rival]).Identity);
+        Assert.Equal(ExactIdentityOutcome.Abstain, Run("Alpha.S02E03", context,
+            [winner, rival with { Television = rival.Television! with { SeasonExists = null, EpisodeExists = null, EpisodeIdentity = null } }]).Outcome);
+    }
+
+    private static (ProviderSearchCandidate Row, SearchIdentity Witness) Television(string id, string witnessId, int? year)
+    {
+        var row = Row(id, SearchMediaType.Series, year);
+        var witness = new SearchIdentity("tvmaze", SearchMediaType.Series, witnessId);
+        return (row with { KnownExternalIdentities = [witness],
+            Television = new(row.Identity, null, null, CorroboratingIdentity: witness) }, witness);
+    }
+}

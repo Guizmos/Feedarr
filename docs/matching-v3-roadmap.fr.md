@@ -4,7 +4,7 @@ Décision M1 sur `dev`, le 10 décembre 2026. La numérotation ci-dessous fait f
 
 ## État de la livraison
 
-M2-A à M2-E sont consolidés par la [qualification finale M2-F](matching-v3-m2-f.fr.md). Les baselines et rejeux locaux restent des pièces de vérification privées. M3 reste le prochain lot après publication de M2.
+M2-A à M2-E sont consolidés par la [qualification finale M2-F](matching-v3-m2-f.fr.md). Les baselines et rejeux locaux restent des pièces de vérification privées. M3 est implémenté et évalué hors ligne. V2 demeure la politique active. [Bilan M3](matching-v3-m3.fr.md) · [Validation hors ligne M4-A](matching-v3-m4-a.fr.md) · [Vecteur de preuves M4-B](matching-v3-m4-b.fr.md) · [Politiques par famille M4-C](matching-v3-m4-c.fr.md) · [Contradictions et hypothèses M4-D](matching-v3-m4-d.fr.md) · [Hiérarchie et homonymes M4-E](matching-v3-m4-e.fr.md) · [Plan d’enrichissement M4-F](matching-v3-m4-f.fr.md) · [Qualification et calibration M4-G](matching-v3-m4-g.fr.md)
 
 ## Architecture retenue
 

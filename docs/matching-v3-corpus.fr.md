@@ -2,6 +2,8 @@
 
 Ce catalogue fixe les cas à reprendre dans les runners existants. Les entrées minimales identifient les lignes et les preuves locales sans recopier les captures. Les attendus sont des propriétés à vérifier et restent séparés de l’entrée de décision. Les cas portant une cause inconnue peuvent servir à vérifier les diagnostics et l’abstention. Ils n’entrent pas dans un calcul de justesse.
 
+Le [rejeu M3](matching-v3-m3.fr.md) distingue les projections de pools figés, les contrôles d’exclusion isolés et les cas synthétiques.
+
 ## Cas d’identité
 
 | Cas et repère | Constat et qualification | Invariant à vérifier |
@@ -16,6 +18,8 @@ Ce catalogue fixe les cas à reprendre dans les runners existants. Les entrées 
 | Deux sur la balançoire · `37317` · film · sortie française 1963, œuvre de 1962 | Association persistée erronée confirmée vers TMDB `486310`, métadonnée de 2007. Origine et version de décision inconnues. | Écarter cet ID dans le cas documenté. Traiter séparément année originale et sortie française. Un décalage d’un an seul est insuffisant pour conclure à une erreur. |
 | Docteur · `82403` · `Docteur.2019.FRENCH.1080p.BluRay.DTS-HDMA.x264-CherryCoke.mkv` | Le rejeu M2-B donne `Docteur`, 2019 et `movie`, comme le stockage de parsing. L’association de la base locale pointe sur TMDB movie `935`, *Docteur Folamour*, date 1964-01-29. | Préserver le titre et l’année lexicalement attestés. L’association est discordante. Sa cause et sa version de publication restent inconnues. |
 | Kokoriko · `101936` · `Kokoriko.2023.VFF.1080p.WEB.EAC3.2.0.x264-MELLOWMAN` | Le rejeu M2-B donne `Kokoriko`, 2023 et `movie` sous la catégorie Spectacle, comme le stockage de parsing. L’association pointe sur TMDB movie `227640`, *Mingus in Greenwich Village*, date 2005-03-24. | Préserver le titre et l’année. La portée du spectacle et le routage sont à qualifier sans déduire leur origine de l’identité stockée. |
+
+**V (1983) · release `116003` · TMDB TV `14141`.** L’utilisateur a observé « V 1983 » comme titre nettoyé, puis a renommé la release « V » avant de choisir la fiche de 1983. Le titre brut initial complet reste inconnu. Anomalie potentielle du parsing à reproduire en M4-G avec un titre brut attesté. Le signalement est distinct du contrôle de l’association manuelle. [Bilan M4-F](matching-v3-m4-f.fr.md)
 
 Pour les cas TV et les collisions film, reprendre `rejeu-entrees.jsonl`, `rejeu-par-release.csv`, les pools disponibles dans `rejeu-cible.jsonl` et les preuves antérieures de l’audit exact. Les lignes Cash et Deux sur la balançoire se retrouvent par ID dans `automatique-identites.json`. Les labels manuels vérifiés sont dans `labels-verifies.json`. Une trace tronquée permet de contrôler le motif exposé et demeure insuffisante pour évaluer la décision sur le pool complet. Bilan M0 (artefact local `artifacts/matching-m0/bilan.md`) · Corpus exact antérieur (artefact local `artifacts/matching-v2-exact/corpus-non-regression.json`) · [Corpus de décision existant](matching-decision-corpus.md) · [Preuves locales M2-B](matching-v3-m2-b.fr.md)
 

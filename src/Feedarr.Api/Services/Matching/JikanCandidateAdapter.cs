@@ -14,6 +14,8 @@ internal sealed record JikanObservation(ProviderSearchCandidate Candidate, JsonE
 // Provider facts and bounded collection only. All identity decisions belong to the shared ranker.
 internal static class JikanCandidateAdapter
 {
+    internal const int MaximumEvidenceIdentities = 5;
+    internal const int LogicalRequestLimit = 12;
     private static readonly string[] Formats = ["TV", "Movie", "OVA", "ONA", "Special", "TV Special"];
     private static readonly Regex SeasonSuffix = new(@"(?i)\s+(?:(?<n>\d+)(?:st|nd|rd|th)\s+season|season\s+(?<n>\d+))$", RegexOptions.CultureInvariant);
     private static string QueryRaw(string raw) => Regex.Replace(raw, @"(?i)\[(?:TV|Movie|OVA|ONA|Special)\]|(?<![\p{L}\p{N}])(?:OVA|ONA)(?![\p{L}\p{N}])", " ");
@@ -41,7 +43,7 @@ internal static class JikanCandidateAdapter
         async Task<JsonElement?> Read(string path)
         {
             ct.ThrowIfCancellationRequested();
-            if (++requests > 12) throw new InvalidDataException("jikan_http_budget");
+            if (++requests > LogicalRequestLimit) throw new InvalidDataException("jikan_http_budget");
             var response = await get(path, ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
             return response;
@@ -86,7 +88,7 @@ internal static class JikanCandidateAdapter
         // Bound enrichment without silently hiding close competitors.
         var plausible = results.Where(r => SearchCandidateRanker.Rank(new(queries, UnifiedCategory.Anime, SearchMediaType.Anime), new[] { r.Candidate })
             .Candidates.Any(c => c.Contradictions.All(x => !x.IsStrong || x.Code == "parsed-year-mismatch"))).ToArray();
-        if (plausible.Length > 5) throw new InvalidDataException("jikan_evidence_budget");
+        if (plausible.Length > MaximumEvidenceIdentities) throw new InvalidDataException("jikan_evidence_budget");
         foreach (var row in plausible)
         {
             var id = row.Candidate.Identity.Id;
