@@ -12,6 +12,14 @@ internal sealed record ExactIdentityDecision(ExactIdentityOutcome Outcome, strin
 {
     [JsonIgnore]
     internal HomonymResolution? Homonyms { get; init; }
+    internal int? QueryIndex { get; init; }
+
+    internal SearchCandidate? RetainedQuery(CandidateRankingContext context, SearchIdentity? identity,
+        RankedSearchCandidate? ranked)
+    {
+        var index = Outcome == ExactIdentityOutcome.Admissible && Identity == identity ? QueryIndex : ranked?.QueryIndex;
+        return index is >= 0 && index < context.Queries.Count ? context.Queries[index.Value] : null;
+    }
 }
 
 // A premiere value observed independently for a typed, verified catalogue link.
@@ -49,7 +57,7 @@ internal static class ExactIdentityPolicy
             .OrderBy(g => g.Key.Provider, StringComparer.Ordinal).ThenBy(g => g.Key.Type)
             .ThenBy(g => g.Key.Id, StringComparer.Ordinal).ToArray();
         var rivals = new List<SearchIdentity>();
-        var candidates = new List<SearchIdentity>();
+        var candidates = new Dictionary<SearchIdentity, int>();
         var compared = new List<HomonymRival>();
         var exactFound = false;
         var externalOwners = new Dictionary<(string Provider, SearchMediaType Type, string Id), SearchIdentity>();
@@ -63,8 +71,8 @@ internal static class ExactIdentityPolicy
                 continue;
             }
             var identity = new SearchIdentity(group.Key.Provider, group.Key.Type, group.Key.Id);
-            var matches = group.SelectMany(row => queries.Where(q => OfficialExact(q.Query.Title, row))
-                .Select(q => (Row: row, q.Query, q.Index))).ToArray();
+            var matches = queries.SelectMany(q => group.Where(row => OfficialExact(q.Query.Title, row))
+                .Select(row => (Row: row, q.Query, q.Index))).ToArray();
             if (matches.Length == 0)
             {
                 if (group.Any(row => queries.Any(q => PlausibleRival(context, q.Query, row, workYear, policy))))
@@ -94,12 +102,13 @@ internal static class ExactIdentityPolicy
             }
 
             rivals.Add(identity);
-            var admissible = matches.Any(hit => Admissible(hit.Row, hit.Query, hit.Index, context, temporal, workYear, policy, premieres ?? []) &&
+            var admittedQuery = matches.Where(hit => Admissible(hit.Row, hit.Query, hit.Index, context, temporal, workYear, policy, premieres ?? []) &&
                 group.All(row => !SearchCandidateRanker.Evaluate(context, hit.Query, hit.Index, row, policy)
                     .Contradictions.Any(veto => veto.IsStrong && veto.Code is not
-                        ("title-similarity-insufficient" or "title-number-mismatch" or "title-numeric-punctuation-mismatch"))));
-            if (admissible) candidates.Add(identity);
-            compared.Add(new(identity, group.ToArray(), OwnsTitle: true, Admissible: admissible));
+                        ("title-similarity-insufficient" or "title-number-mismatch" or "title-numeric-punctuation-mismatch"))))
+                .Select(hit => (int?)hit.Index).FirstOrDefault();
+            if (admittedQuery is { } index) candidates.Add(identity, index);
+            compared.Add(new(identity, group.ToArray(), OwnsTitle: true, Admissible: admittedQuery.HasValue));
         }
 
         if (!exactFound) return new(ExactIdentityOutcome.ScoringAllowed, "no-official-exact-title");
@@ -108,11 +117,15 @@ internal static class ExactIdentityPolicy
         {
             if (homonyms is { Outcome: HomonymOutcome.Discriminated, Preferred: { } winner })
                 return new(ExactIdentityOutcome.Admissible, "homonym-discriminated-by-established-evidence",
-                    winner, rivals.AsReadOnly()) { Homonyms = homonyms };
+                    winner, rivals.AsReadOnly()) { Homonyms = homonyms, QueryIndex = candidates[winner] };
             return new(ExactIdentityOutcome.Abstain, "plausible-identity-collision", Contenders: rivals.AsReadOnly()) { Homonyms = homonyms };
         }
-        if (candidates.Count == 1) return new(ExactIdentityOutcome.Admissible, "unique-supported-exact-identity",
-            candidates[0], rivals.AsReadOnly()) { Homonyms = homonyms };
+        if (candidates.Count == 1)
+        {
+            var (winner, index) = candidates.Single();
+            return new(ExactIdentityOutcome.Admissible, "unique-supported-exact-identity",
+                winner, rivals.AsReadOnly()) { Homonyms = homonyms, QueryIndex = index };
+        }
         return new(ExactIdentityOutcome.Abstain, rivals.Count == 0 ? "exact-type-or-work-year-mismatch" :
             "exact-evidence-unresolved-or-contradicted", Contenders: rivals.AsReadOnly()) { Homonyms = homonyms };
     }

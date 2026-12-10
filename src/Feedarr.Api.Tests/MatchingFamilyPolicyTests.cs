@@ -70,6 +70,94 @@ public sealed class MatchingFamilyPolicyTests
     }
 
     [Fact]
+    public void RejectedEpisodeSubjectDoesNotInvalidateTheProgrammeTitle()
+    {
+        const string raw = "Alpha.-.The.Mysterious.Disappearance.S02E03.VOF.1080p.HDTV.H264";
+        var context = new CandidateRankingContext([
+            new("Alpha The Mysterious Disappearance", null, CandidateYearEvidence.None, SearchCandidateOrigin.Primary),
+            new("Alpha", null, CandidateYearEvidence.None, SearchCandidateOrigin.ProgrammeTitleHypothesis)
+        ], UnifiedCategory.Emission, SearchMediaType.Series, Season: 2, Episode: 3);
+        var show = Candidate("tmdb", SearchMediaType.Series, true);
+        show = show with { Season = 2, Episode = 3, Television = new(show.Identity, true, true) };
+        var unrelated = new ProviderSearchCandidate(show.Identity with { Id = "2" }, "Unrelated");
+        foreach (var rows in new[] { new[] { show, unrelated }, new[] { unrelated, show } })
+        {
+            var title = new TitleInterpretation(raw);
+            var vector = new MatchingEvidenceVector();
+            vector.RecordInput(title, context, complete: true);
+            var ranked = SearchCandidateRanker.RankRaw(context, rows, evidence: vector);
+            var exact = ExactIdentityPolicy.Evaluate(title, context, rows, complete: true);
+            vector.RecordOutcome(ranked, exact, null);
+            var evidence = vector.Read();
+
+            Assert.Equal(1, ranked.Candidates.First(c => c.Identity == show.Identity).QueryIndex);
+            Assert.Equal(ExactIdentityOutcome.Admissible, exact.Outcome);
+            Assert.Equal(1, exact.QueryIndex);
+            foreach (var policy in new[] { exact, new ExactIdentityDecision(ExactIdentityOutcome.ScoringAllowed, "exercise-scoring-proposal") })
+            {
+                var family = MatchingFamilyPolicy.Decide(title, context, ranked, policy, evidence);
+                Assert.Equal(CandidateDecision.Accept, family.Decision);
+                Assert.Equal(show.Identity, family.Identity);
+
+                var findings = MatchingContradictionPolicy.Qualify(title, context, ranked, policy, family, evidence);
+                Assert.Contains(findings, f => f.Identity == show.Identity && f.Query == context.Queries[0] &&
+                    f.Reason == "title-similarity-insufficient" && !f.Binding);
+            }
+            Assert.Contains(evidence, e => e.Identity == show.Identity && e.Provenance == "ranker-title-comparison" &&
+                e.Query == context.Queries[0] && e.State == EvidenceState.Contradictory);
+            Assert.Single(evidence, e => e.Identity == show.Identity && e.Provenance == "television-verified-episode" &&
+                e.Query is null && e.State == EvidenceState.Concordant);
+
+            var conflicting = Compare(raw, context, [.. rows, show with { Episode = 4 }]);
+            Assert.Equal("conflicting-provider-records", conflicting.Family.Reason);
+        }
+    }
+
+    [Fact]
+    public void ExactQueryCanDifferFromRankingQueryWithoutDiscardingIntrinsicVetos()
+    {
+        const string raw = "Alpha.S02E03.WEB.1080p";
+        var context = new CandidateRankingContext([
+            new("Alpha", null, CandidateYearEvidence.None, SearchCandidateOrigin.Primary),
+            new("Alpha", 2024, CandidateYearEvidence.Parsed, SearchCandidateOrigin.Primary)
+        ], UnifiedCategory.Serie, SearchMediaType.Series, Season: 2, Episode: 3);
+        var show = Candidate("tmdb", SearchMediaType.Series, true, 2024);
+        show = show with { Season = 2, Episode = 3, Television = new(show.Identity, true, true) };
+        var title = new TitleInterpretation(raw);
+        var vector = new MatchingEvidenceVector();
+        vector.RecordInput(title, context, complete: true);
+        var ranking = SearchCandidateRanker.RankRaw(context, [show], evidence: vector);
+        var exact = ExactIdentityPolicy.Evaluate(title, context, [show], complete: true);
+        var winner = Assert.Single(ranking.Candidates);
+        Assert.Equal(1, winner.QueryIndex);
+        Assert.Equal(ExactIdentityOutcome.Admissible, exact.Outcome);
+        Assert.Equal(0, exact.QueryIndex);
+
+        FamilyDecision WithRankerVeto(string code) => MatchingFamilyPolicy.Decide(title, context,
+            ranking with { Candidates = [winner with { Contradictions = [new(code, true)] }] }, exact, vector.Read());
+        // A natural ranker output prefers a non-rejected query. Independently
+        // exercise the family guard with a projected veto on the other query.
+        Assert.Equal(CandidateDecision.Accept, WithRankerVeto("parsed-year-mismatch").Decision);
+        Assert.Equal("family-ranking-veto-contradictory", WithRankerVeto("conflicting-provider-records").Reason);
+    }
+
+    [Fact]
+    public void DiscardedYearComparisonDoesNotInvalidateTheSelectedWorkYear()
+    {
+        var context = Context(UnifiedCategory.Film, SearchMediaType.Movie, 2024);
+        var selected = context.Queries[0];
+        context = context with { Queries = [selected with { Year = 2010 }, selected] };
+        var movie = Candidate("tmdb", SearchMediaType.Movie, true, 2024);
+
+        var result = Compare("Alpha (2024).WEB.1080p", context, [movie]);
+
+        Assert.Equal(1, result.Exact.QueryIndex);
+        Assert.Equal(CandidateDecision.Accept, result.Family.Decision);
+        Assert.Contains(result.Family.Checks, c => c.Requirement == "original-year-or-release-identity" &&
+            c.State == FamilyCheckState.Satisfied);
+    }
+
+    [Fact]
     public void CapturedRouteCanSequesterAVideoProposal()
     {
         var context = Context(UnifiedCategory.Spectacle, SearchMediaType.Movie, 2024);

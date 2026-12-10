@@ -69,7 +69,8 @@ internal static class AdaptiveEnrichmentPlanner
             var id = group.Key;
             var rows = group.ToArray();
             var assessed = ranking.Candidates.FirstOrDefault(c => c.Identity == id);
-            var facts = evidence.Where(e => e.Identity == id).ToArray();
+            var query = exact.RetainedQuery(context, id, assessed);
+            var facts = evidence.Where(e => e.Identity == id && e.AppliesTo(query)).ToArray();
             if (excludedByExact.Contains(id) || id.MediaType != context.ExpectedMediaType ||
                 assessed?.Contradictions.Any(veto => Definitive(veto, id, facts)) == true ||
                 facts.Any(f => f.Provenance is "television-verified-season" or "television-verified-episode" &&

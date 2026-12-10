@@ -17,7 +17,11 @@ internal enum EvidenceReliability { Unestablished, Hypothetical, Observed, Quali
 // from one catalogue record, even when aliases and queries differ.
 internal sealed record EvidenceSource(string Channel, SearchIdentity? Record = null);
 internal sealed record MatchingEvidence(EvidenceDimension Dimension, string Scope, SearchIdentity? Identity,
-    EvidenceSource Source, string Provenance, EvidenceState State, EvidenceReliability Reliability, JsonElement Value);
+    EvidenceSource Source, string Provenance, EvidenceState State, EvidenceReliability Reliability, JsonElement Value,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SearchCandidate? Query = null)
+{
+    internal bool AppliesTo(SearchCandidate? retained) => Query is null || Query == retained;
+}
 
 // One collector per offline evaluation. It records facts before score projection
 // and keeps diagnostics outside the ranking result and the V2 wire shapes.
@@ -85,9 +89,9 @@ internal sealed class MatchingEvidenceVector
         EvidenceState Compared(object? value, bool agrees, bool contradicts) => contradicts ? EvidenceState.Contradictory :
             value is null ? EvidenceState.Absent : agrees ? EvidenceState.Concordant : EvidenceState.Observed;
         void Fact(EvidenceDimension dimension, string scope, string provenance, object? value,
-            bool agrees = false, bool contradicts = false, EvidenceReliability reliability = EvidenceReliability.Observed)
+            bool agrees = false, bool contradicts = false, EvidenceReliability reliability = EvidenceReliability.Observed, SearchCandidate? comparedQuery = null)
             => Add(dimension, scope, identity, catalogue, provenance, Compared(value, agrees, contradicts),
-                value is null ? EvidenceReliability.Unestablished : reliability, value);
+                value is null ? EvidenceReliability.Unestablished : reliability, value, comparedQuery);
 
         Fact(EvidenceDimension.Identity, "work", "candidate-identity", identity,
             Has("trusted-identity-agrees"), Contradicts("invalid-provider-identity") || Contradicts("trusted-identity-mismatch"));
@@ -102,14 +106,14 @@ internal sealed class MatchingEvidenceVector
         Add(EvidenceDimension.Similarity, "work-title", identity, catalogue, "ranker-title-comparison",
             string.IsNullOrEmpty(matchedTitle) ? EvidenceState.NotEvaluable : Compared(similarity, similarity == 1, Contradicts("title-similarity-insufficient")),
             EvidenceReliability.Qualified, new { query.Title, query.Origin, Matched = matchedTitle, Similarity = similarity,
-                Official = official?.Source, Compound = compound });
+                Official = official?.Source, Compound = compound }, query);
         var yearContradiction = Contradicts("parsed-year-mismatch") || Contradicts("confirmed-year-mismatch") ||
             Contradicts("invalid-provider-year") || Contradicts("hypothesis-year-disagrees");
         var yearState = yearContradiction ? EvidenceState.Contradictory : row.Year is null ? EvidenceState.Absent :
             hypothesis ? EvidenceState.NotEvaluable : Has("year-agrees") || Has("parsed-year-nearby") ? EvidenceState.Concordant : EvidenceState.Observed;
         Add(EvidenceDimension.Temporal, "work-year", identity, catalogue, "candidate-year-comparison", yearState,
             row.Year is null ? EvidenceReliability.Unestablished : hypothesis ? EvidenceReliability.Hypothetical : EvidenceReliability.Observed,
-            new { Candidate = row.Year, Requested = comparisonYear, query.YearEvidence, Hypothesis = hypothesis });
+            new { Candidate = row.Year, Requested = comparisonYear, query.YearEvidence, Hypothesis = hypothesis }, query);
 
         var crossLink = Has("verified-cross-provider-tv-identity") ? row.Television?.CorroboratingIdentity : null;
         var links = row.KnownExternalIdentities ?? [];
@@ -136,7 +140,7 @@ internal sealed class MatchingEvidenceVector
             Fact(EvidenceDimension.Structure, "network", "television-network",
                 new { Requested = query.ScopeSuffix, Observed = row.Television?.Identity == row.Identity ?
                     row.Television.NetworkNames?.Distinct().Order(StringComparer.Ordinal).ToArray() : null },
-                Has("verified-broadcast-network-suffix"), reliability: EvidenceReliability.Qualified);
+                Has("verified-broadcast-network-suffix"), reliability: EvidenceReliability.Qualified, comparedQuery: query);
         if (context.RssEvidence is { } rss)
             Add(EvidenceDimension.Corroboration, "work-identity", identity, new("indexer"), "rss-id-and-synopsis",
                 rss.ConflictingClaims ? EvidenceState.Contradictory :
@@ -147,12 +151,12 @@ internal sealed class MatchingEvidenceVector
             Add(EvidenceDimension.Corroboration, "work-identity", identity, new("indexer"), "rss-id-and-synopsis",
                 EvidenceState.Absent, EvidenceReliability.Unestablished, null);
 
-        RecordSpecialized(context, row, identity, catalogue, positive, contradictions);
+        RecordSpecialized(context, query, row, identity, catalogue, positive, contradictions);
         foreach (var contradiction in contradictions)
-            RecordContradiction(identity, contradiction);
+            RecordContradiction(identity, contradiction, DependsOnQuery(contradiction.Code, context) ? query : null);
     }
 
-    private void RecordSpecialized(CandidateRankingContext context, ProviderSearchCandidate row, SearchIdentity identity,
+    private void RecordSpecialized(CandidateRankingContext context, SearchCandidate query, ProviderSearchCandidate row, SearchIdentity identity,
         EvidenceSource catalogue, List<string> positive, List<CandidateContradiction> contradictions)
     {
         void Detail(EvidenceDimension dimension, string scope, string provenance, object? observed, object? requested,
@@ -166,7 +170,9 @@ internal sealed class MatchingEvidenceVector
             Add(dimension, scope, identity, catalogue, provenance, state, observed is null ? EvidenceReliability.Unestablished :
                 verified && dimension is EvidenceDimension.Platform or EvidenceDimension.Enrichment or EvidenceDimension.Identity ?
                     EvidenceReliability.Verified : agrees ? EvidenceReliability.Qualified : EvidenceReliability.Observed,
-                new { Observed = observed, Requested = requested });
+                new { Observed = observed, Requested = requested },
+                issueCodes.Any(code => DependsOnQuery(code, context))
+                    ? query : null);
         }
 
         if (context.ExpectedMediaType is SearchMediaType.Series or SearchMediaType.Anime)
@@ -294,16 +300,26 @@ internal sealed class MatchingEvidenceVector
             "exact-policy", exact.Identity, new("policy"), "exact-outcome", state, EvidenceReliability.Qualified, exact);
     }
 
-    private void RecordContradiction(SearchIdentity identity, CandidateContradiction contradiction)
+    internal static bool DependsOnQuery(string code, CandidateRankingContext context) => code is
+        "title-similarity-insufficient" or "title-number-mismatch" or "title-numeric-punctuation-mismatch" or
+        "empty-query-title" or "non-exact-title-needs-independent-evidence" or "numeric-title-needs-independent-identity" or
+        "trailing-year-needs-independent-evidence" or "programme-subject-needs-episode-evidence" or "broadcast-suffix-unverified" or
+        "invalid-query-year" or "query-year-evidence-missing" or "parsed-year-mismatch" or "hypothesis-year-disagrees" or
+        "hypothesis-needs-independent-evidence" ||
+        code == "provider-year-unavailable" && context.ConfirmedYear is null ||
+        code is "game-edition-mismatch" or "game-related-editions-unresolved" &&
+            context.GameEdition is null && context.ConfirmedYear is null;
+
+    private void RecordContradiction(SearchIdentity identity, CandidateContradiction contradiction, SearchCandidate? query = null)
         => Add(EvidenceDimension.Contradiction, "ranking-context", identity, new("evaluation"), "ranker-check",
             contradiction.IsStrong ? EvidenceState.Contradictory : EvidenceState.NotEvaluable,
-            EvidenceReliability.Qualified, contradiction);
+            EvidenceReliability.Qualified, contradiction, query);
 
     private void Add(EvidenceDimension dimension, string scope, SearchIdentity? identity, EvidenceSource source,
-        string provenance, EvidenceState state, EvidenceReliability reliability, object? value)
+        string provenance, EvidenceState state, EvidenceReliability reliability, object? value, SearchCandidate? query = null)
     {
         var observation = new MatchingEvidence(dimension, scope, identity, source, provenance, state, reliability,
-            JsonSerializer.SerializeToElement(value, Serialization));
+            JsonSerializer.SerializeToElement(value, Serialization), query);
         _observations.TryAdd(JsonSerializer.Serialize(observation, Serialization), observation);
     }
 

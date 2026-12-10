@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Feedarr.Api.Services.Titles;
 
 namespace Feedarr.Api.Services.Matching;
@@ -8,7 +9,8 @@ internal enum ContradictionGrade { Missing, Uncertain, Explained, Significant, V
 
 internal sealed record QualifiedContradiction(ContradictionGrade Grade, string Reason,
     EvidenceDimension Dimension, string Scope, SearchIdentity? Identity, EvidenceSource Source,
-    string Provenance, EvidenceReliability Reliability, JsonElement Value, bool Binding = false);
+    string Provenance, EvidenceReliability Reliability, JsonElement Value, bool Binding = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SearchCandidate? Query = null);
 
 // An offline reading of the same observations. It preserves inherited vetos;
 // neither an explanation nor an independent witness adjusts a numeric score.
@@ -33,8 +35,11 @@ internal static class MatchingContradictionPolicy
             {
                 var code = Field(fact.Value, "Code").GetString()!;
                 var strong = Field(fact.Value, "IsStrong").ValueKind == JsonValueKind.True;
-                var binding = strong && ranking.Candidates.Any(c => c.Identity == fact.Identity &&
-                    c.Contradictions.Any(x => x.IsStrong && x.Code == code));
+                var ranked = ranking.Candidates.FirstOrDefault(c => c.Identity == fact.Identity);
+                var binding = strong && fact.AppliesTo(exact.RetainedQuery(context, fact.Identity, ranked)) &&
+                    (ranked?.Contradictions.Any(x => x.IsStrong && x.Code == code) == true ||
+                        exact.Outcome == ExactIdentityOutcome.Admissible && exact.Identity == fact.Identity &&
+                        exact.QueryIndex != ranked?.QueryIndex);
                 result.Add(FromFact(fact, RankerGrade(code, strong), code, binding,
                     RankerDimension(code), RankerScope(code)));
                 continue;
@@ -76,7 +81,8 @@ internal static class MatchingContradictionPolicy
             };
             if (grade is null) continue;
             var subject = exact.Identity ?? ranking.SelectedIdentity;
-            var matched = evidence.FirstOrDefault(e => e.Identity == subject && check.Provenance.Contains(e.Provenance) &&
+            var retained = exact.RetainedQuery(context, subject, ranking.Candidates.FirstOrDefault(c => c.Identity == subject));
+            var matched = evidence.FirstOrDefault(e => e.Identity == subject && e.AppliesTo(retained) && check.Provenance.Contains(e.Provenance) &&
                 MatchesCheck(e.State, check.State));
             if (matched is not null)
                 result.Add(FromFact(matched, grade.Value, check.Requirement, family.Decision != CandidateDecision.Accept &&
@@ -164,7 +170,7 @@ internal static class MatchingContradictionPolicy
     private static QualifiedContradiction FromFact(MatchingEvidence fact, ContradictionGrade grade, string reason,
         bool binding = false, EvidenceDimension? dimension = null, string? scope = null) =>
         new(grade, reason, dimension ?? fact.Dimension, scope ?? fact.Scope, fact.Identity, fact.Source,
-            fact.Provenance, fact.Reliability, fact.Value, binding);
+            fact.Provenance, fact.Reliability, fact.Value, binding, fact.Query);
     private static JsonElement Field(JsonElement value, string name) =>
         value.ValueKind == JsonValueKind.Object && value.TryGetProperty(name, out var field) ? field : default;
     private static int? Number(JsonElement value) =>

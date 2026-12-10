@@ -67,6 +67,21 @@ public sealed class MatchingEvidenceVectorTests
     }
 
     [Fact]
+    public void DatedRemakeEvidenceIsQueryScopedOnBothSidesOfTheEditionCheck()
+    {
+        var id = new SearchIdentity("igdb", SearchMediaType.Game, "1");
+        var dated = Query(2024, CandidateYearEvidence.Parsed);
+        var undated = Query();
+        var context = new CandidateRankingContext([undated, dated], UnifiedCategory.JeuWindows, SearchMediaType.Game);
+        var remake = new ProviderSearchCandidate(id, "Alpha", 2024, Game: new(id, true, "remake", []));
+        var evidence = Evaluate("Alpha", context, [remake]).Read();
+        var edition = evidence.Where(e => e.Provenance == "game-evidence-edition").ToArray();
+        Assert.Equal(EvidenceState.Contradictory, Assert.Single(edition, e => e.Query == undated).State);
+        Assert.Equal(EvidenceState.Observed, Assert.Single(edition, e => e.Query == dated).State);
+        Assert.Null(Assert.Single(evidence, e => e.Provenance == "game-evidence-pc").Query);
+    }
+
+    [Fact]
     public void HypotheticalYearAndVerifiedExternalLinkCarryDifferentScopeAndReliability()
     {
         var id = new SearchIdentity("tmdb", SearchMediaType.Series, "1");

@@ -26,12 +26,17 @@ internal static class MatchingFamilyPolicy
         if (identity is null)
             return new(scope, ranking.Decision, null, ranking.Reasons.FirstOrDefault() ?? "no-scoring-proposal", []);
 
-        var assessment = new Assessment(evidence, identity);
+        var ranked = ranking.Candidates.FirstOrDefault(c => c.Identity == identity);
+        var query = exact.RetainedQuery(context, identity, ranked);
+        var assessment = new Assessment(evidence, identity, query);
         assessment.Check("complete-pool", "coverage-attestation", e => Concordant(e, EvidenceReliability.Qualified));
         assessment.Check("typed-canonical-identity", "candidate-type", e => Concordant(e, EvidenceReliability.Observed));
-        var ranked = ranking.Candidates.FirstOrDefault(c => c.Identity == identity);
-        assessment.Require("ranking-veto", ranked?.Contradictions.Any(veto => veto.IsStrong) == true
-            ? FamilyCheckState.Contradictory : FamilyCheckState.Satisfied, "ranker-check");
+        var exactUsesDifferentQuery = exact.Outcome == ExactIdentityOutcome.Admissible && exact.QueryIndex != ranked?.QueryIndex;
+        var veto = ranked?.Contradictions.Any(v => v.IsStrong &&
+            (!exactUsesDifferentQuery || !MatchingEvidenceVector.DependsOnQuery(v.Code, context))) == true ||
+            exactUsesDifferentQuery && evidence.Any(e => e.Identity == identity && e.Provenance == "ranker-check" &&
+                e.AppliesTo(query) && e.State == EvidenceState.Contradictory);
+        assessment.Require("ranking-veto", veto ? FamilyCheckState.Contradictory : FamilyCheckState.Satisfied, "ranker-check");
         if (routing is not null && identity.MediaType is SearchMediaType.Movie or SearchMediaType.Series)
         {
             var expectedRoute = identity.MediaType == SearchMediaType.Movie ? "movie" : "tv";
@@ -177,7 +182,7 @@ internal static class MatchingFamilyPolicy
         value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var number) ? number : null;
     private static bool True(JsonElement value, string name) => Field(value, name).ValueKind == JsonValueKind.True;
 
-    private sealed class Assessment(IReadOnlyList<MatchingEvidence> facts, SearchIdentity identity)
+    private sealed class Assessment(IReadOnlyList<MatchingEvidence> facts, SearchIdentity identity, SearchCandidate? query)
     {
         internal List<FamilyCheck> Checks { get; } = new();
         internal bool VerifiedReleaseIdentity =>
@@ -192,7 +197,7 @@ internal static class MatchingFamilyPolicy
 
         internal FamilyCheckState State(string provenance, Func<MatchingEvidence, bool> satisfies)
         {
-            var relevant = facts.Where(e => e.Provenance == provenance &&
+            var relevant = facts.Where(e => e.Provenance == provenance && e.AppliesTo(query) &&
                 (e.Identity == identity || e.Identity is null && e.Dimension == EvidenceDimension.Coverage)).ToArray();
             if (relevant.Any(e => e.State == EvidenceState.Contradictory)) return FamilyCheckState.Contradictory;
             if (relevant.Any(satisfies)) return FamilyCheckState.Satisfied;
