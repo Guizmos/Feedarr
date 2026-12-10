@@ -218,7 +218,7 @@ def parser_source_hash(source_root=ROOT):
                    for path in sorted(paths)})
 
 
-def run_parser(corpus_path, iterations, warmup, source_root=ROOT):
+def run_parser(corpus_path, iterations, warmup, source_root=ROOT, *, temporal=False):
     source_root = Path(source_root).resolve(strict=True)
     if ';' in str(source_root) or '%' in str(source_root):
         raise ValueError("unsupported_source_path")
@@ -237,7 +237,8 @@ def run_parser(corpus_path, iterations, warmup, source_root=ROOT):
             if result.returncode:
                 raise ValueError("offline_runner_build_failed")
         result = subprocess.run(["dotnet", str(build / "bin/Runner.dll"),
-                                 str(Path(corpus_path).resolve()), str(iterations), str(warmup)],
+                                 str(Path(corpus_path).resolve()), str(iterations), str(warmup),
+                                 *(["--temporal"] if temporal else [])],
                                 capture_output=True, timeout=300)
     if result.returncode or source_hash != parser_source_hash(source_root):
         raise ValueError("runner_failed_or_sources_changed")

@@ -34,7 +34,7 @@ public sealed partial class TitleParser
         var subject = parsed.TitleClean[(split + 3)..].Trim();
         // A separator alone can be part of the official programme title.
         if (!Regex.IsMatch(subject, @"(?i)^(?:affaire|reportage|sujet|episode|épisode)\b")) return;
-        parsed.EpisodeSubject = subject;
+        parsed.EpisodeSubject = parsed.BroadcastQuerySubject = subject;
         parsed.TitleClean = parsed.TitleClean[..split].Trim();
         parsed.BroadcastYear = parsed.AirDate is { Length: >= 4 } date ? int.Parse(date[..4]) : parsed.Year;
         parsed.Year = null;

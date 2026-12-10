@@ -242,11 +242,11 @@ public sealed class TitleParserSuffixSequenceTests
     [InlineData("Team_One.DuO.aVi", "Team_One.DuO")]
     [InlineData("Team-One.FR", "Team-One.FR")]
     [InlineData("Team.mkv.FRENCH", "Team.mkv.FRENCH")]
-    [InlineData("Team.mkv.mkv", "Team.mkv")]
+    [InlineData("Team.mkv.mkv", "Team")]
     [InlineData("Team.2026", "Team.2026")]
     [InlineData("Team.mkv2", "Team.mkv2")]
     [InlineData("x265.mkv", null)]
-    public void Parse_VideoGroupRemovesOnlyValidatedFinalContainerExtension(string signature, string? expected)
+    public void Parse_VideoGroupRemovesOnlyTerminalContainerExtensions(string signature, string? expected)
     {
         var parsed = new TitleParser().Parse($"Film.2020.1080p.WEB-DL.x264-{signature}", UnifiedCategory.Film);
 

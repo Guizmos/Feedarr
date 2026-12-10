@@ -34,7 +34,7 @@ public sealed partial class TitleParser
                         rules.Add((pattern.GroupNumberFromName(group), "video", value));
                 }
                 foreach (var kind in game ? new[] { "version", "build", "naked", "platform", "language", "scene", "edition", "distribution", "metadata" }
-                             : new[] { "resolution", "video", "flag", "service", "language" })
+                             : new[] { "resolution", "light", "video", "flag", "service", "language" })
                     rules.Add((pattern.GroupNumberFromName(kind), kind, null));
                 Rules = rules.ToArray();
             }
@@ -47,9 +47,10 @@ public sealed partial class TitleParser
                 .Concat(Codecs.Select((x, i) => $"(?<codec{i}>{x.rx})"))
                 .Concat(new[]
                 {
+                    @"(?<light>(?i)\b(?:4K|\d{3,4}[pi])[ ._-]*LIGHT\b)",
                     $"(?<resolution>{RxRes})",
                     @"(?<video>(?i)\b(?:\d{3,4}[pi]|(?<web>WEB)|(?<xvid>XVID)|(?<divx>DIVX)|DTS(?:[ .-]?(?:HDHRA|HD|X|MA))*|E[ .-]?AC[ .-]?3|AC-3|EAC3|AAC(?:[ .]?\d[ .]\d)?|DDP?\d?|TRUEHD|ATMOS|FLAC|OPUS|MP3|MPEG[ .]+AUDIO|(?<hdrip>HDRIP)|PROPER)\b)",
-                    @"(?<flag>(?i)\b(?:SD|SDR|AD|PCM|BD|LC|NVENC|FULL|UHD|HYBRID|CUSTOM|EXTENDED|REMASTERED|RESTORED|HDR10PLUS|HDR10P|HDR(?:10\+?)?|DV|DOVI|P7|DOLBY[ .]+VISION|4KLIGHT|HDLIGHT(?:DD\d)?|\d{1,2}[ .]*bits?|[2571][ .][01]|\dch|3D|SBS|HSBS|REMUX|PAL|NTSC|SECAM|MKV|MP4|AVI|MULTIPLE[ .]+SUBTITLES?)\b)",
+                    @"(?<flag>(?i)\b(?:SD|SDR|AD|PCM|BD|LC|NVENC|FULL|UHD|HYBRID|CUSTOM|EXTENDED|REMASTERED|RESTORED|HDR10PLUS|HDR10P|HDR(?:10\+?)?|DV|DOVI|P7|DOLBY[ .]+VISION|HDLIGHT(?:DD\d)?|\d{1,2}[ .]*bits?|[2571][ .][01]|\dch|3D|SBS|HSBS|REMUX|PAL|NTSC|SECAM|MKV|MP4|AVI|MULTIPLE[ .]+SUBTITLES?)\b)",
                     @"(?<service>(?i)\b(?:AMZN|DSNP|M6P|TF1P|ADN|CR|ATV|NF|CNLP|PAPR|IT|TVING|FTV|HMAX|MUBI|DISNEY)\b)",
                     @"(?<language>(?i)\b(?:MULTI\d*|DUAL|VFF|VFQ|VFI|VF\d*|VOSTFR|VOST|VOF|TRUEFRENCH|SUBFRENCH|FRENCH|ENGLISH|ENG|FR|EN|VO)\b)"
                 })), RegexOptions.Compiled), false));
@@ -262,7 +263,7 @@ public sealed partial class TitleParser
                     // Leave languages to TrimVideoSuffix: it tracks their removal as
                     // evidence for the existing edition/pack cleanup rules.
                     if (token.Kind == "language") break;
-                    if (token.Kind is "flag" or "service" or "distribution")
+                    if (token.Kind is "flag" or "light" or "service" or "distribution")
                     {
                         var yearBefore = Regex.IsMatch(raw[..token.Start].TrimEnd(' ', '.', '_'), @"\b(?:19|20)\d{2}$");
                         if (!rich && !yearBefore) break;
@@ -406,9 +407,50 @@ public sealed partial class TitleParser
                 codec = legacyCodec ?? codec;
             }
             var gameResolution = game ? RxRes.Match(raw) : Match.Empty;
+            var videoResolution = ResolveVideoResolution(raw, suffix, resolution, source, codec);
             return new(boundary, codec == "VC-1" || suffix.Any(t => t.RichVideo),
-                gameResolution.Success ? NormalizeResolution(gameResolution.Value) : resolution is null ? null : NormalizeResolution(resolution.Value), source, codec,
+                gameResolution.Success ? NormalizeResolution(gameResolution.Value) : videoResolution, source, codec,
                 ExtractSequenceGroup(original, category, boundary < raw.Length));
+        }
+
+        private static string? ResolveVideoResolution(string raw, List<SuffixToken> suffix,
+            SuffixToken? explicitResolution, string? source, string? codec)
+        {
+            if (explicitResolution is not null)
+            {
+                var value = NormalizeResolution(explicitResolution.Value);
+                var conflicting = suffix.Any(t => (t.Kind == "resolution" || t.NumericVideoResolution) &&
+                    NormalizeResolution(t.Value) != value && HasConnectedVideoAnchor(raw, suffix, t));
+                return conflicting ? null : value;
+            }
+            // An announced light encode only supplies dimensions inside a
+            // corroborated source/codec chain. A standalone HDLight is a flag.
+            if (source is null || codec is null) return null;
+            var light = suffix.Where(t => t.Kind == "light" && HasConnectedVideoAnchor(raw, suffix, t))
+                .Select(t => NormalizeResolution(t.Value[..^5].TrimEnd(' ', '.', '_', '-')))
+                .Distinct().ToArray();
+            return light.Length == 1 ? light[0] : null;
+        }
+
+        private static bool HasConnectedVideoAnchor(string raw, List<SuffixToken> suffix, SuffixToken light)
+        {
+            var index = suffix.IndexOf(light);
+            return Connected(-1) || Connected(1);
+
+            bool Connected(int direction)
+            {
+                var previous = light;
+                for (var i = index + direction; i >= 0 && i < suffix.Count; i += direction)
+                {
+                    var next = suffix[i];
+                    var start = direction < 0 ? next.End : previous.End;
+                    var end = direction < 0 ? previous.Start : next.Start;
+                    if (end < start || !TokenGap(raw[start..end])) return false;
+                    if (next.Kind is "source" or "codec" || IsWebSource(next)) return true;
+                    previous = next;
+                }
+                return false;
+            }
         }
 
         private static bool HasConnectedFullDisc(string raw, List<SuffixToken> suffix, int resolutionEnd, int codecStart)
@@ -501,8 +543,16 @@ public sealed partial class TitleParser
                     continue;
                 if (category == UnifiedCategory.JeuWindows && ReadSuffixTokens(group, true)
                     .Any(t => t.Kind is "version" or "build" || (t.Kind == "platform" && t.End < group.Length))) continue;
-                var withoutExtension = Regex.Replace(group, @"(?i)\.(?:mkv|mp4|avi)$", "");
-                if (category != UnifiedCategory.JeuWindows && ReadSuffixTokens(withoutExtension, false).Any(t => t.Anchor)) continue;
+                var withoutExtension = Regex.Replace(group, @"(?i)(?:\.(?:mkv|mp4|avi))+$", "");
+                if (category != UnifiedCategory.JeuWindows)
+                {
+                    if (ReadSuffixTokens(withoutExtension, false).Any(t => t.Anchor)) continue;
+                    var repeatedFormat = Regex.Match(withoutExtension, @"(?i)^(?<res>\d{3,4}[pi])(?<codec>[xh]26[45])$");
+                    if (repeatedFormat.Success && previous?.Kind == "codec" &&
+                        previous.Value.Equals(repeatedFormat.Groups["codec"].Value, StringComparison.OrdinalIgnoreCase) &&
+                        originalTokens.Any(t => t.End <= previous.Start && (t.Kind == "resolution" || t.NumericVideoResolution) &&
+                            t.Value.Equals(repeatedFormat.Groups["res"].Value, StringComparison.OrdinalIgnoreCase))) return null;
+                }
                 if (hasSuffix || category == UnifiedCategory.JeuWindows)
                     return category == UnifiedCategory.JeuWindows ? group : withoutExtension;
             }

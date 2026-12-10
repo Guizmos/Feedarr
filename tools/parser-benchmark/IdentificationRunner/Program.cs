@@ -21,9 +21,7 @@ if (document.RootElement.TryGetProperty("captureComparison", out var captures))
 }
 var entries = document.RootElement.GetProperty("corpus").GetProperty("entries").EnumerateArray().ToArray();
 var recorded = document.RootElement.TryGetProperty("responses", out var responses) ? responses : default;
-var parser = new TitleParser();
-
-async Task<object> Replay(JsonElement entry)
+object Replay(JsonElement entry)
 {
     var id = entry.GetProperty("id").GetString()!;
     var category = Enum.Parse<UnifiedCategory>(entry.GetProperty("category").GetString()!);
@@ -35,9 +33,10 @@ async Task<object> Replay(JsonElement entry)
         (entry.TryGetProperty("manualTitle", out var mt) && mt.GetBoolean());
     var stored = entry.GetProperty("stored");
     var raw = entry.GetProperty("raw").GetString()!;
-    var parsed = parser.Parse(raw, category);
-    var proposals = SearchCandidateGenerator.Generate(new(raw, category, hasStoredId, manual));
-    var shadow = SearchCandidateGenerator.Generate(new(raw, category)); // Diagnostics only, never eligible for applying an identity.
+    var interpretation = new TitleInterpretation(raw);
+    var parsed = interpretation.Read(category).Parsed;
+    var proposals = SearchCandidateGenerator.Generate(new(raw, category, hasStoredId, manual), interpretation);
+    var shadow = SearchCandidateGenerator.Generate(new(raw, category), interpretation); // Diagnostics only, never eligible for applying an identity.
     var media = UnifiedCategoryMappings.ToMediaType(category);
     if (media == "unknown" && stored.TryGetProperty("MediaType", out var sm) && sm.ValueKind == JsonValueKind.String) media = sm.GetString()!;
     if (category == UnifiedCategory.Emission) media = "series";
@@ -47,26 +46,10 @@ async Task<object> Replay(JsonElement entry)
         IsLocked: hasStoredId, HasManualCorrection: manual);
     string? storedTitle = stored.TryGetProperty("TitleClean", out var st) && st.ValueKind == JsonValueKind.String ? st.GetString() : null;
     int? storedYear = stored.TryGetProperty("Year", out var sy) && sy.ValueKind == JsonValueKind.Number ? sy.GetInt32() : null;
-    int? StoredNumber(string name) => stored.TryGetProperty(name, out var x) && x.ValueKind == JsonValueKind.Number ? x.GetInt32() : null;
-    var historicalTitle = string.IsNullOrWhiteSpace(storedTitle) ? "" : HistoricalAdapter.CleanStoredTitle(storedTitle);
     var normalized = TitleNormalizer.NormalizeTitle(storedTitle);
     var ambiguity = TitleAmbiguityEvaluator.Evaluate(normalized, media, storedYear);
-    IReadOnlyList<PlannedQuery> plan = Array.Empty<PlannedQuery>();
-    var planScope = "unsupported-category";
-    if (historicalTitle.Length > 0 && category == UnifiedCategory.JeuWindows)
-    {
-        var query = HistoricalAdapter.GameQuery(historicalTitle);
-        plan = new[] { new PlannedQuery("igdb", "game", query, storedYear, 1), new PlannedQuery("rawg", "game", query, storedYear, 1) };
-        planScope = "conditional-game-providers-configuration-and-fallback-unavailable";
-    }
-    else if (historicalTitle.Length > 0 && media is "movie" or "series")
-    {
-        plan = await new HistoricalAdapter().TmdbPlan(historicalTitle, storedYear, media, category == UnifiedCategory.Emission);
-        planScope = "tmdb-network-query-plan-only-cache-routing-configuration-not-replayed";
-    }
     var hasResponse = recorded.ValueKind == JsonValueKind.Object && recorded.TryGetProperty(id, out _);
     CandidateRankingResult? ranking = null;
-    object? historicalDecision = null;
     var availability = "provider-responses-unavailable";
     if (manual || hasStoredId)
     {
@@ -78,26 +61,17 @@ async Task<object> Replay(JsonElement entry)
         var hits = JsonSerializer.Deserialize<RecordedHit[]>(recorded.GetProperty(id).GetRawText(), options)!;
         ranking = SearchCandidateRanker.Rank(context, hits.Select(h => h.Hit).ToArray());
         availability = "synthetic-fixture-evaluated";
-        if (category != UnifiedCategory.JeuWindows && (media is "movie" or "series") && hits.All(h => h.Hit.Identity.Provider == "tmdb"))
-        {
-            var tmdbHits = hits.Where(h => h.Hit.Identity.Provider == "tmdb").Select(h => new TmdbClient.SearchResult(
-                int.Parse(h.Hit.Identity.Id), h.Hit.Title, h.Hit.AlternativeTitles?.FirstOrDefault(), h.HasPoster ? "recorded-presence" : null,
-                h.Hit.Identity.MediaType == SearchMediaType.Movie ? "movie" : "tv", h.Hit.Year, null)).ToList();
-            historicalDecision = HistoricalAdapter.Assess(historicalTitle, storedYear, category, ambiguity, tmdbHits,
-                new(StoredNumber("Season"), StoredNumber("Episode")));
-        }
     }
     return new { id, parsed, association, hasStoredId, manual, proposals, shadowProposals = shadow,
         rankingInput = context, rankingAvailability = availability, ranking,
-        historical = new { title = historicalTitle, primaryQueryTitle = category == UnifiedCategory.JeuWindows ? HistoricalAdapter.GameQuery(historicalTitle) : historicalTitle, year = storedYear, normalized, ambiguity,
-            selectorProviderOrder = PosterProviderSelector.GetExternalProviderOrder(media, category, ambiguity),
-            manualGuard = manual, queryPlan = plan, planScope, decision = historicalDecision,
-            note = "stored identity is observation, not ground truth; cache/files/configuration not replayed" },
+        historical = new { title = storedTitle ?? "", primaryQueryTitle = storedTitle ?? "", year = storedYear, normalized, ambiguity,
+            availability = "historical_engine_unavailable", queryPlan = Array.Empty<object>(), decision = (object?)null,
+            note = "persisted observation only; historical implementation has been removed" },
         titleChanged = parsed.TitleClean != storedTitle, yearChanged = parsed.Year != storedYear };
 }
 
 // Warm the complete offline replay; no network, database, cache or filesystem branch.
-foreach (var entry in entries) await Replay(entry);
+foreach (var entry in entries) Replay(entry);
 var rows = new List<object>(); var times = new List<double>(); var allocations = new List<long>();
 foreach (var entry in entries)
 {
@@ -106,7 +80,7 @@ foreach (var entry in entries)
     {
         var thread = Environment.CurrentManagedThreadId;
         var allocated = GC.GetAllocatedBytesForCurrentThread(); var start = Stopwatch.GetTimestamp();
-        var result = await Replay(entry);
+        var result = Replay(entry);
         times.Add(Stopwatch.GetElapsedTime(start).TotalMicroseconds);
         if (thread != Environment.CurrentManagedThreadId) throw new InvalidOperationException("Allocation measurement changed thread");
         allocations.Add(GC.GetAllocatedBytesForCurrentThread() - allocated);
@@ -122,3 +96,5 @@ Console.WriteLine(JsonSerializer.Serialize(new { rows, performance = new { itera
     medianAllocatedBytes = allocations[allocations.Count / 2], p95AllocatedBytes = allocations[(int)Math.Ceiling(allocations.Count * .95) - 1],
     replayMilliseconds = times.Sum() / 1000, runtime = RuntimeInformation.FrameworkDescription, architecture = RuntimeInformation.ProcessArchitecture.ToString() } }, options));
 return 0;
+
+internal sealed record RecordedHit(ProviderSearchCandidate Hit, bool HasPoster = false);

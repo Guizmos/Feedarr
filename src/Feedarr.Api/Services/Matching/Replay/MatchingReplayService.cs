@@ -187,7 +187,8 @@ public sealed partial class MatchingReplayService(MatchingReplayReader reader, I
         if (http is not null && SensitiveQuery(expected.RawTitle))
             return NotEvaluable("query_contains_sensitive_content");
         // Explicit diagnostic replay: IDs are context only, never query input or truth.
-        queries = SearchCandidateGenerator.Generate(new(expected.RawTitle, category));
+        var titleInterpretation = new Feedarr.Api.Services.Titles.TitleInterpretation(expected.RawTitle);
+        queries = SearchCandidateGenerator.Generate(new(expected.RawTitle, category), titleInterpretation);
         if (queries.Count == 0) return NotEvaluable("no_query_generated");
         planFingerprint = ReplayEvidence.QueryPlan(queries, type);
         IReadOnlyList<ProviderSearchCandidate> candidates;
@@ -256,7 +257,7 @@ public sealed partial class MatchingReplayService(MatchingReplayReader reader, I
                             request.Options.Set(ReplayHttpBudget.Option, queryBudget);
                             using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
                             return await TelevisionCandidates.ReadAsync(response, token).ConfigureAwait(false);
-                        }, reader.TvmazeEnabled(), ct).ConfigureAwait(false);
+                        }, reader.TvmazeEnabled(), ct, interpretation: titleInterpretation).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
                 catch (ReplayCategoryBudgetExceededException) { return NotEvaluable("category_http_budget_exhausted"); }
@@ -265,7 +266,7 @@ public sealed partial class MatchingReplayService(MatchingReplayReader reader, I
                 catch (Exception ex) { return NotEvaluable("tv_evidence_" + ex.GetType().Name, true); }
             }
         }
-        var parsedInput = type == "tv" ? TelevisionSearchInput.Parse(expected.RawTitle ?? "") : new Feedarr.Api.Services.Titles.TitleParser().Parse(expected.RawTitle ?? "", category);
+        var parsedInput = type == "tv" ? TelevisionSearchInput.Parse(titleInterpretation) : titleInterpretation.Read(category).Parsed;
         var rankingContext = new CandidateRankingContext(queries, category, type == "movie" ? SearchMediaType.Movie : SearchMediaType.Series,
             Season: parsedInput.Season, Episode: parsedInput.Episode, AirDate: type == "tv" ? parsedInput.AirDate : null);
         var rankingPolicy = new CandidateRankingPolicy(ContextualVideoDecision: true);

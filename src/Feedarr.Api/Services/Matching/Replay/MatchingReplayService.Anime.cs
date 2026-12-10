@@ -17,7 +17,7 @@ public sealed partial class MatchingReplayService
         deadline.CancelAfter(TimeSpan.FromSeconds(60));
         try
         {
-            var rows = await JikanCandidateAdapter.CollectAsync(raw, async (path, token) => {
+            var rows = await JikanCandidateAdapter.CollectAsync(raw, context, async (path, token) => {
                 await Feedarr.Api.Services.Jikan.JikanClient.WaitForRequestAsync(token).ConfigureAwait(false);
                 using var request = new HttpRequestMessage(HttpMethod.Get, "https://api.jikan.moe/v4/" + path);
                 request.Options.Set(ReplayHttpBudget.Option, budget);

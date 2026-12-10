@@ -17,49 +17,6 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 
 
-def historical_source(source):
-    """Copy actual straight-line query/decision logic, fail closed on source drift.
-
-    Network calls in the query method hit a typed in-memory sink. The decision
-    block calls actual scoring/policy functions; only its logging loop is omitted.
-    """
-    start = source.index('    private async Task<List<TmdbClient.SearchResult>> GetTmdbCandidatesAsync(')
-    end = source.index('    private static List<(TmdbClient.SearchResult Candidate', start)
-    query = source[start:end]
-    start = source.index('        var tmdbStrongThreshold = PosterProviderSelector.GetTmdbStrongThreshold(ambiguity);')
-    end_text = '        var tmdbMatchForIds = (Candidate: idsCandidate.Candidate, Score: idsCandidate.Score);'
-    end = source.index(end_text, start) + len(end_text)
-    decision = source[start:end]
-    a, z = decision.index('        foreach (var rejected'), decision.index('        var accepted =')
-    decision = decision[:a] + decision[z:]
-    if any(text in decision for text in ('await ', '_logger', '_releases', 'File.')):
-        raise ValueError('historical_decision_no_longer_pure')
-    if query.count('_tmdb.Search') != 10 or query.count('RunTmdbAsync') != 10:
-        raise ValueError('historical_query_contract_changed')
-    return '''using Feedarr.Api.Models;
-using Feedarr.Api.Services.Matching;
-using Feedarr.Api.Services.Posters;
-using Feedarr.Api.Services.Tmdb;
-internal sealed partial class HistoricalAdapter
-{
-''' + query + '''
-    internal static object Assess(string title, int? year, UnifiedCategory unifiedCategory,
-        TitleAmbiguityResult ambiguity, List<TmdbClient.SearchResult> tmdbCandidates, HistoricalDecisionContext context)
-    {
-''' + decision + '''
-        return new {
-            decision = accepted.Count == 0 ? "Reject" : "Accept",
-            selectedId = tmdbMatchForIds.Candidate?.TmdbId,
-            selectedMediaType = tmdbMatchForIds.Candidate?.MediaType,
-            selectedHasPoster = tmdbMatch.Candidate is not null,
-            assessments = assessed.Select(row => new { id = row.Candidate.TmdbId,
-                type = row.Candidate.MediaType, score = row.Score, decision = row.Decision })
-        };
-    }
-}
-'''
-
-
 def validate_responses(value, corpus):
     if not isinstance(value, dict) or set(value) != {'origin', 'responses'} or value['origin'] != 'synthetic-fixture':
         raise ValueError('invalid_response_container')
@@ -102,14 +59,9 @@ def validate_responses(value, corpus):
 def build_runner(directory):
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     project = HERE / 'IdentificationRunner/IdentificationRunner.csproj'
-    source = (ROOT / 'src/Feedarr.Api/Services/Posters/PosterFetchService.cs').read_text()
-    generated = directory / 'HistoricalPlan.cs'
-    import capture_history
-    generated.write_text('using System.Text.Json.Serialization;\n' + historical_source(source) + capture_history.generated())
-    prop = f'-p:HistoricalPlanSource={generated}'
     commands = [
-        ['dotnet', 'restore', str(project), '--configfile', str(HERE / 'Runner/NuGet.Config'), '-p:NuGetAudit=false', prop],
-        ['dotnet', 'build', str(project), '-c', 'Release', '--no-restore', '--output', str(directory / 'bin'), prop],
+        ['dotnet', 'restore', str(project), '--configfile', str(HERE / 'Runner/NuGet.Config'), '-p:NuGetAudit=false'],
+        ['dotnet', 'build', str(project), '-c', 'Release', '--no-restore', '--output', str(directory / 'bin'), '-p:NuGetAudit=false'],
     ]
     for command in commands:
         result = subprocess.run(command, capture_output=True, timeout=240)

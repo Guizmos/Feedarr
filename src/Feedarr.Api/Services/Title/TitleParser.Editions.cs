@@ -1,3 +1,4 @@
+using Feedarr.Api.Models;
 using System.Text.RegularExpressions;
 
 namespace Feedarr.Api.Services.Titles;
@@ -5,6 +6,55 @@ namespace Feedarr.Api.Services.Titles;
 public sealed partial class TitleParser
 {
     private sealed record FilmEditionEvidence(Match? Year, int TitleEnd);
+
+    private static readonly Regex CommercialVideoEdition = new(
+        @"(?i)\s+(?<edition>extended\s+collector(?:['’]s|\s+s|s)?\s+edition|international\s+cut|final\s+cut|unrated|extended)(?=\s|$)",
+        RegexOptions.Compiled);
+    private static readonly Regex CommercialGameEdition = new(
+        @"(?i)[.](?<edition>(?:digital[.])?deluxe|ultimate|collector(?:s)?|complete|definitive|gold|anniversary)[.]edition$",
+        RegexOptions.Compiled);
+
+    private sealed record CommercialEditionEvidence(string Name, Match Year, int TitleEnd, bool YearFollowsEdition);
+
+    private static CommercialEditionEvidence? FindCommercialVideoEdition(ParseInput input, TechnicalSuffix suffix)
+    {
+        if (input.Category is not (UnifiedCategory.Film or UnifiedCategory.Animation) ||
+            suffix.Resolution is null || suffix.Codec is null) return null;
+
+        var prefix = input.Tokens[..suffix.Start];
+        foreach (Match marker in CommercialVideoEdition.Matches(prefix))
+        {
+            var title = prefix[..marker.Index];
+            if (!title.Any(char.IsLetter) || Regex.IsMatch(title.Trim(), @"(?i)(?:^|\s)(?:the|a|an|le|la|les|un|une)$") ||
+                RxSeriesPackWords.IsMatch(title)) continue;
+            var before = FindYearCandidates(title).LastOrDefault();
+            var tail = prefix[(marker.Index + marker.Length)..];
+            var after = RxYear.Match(tail);
+            if (before is not null && after.Success) continue;
+            if (before is not null)
+            {
+                if (!IsMetadataWords(title[(before.Index + before.Length)..])) continue;
+            }
+            else
+            {
+                if (!after.Success || !IsMetadataWords(tail[..after.Index])) continue;
+                tail = tail[(after.Index + after.Length)..];
+            }
+            // Short edition terms require a language declaration as another
+            // boundary cue. BR is meaningful here only in that technical tail.
+            var discLabel = before is not null && tail.Trim().Equals("BR", StringComparison.OrdinalIgnoreCase);
+            if (!discLabel && (!Regex.IsMatch(tail, @"(?i)\b(?:MULTI\d*|VFF|VFI|VFQ|VF\d+|VO|VOSTFR|FRENCH)\b") ||
+                !IsMetadataWords(tail))) continue;
+
+            var edition = marker.Groups["edition"].Value;
+            var name = Regex.Replace(edition, @"(?i)collector(?:['’]s|\s+s|s)?", "Collector's");
+            name = string.Join(' ', name.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                .Select(word => char.ToUpperInvariant(word[0]) + word[1..].ToLowerInvariant()));
+            var year = before ?? RxYear.Match(prefix, marker.Index + marker.Length + after.Index);
+            return new(name, year, before?.Index ?? marker.Index, before is null);
+        }
+        return null;
+    }
 
     private static readonly Regex RxFilmEdition = new(
         @"(?i)\b(?:doc|internal|dc|limited|imax|ai\s+sub|remastered|resmastered|unrated|exten(?:ded|ted)\s+cut|(?-i:RM)|theatrical(?:\s+cut)?|encore\s+edition|\d+(?:st|nd|rd|th)\s+anniversary(?:\s+edition)?)\b",

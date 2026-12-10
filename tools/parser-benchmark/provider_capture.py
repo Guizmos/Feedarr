@@ -114,8 +114,10 @@ def prepare(corpus, replay, selection, languages=(None, 'fr-FR')):
                 add(historical, spec(provider, media, title, year, language=language,
                     page_size=5 if provider in {'igdb', 'rawg'} else 20, cover=provider == 'igdb'))
         ambiguity = r['historical']['ambiguity']
-        if entry['category'] == 'Emission' or (entry['category'] == 'Serie' and ambiguity['SignificantTokenCount'] >= 2
-                and (not ambiguity['IsCommonTitle'] or r['historical']['year'] is not None)):
+        historical_available = r['historical'].get('availability') != 'historical_engine_unavailable'
+        if historical_available and (entry['category'] == 'Emission' or
+                (entry['category'] == 'Serie' and ambiguity['SignificantTokenCount'] >= 2
+                 and (not ambiguity['IsCommonTitle'] or r['historical']['year'] is not None))):
             add(historical, spec('tvmaze', 'series', r['historical']['primaryQueryTitle']))
         for q in r['shadowProposals']:
             if entry['category'] == 'JeuWindows':
@@ -134,7 +136,8 @@ def prepare(corpus, replay, selection, languages=(None, 'fr-FR')):
             'historicalTitle': r['historical']['title'], 'historicalYear': r['historical']['year'],
             'historicalSeason': entry['stored'].get('Season'), 'historicalEpisode': entry['stored'].get('Episode'),
             'queries': r['shadowProposals'], 'parsed': r['parsed'],
-            'historicalRequests': historical, 'v2Requests': modern})
+            'historicalRequests': historical, 'v2Requests': modern,
+            **({'historicalAvailability': 'historical_engine_unavailable'} if not historical_available else {})})
     plan = {'contract': CONTRACT, 'corpusSha256': b.corpus_hash(corpus), 'sourceVersion': fingerprint(),
             'codeCommit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=b.ROOT).decode().strip(),
             'codeState': 'local-v23-sources-pinned-by-hash', 'captureToolVersion': tool_version(), 'languages': list(languages),
@@ -281,7 +284,9 @@ def verify_plan(plan):
     if plan.get('contract') != CONTRACT or plan['sourceVersion'] != fingerprint() or plan.get('captureToolVersion') != tool_version(): raise ValueError('stale_source_plan')
     if any(key(q) != identifier for identifier, q in plan['requests'].items()): raise ValueError('request_hash_mismatch')
     for row in plan['releases']:
-        if (not row['historicalRequests'] and row['historicalTitle'].strip()) or not row['v2Requests'] or any(k not in plan['requests'] for k in row['historicalRequests'] + row['v2Requests']):
+        needs_historical = row.get('historicalAvailability') != 'historical_engine_unavailable' and row['historicalTitle'].strip()
+        if (needs_historical and not row['historicalRequests']) or not row['v2Requests'] or any(
+                k not in plan['requests'] for k in row['historicalRequests'] + row['v2Requests']):
             raise ValueError('incomplete_request_plan')
     for q in plan['requests'].values():
         if q['provider'] not in PROVIDERS or q['mediaType'] not in {'movie', 'series', 'game'}: raise ValueError('invalid_request_scope')
@@ -441,7 +446,7 @@ def compare(plan, capture_dir, out, references=None):
 def measure(plan, decisions, references):
     metrics = {'validatedCovered': 0, 'historicalCorrect': 0, 'v2Correct': 0,
                'historicalFalsePositive': 0, 'v2FalsePositive': 0, 'historicalAcceptances': 0, 'v2Acceptances': 0,
-               'unmappedIdentityScopes': 0, 'protectedDiagnosticCount': 0,
+               'unmappedIdentityScopes': 0, 'protectedDiagnosticCount': 0, 'historicalValidatedCovered': 0,
                'identificationRateHistorical': None, 'identificationRateV2': None,
                'precisionHistorical': None, 'precisionV2': None}
     if references is None: return metrics
@@ -467,6 +472,8 @@ def measure(plan, decisions, references):
         if any(x and x['Provider'] not in {v['Provider'] for v in verified} for x in identities):
             metrics['unmappedIdentityScopes'] += 1; continue
         metrics['validatedCovered'] += 1
+        historical_available = d['Historical'].get('Decision') != 'NotEvaluable'
+        metrics['historicalValidatedCovered'] += historical_available
         metrics['protectedDiagnosticCount'] += d['ProtectedDiagnosticOnly']
         # Abstentions remain in the identification-rate denominator. Precision uses
         # acceptances only. Unknown cross-provider mappings never become errors/truth.
@@ -475,8 +482,9 @@ def measure(plan, decisions, references):
                 metrics[prefix + 'Acceptances'] += 1
                 metrics[prefix + ('Correct' if identity in verified else 'FalsePositive')] += 1
     n = metrics['validatedCovered']
+    if metrics['historicalValidatedCovered']:
+        metrics['identificationRateHistorical'] = metrics['historicalCorrect'] / metrics['historicalValidatedCovered']
     if n:
-        metrics['identificationRateHistorical'] = metrics['historicalCorrect'] / n
         metrics['identificationRateV2'] = metrics['v2Correct'] / n
     for prefix, suffix in [('historical', 'Historical'), ('v2', 'V2')]:
         if metrics[prefix + 'Acceptances']:

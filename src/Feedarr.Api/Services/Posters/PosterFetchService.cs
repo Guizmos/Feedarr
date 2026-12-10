@@ -1200,7 +1200,8 @@ public sealed partial class PosterFetchService
         if (initialCategory == UnifiedCategory.Anime)
             return await FetchAnimeV2Async(id, r.SourceId, ct).ConfigureAwait(false);
 
-        var type = ResolveVideoType(r, initialCategory, out var routingReason);
+        var titleInterpretation = new Feedarr.Api.Services.Titles.TitleInterpretation(r.Title);
+        var type = ResolveVideoType(r, initialCategory, out var routingReason, titleInterpretation);
         if (type is null)
         {
             const string reason = "video_type_unproven_or_conflicting";
@@ -1211,7 +1212,7 @@ public sealed partial class PosterFetchService
                 id, DateTimeOffset.UtcNow, routingReason);
             return new(false, 422, new { error = "matching_v2_abstained", reason }, r.SourceId);
         }
-        var context = new PosterFetchRoutingContext(id, initialCategory, IsTvmazeEnabled(), forceRefresh, r.SourceId) { VideoType = type };
+        var context = new PosterFetchRoutingContext(id, initialCategory, IsTvmazeEnabled(), forceRefresh, r.SourceId) { VideoType = type, TitleInterpretation = titleInterpretation };
         return await _matchingOrchestrator.FetchPosterAsync(this, context, ct).ConfigureAwait(false);
     }
 

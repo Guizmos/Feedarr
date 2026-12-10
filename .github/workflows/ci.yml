@@ -25,7 +25,12 @@ jobs:
       - name: Verify the selected SDK
         run: |
           dotnet --info
-          test "$(dotnet --version)" = "$(jq -r .sdk.version global.json)"
+          expected="$(jq -r .sdk.version global.json)"
+          actual="$(dotnet --version)"
+          echo "Expected SDK baseline: $expected"
+          echo "Selected SDK: $actual"
+          test "${actual%??}" = "${expected%??}"
+          test "$(printf '%s\n' "$expected" "$actual" | sort -V | head -n 1)" = "$expected"
 
       - name: Set up Node.js
         uses: actions/setup-node@v7.2.0

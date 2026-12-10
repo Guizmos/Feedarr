@@ -153,6 +153,11 @@ public sealed partial class TitleParser
         // the existing metadata-chain cleanup remains available in TrimVideoSuffix.
         title = TrimVideoSuffix(title, category, boundary < raw.Length, hasPackRange,
             suffix.Rich);
+        // A category label followed by a PPV catalogue number is a
+        // distribution prefix only in a qualified, dated video release.
+        if (category == UnifiedCategory.Film && suffix.Source is not null && suffix.Codec is not null &&
+            suffix.Resolution is not null && year is not null)
+            title = Regex.Replace(title, @"^\[JAV\]\[PPV[- ]\d{5,12}\]\s*(?=\p{L})", "", RegexOptions.IgnoreCase);
         return FinishTitle(title);
     }
 
@@ -194,6 +199,10 @@ public sealed partial class TitleParser
         if (category is not (UnifiedCategory.Film or UnifiedCategory.Animation) ||
             suffix.Source is null || suffix.Codec is null or "AC3")
             return false;
+
+        if (suffix.Resolution is not null &&
+            Regex.IsMatch(value, @"(?i)^CUSTOM\s+(?:GERMAN|FRENCH|ENGLISH|ITALIAN|SPANISH)\s+MULTI\d*\s+(?:VFF|VFI|VFQ|VF\d+|VOSTFR)$"))
+            return true;
 
         if (Regex.IsMatch(value, @"(?i)^(?:CUSTOM\s+)?VOSTFR\s+FANSUB(?:\s+SD)?$") ||
             Regex.IsMatch(value, @"(?i)^MULTI\d*\s+(?:VFF|VFQ|VFI|VF\d+)-(?:VO|VFF|VFQ|VFI|VF\d+)(?:-(?:VO|VFF|VFQ|VFI|VF\d+))*$"))

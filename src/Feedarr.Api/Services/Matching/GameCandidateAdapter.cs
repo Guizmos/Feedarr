@@ -27,15 +27,18 @@ internal static class GameCandidateAdapter
     internal static CandidateRankingContext Context(string raw)
     {
         var queries = SearchCandidateGenerator.Generate(new(raw, UnifiedCategory.JeuWindows));
-        var edition = EditionOf(raw);
         var scope = GameSearchScope.Read(raw);
-        edition ??= scope.BareEdition;
-        // Explicit standalone content requests retain their scope. Counts of
-        // included DLCs are distribution metadata, not a request for one expansion.
+        return new(queries.Select(q => q with { Title = scope.Query(BaseTitle(q.Title)) }).ToArray(),
+            UnifiedCategory.JeuWindows, SearchMediaType.Game, GameEdition: QualifiedEdition(raw, scope));
+    }
+
+    internal static string? QualifiedEdition(string raw, GameSearchScope scope)
+    {
+        var edition = EditionOf(raw) ?? scope.BareEdition;
+        // An explicitly standalone DLC/expansion is different from included DLC counts.
         if (Regex.IsMatch(raw, @"(?i)(?:^|[:\[])\s*DLC\s*[:\-]")) edition = WithContentKind(edition, "dlc");
         if (Regex.IsMatch(raw, @"(?i)(?:^|[:\[])\s*expansion\s*[:\-]")) edition = WithContentKind(edition, "expansion");
-        return new(queries.Select(q => q with { Title = scope.Query(BaseTitle(q.Title)) }).ToArray(),
-            UnifiedCategory.JeuWindows, SearchMediaType.Game, GameEdition: edition);
+        return edition;
     }
     internal static IReadOnlyList<GameObservation> Project(string provider, JsonElement root, bool completeIgdbCollection = false)
     {

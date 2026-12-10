@@ -54,13 +54,18 @@ class IdentificationTests(unittest.TestCase):
             connection.commit()
             with self.assertRaises(ValueError): exporter.export(connection, all_admissible=True)
 
-    def test_actual_historical_source_is_used_and_drift_fails_closed(self):
-        source = (bench.ROOT / 'src/Feedarr.Api/Services/Posters/PosterFetchService.cs').read_text()
-        generated = identification.historical_source(source)
-        self.assertIn('_tmdb.SearchTvListAsync(title, year, innerCt, TmdbCandidateLimit)', generated)
-        self.assertIn('TmdbMatchPolicy.Evaluate(title, year,', generated)
-        self.assertNotIn('_logger', generated)
-        with self.assertRaises(ValueError): identification.historical_source(source.replace('_tmdb.SearchMovieListAsync', '_tmdb.Other'))
+    def test_current_replay_reports_legacy_engine_unavailable(self):
+        c = corpus()
+        with tempfile.TemporaryDirectory(dir=HERE / 'local') as directory:
+            result = identification.run(c, Path(directory))
+        for row in result:
+            self.assertEqual('historical_engine_unavailable', row['historical']['availability'])
+            self.assertEqual([], row['historical']['queryPlan'])
+            self.assertIsNone(row['historical']['decision'])
+            if row['manual']:
+                self.assertTrue(row['ranking']['PreserveExisting'])
+            else:
+                self.assertIsNone(row['ranking'])
 
     def test_responses_without_explicit_fixture_provenance_or_with_secrets_are_refused(self):
         c = corpus()
@@ -86,15 +91,14 @@ class IdentificationTests(unittest.TestCase):
             rows = identification.run(c, Path(directory), responses)
             r = {row['id']: row for row in rows}
             self.assertEqual('Ambiguous', r['fixture-1']['ranking']['Decision'])
-            self.assertEqual('Accept', r['fixture-1']['historical']['decision']['decision'])
+            self.assertIsNone(r['fixture-1']['historical']['decision'])
             self.assertEqual('Reject', r['fixture-2']['ranking']['Decision'])
-            self.assertEqual('Reject', r['fixture-2']['historical']['decision']['decision'])
+            self.assertIsNone(r['fixture-2']['historical']['decision'])
             self.assertTrue(r['fixture-3']['ranking']['PreserveExisting'])
             self.assertIsNone(r['fixture-4']['ranking'])
             self.assertEqual('provider-responses-unavailable', r['fixture-4']['rankingAvailability'])
             self.assertEqual('Reject', r['fixture-5']['ranking']['Decision'])
-            self.assertEqual(4, len(r['fixture-1']['historical']['queryPlan']))
-            self.assertTrue(all(q['Limit'] == 10 for q in r['fixture-1']['historical']['queryPlan']))
+            self.assertEqual([], r['fixture-1']['historical']['queryPlan'])
             summary = identification.summarize(c, rows)
             self.assertEqual(0, summary['actualProviderResponses'])
             self.assertEqual(3, summary['syntheticFixtureBatches'])

@@ -24,9 +24,10 @@ internal static class PrintCandidateAdapter
         return TitleNormalizer.NormalizeTitleStrict(parsed.TitleClean ?? "") + "|" + parsed.Year + "|" + NumberOf(raw) + "|" + Edition(raw) + "|" + Language(raw);
     }
     private static string BookTitle(string title) => Regex.Replace(Number.Replace(title, " "), @"\s+", " ").Trim();
-    internal static CandidateRankingContext Context(string raw, UnifiedCategory category, string title, string? author, string? isbn)
+    internal static CandidateRankingContext Context(string raw, UnifiedCategory category, string title, string? author, string? isbn,
+        TitleInterpretation? interpretation = null)
     {
-        var parsed = new TitleParser().Parse(raw, category);
+        var parsed = TitleInterpretation.For(raw, interpretation).Read(category).Parsed;
         var scope = category == UnifiedCategory.Book ? isbn is not null || Edition(raw) is not null ? "edition" : null :
             Regex.IsMatch(raw, @"(?i)#|\bissue\b") ? "issue" : NumberOf(raw) is not null ? "tome" : null;
         return new(new[] { new SearchCandidate(category == UnifiedCategory.Book ? BookTitle(title) : title.Trim(), parsed.Year, parsed.Year.HasValue ? CandidateYearEvidence.Parsed : CandidateYearEvidence.None, SearchCandidateOrigin.Primary) },

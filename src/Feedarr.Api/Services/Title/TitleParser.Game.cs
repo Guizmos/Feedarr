@@ -69,6 +69,16 @@ public sealed partial class TitleParser
         {
             var raw = input.Tokens;
             var boundary = FindTitleBoundaryForYear(raw, suffix, year);
+            // Recover an edition even when the existing technical boundary
+            // starts at the same token that contains the edition name.
+            var version = RxGameVersion.Match(raw);
+            if (version.Success && version.Index > 0 && suffix.Start <= version.Index + version.Length)
+            {
+                var edition = CommercialGameEdition.Match(raw[..version.Index].TrimEnd('.', '-'));
+                if (edition.Success && edition.Index > 0 && raw[..edition.Index].Any(char.IsLetter))
+                    parsed.Edition = string.Join(' ', edition.Value.Trim('.').Split('.')
+                        .Select(word => char.ToUpperInvariant(word[0]) + word[1..].ToLowerInvariant()));
+            }
             var recomp = RecompVersionBeforeScene.Match(raw);
             if (recomp.Success && recomp.Index > 0 && recomp.Index + recomp.Length <= boundary &&
                 IsKnownGameSceneSignature(recomp.Groups["scene"].Value))

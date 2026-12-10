@@ -38,12 +38,30 @@ public sealed partial class IgdbClient
         catch (Exception error) when (error is InvalidDataException or JsonException or InvalidOperationException) { return false; }
     }
 
+    private static InvalidDataException MatchingHttpFailure(HttpResponseMessage response, string step)
+    {
+        var status = (int)response.StatusCode;
+        var error = new InvalidDataException("game_provider_unavailable");
+        error.Data["IgdbHttpStatus"] = status;
+        error.Data["IgdbHttpStep"] = step;
+        error.Data["IgdbHttpReason"] = status switch
+        {
+            400 => "igdb_http_bad_request",
+            401 => "igdb_http_unauthorized",
+            403 => "igdb_http_forbidden",
+            429 => "igdb_http_rate_limited",
+            >= 500 => "igdb_http_server_error",
+            _ => "igdb_http_error"
+        };
+        return error;
+    }
+
     private async Task<JsonElement> ReadCompleteMatchingWindowAsync(string title, (string ClientId, string ClientSecret) credentials, CancellationToken ct)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(60));
         ct = deadline.Token;
-        var token = await GetTokenAsync(ct).ConfigureAwait(false);
+        var token = await GetTokenAsync(ct, reportMatchingHttpFailure: true).ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(token)) throw new InvalidDataException("game_provider_unavailable");
         var collected = new List<JsonElement>();
         var ids = new HashSet<int>();
@@ -70,7 +88,7 @@ public sealed partial class IgdbClient
                 throw new InvalidDataException("game_search_identity_invalid");
             return value;
         }
-        async Task<JsonElement> Page(int offsetValue, int limit)
+        async Task<JsonElement> Page(int offsetValue, int limit, string step)
         {
             ct.ThrowIfCancellationRequested();
             offset = offsetValue; requests++;
@@ -84,7 +102,14 @@ public sealed partial class IgdbClient
             var watch = Stopwatch.StartNew();
             using var response = await _http.SendAsync(request, ct).ConfigureAwait(false);
             _stats.RecordIgdb(response.IsSuccessStatusCode, watch.ElapsedMilliseconds);
-            if (!response.IsSuccessStatusCode) throw new InvalidDataException("game_provider_unavailable");
+            if (!response.IsSuccessStatusCode)
+            {
+                var error = MatchingHttpFailure(response, step);
+                error.Data["IgdbOffset"] = offset;
+                error.Data["IgdbLimit"] = limit;
+                error.Data["IgdbRequests"] = requests;
+                throw error;
+            }
             await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
             using var json = await JsonDocument.ParseAsync(stream, cancellationToken: ct).ConfigureAwait(false);
             var value = json.RootElement;
@@ -93,7 +118,7 @@ public sealed partial class IgdbClient
             if (providerResults > limit) throw Coverage("invalid_window");
             return value.Clone();
         }
-        var first = await Page(0, window).ConfigureAwait(false);
+        var first = await Page(0, window, "initial_window").ConfigureAwait(false);
         if (first.GetArrayLength() >= window) throw Coverage("candidate_budget_exceeded");
         foreach (var item in first.EnumerateArray())
         {
@@ -102,9 +127,9 @@ public sealed partial class IgdbClient
         }
         if (collected.Count > 0)
         {
-            if ((await Page(collected.Count, window).ConfigureAwait(false)).GetArrayLength() != 0)
+            if ((await Page(collected.Count, window, "terminal_probe").ConfigureAwait(false)).GetArrayLength() != 0)
                 throw Coverage("terminal_probe_nonempty");
-            if (!Same(first, await Page(0, window).ConfigureAwait(false))) throw Coverage("window_changed");
+            if (!Same(first, await Page(0, window, "window_recheck").ConfigureAwait(false))) throw Coverage("window_changed");
         }
         ct.ThrowIfCancellationRequested();
         MatchingAttemptDiagnostics.Current?.Collection("igdb_single_window", "complete", requests, requests);

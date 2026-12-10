@@ -180,6 +180,39 @@ public sealed class GameV2TargetedCorrectionsTests
     }
 
     [Fact]
+    public async Task IgdbHttpFailureKeepsStatusAndStepThroughRawgFallback()
+    {
+        const string privateProviderText = "provider response with request or credential details";
+        var calls = 0;
+        using var rig = new PosterMatchingContractTestRig(PosterContractScenario.GameRawgHit,
+            igdbResponse: (request, _) =>
+            {
+                if (request.RequestUri!.Host != "api.igdb.com")
+                    return Task.FromResult<HttpResponseMessage?>(null);
+
+                calls++;
+                var (offset, _) = Window(request);
+                return Task.FromResult<HttpResponseMessage?>(offset == 0 ? Json(Items(1)) :
+                    new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = new StringContent(privateProviderText) });
+            },
+            rawgResponse: (_, _) => Task.FromResult<HttpResponseMessage?>(
+                new HttpResponseMessage(HttpStatusCode.Unauthorized)
+                {
+                    Content = new StringContent("""{"error":"The monthly API limit reached"}""")
+                }));
+        var id = rig.IngestRelease("Game Hit", UnifiedCategory.JeuWindows);
+
+        Assert.False((await rig.FetchAsync(id)).Ok);
+        Assert.Equal(2, calls);
+        var diagnostic = rig.GetReleaseForPoster(id)!.PosterLastError!;
+        Assert.Contains("igdb_http_bad_request", diagnostic);
+        Assert.Contains("\"HttpStatus\":400", diagnostic);
+        Assert.Contains("\"Step\":\"terminal_probe\"", diagnostic);
+        Assert.Contains("rawg_quota_exhausted", diagnostic);
+        Assert.DoesNotContain(privateProviderText, diagnostic);
+    }
+
+    [Fact]
     public async Task CancellationAfterFirstPageCannotPublishAPartialCollection()
     {
         using var cts = new CancellationTokenSource(); var data = Items(26);

@@ -43,6 +43,53 @@ public sealed partial class TitleParser
             return input with { EpisodeMarker = marker, BroadcastDate = date };
         }
 
+        public static string? ReadDelimitedSubject(ParseInput input, TechnicalSuffix suffix)
+        {
+            if (input.Category is not (UnifiedCategory.Serie or UnifiedCategory.Emission) ||
+                input.EpisodeMarker is not { Index: > 0 } marker || !marker.Groups["s"].Success ||
+                !marker.Groups["e"].Success || marker.Groups["e2"].Success ||
+                suffix.Source is null || suffix.Codec is null || suffix.Resolution is null) return null;
+
+            var raw = input.Tokens;
+            var language = Regex.Match(raw[..suffix.Start],
+                @"(?i)\b(?:MULTI\d*|VFF|VFQ|VFI|VOF|VOSTFR|FRENCH)\s*$");
+            var start = marker.Index + marker.Length;
+            if (!language.Success || language.Index <= start) return null;
+
+            var subject = raw[start..language.Index].Trim(' ', '-');
+            if (subject.EndsWith(" DOC", StringComparison.Ordinal)) return null;
+            var dates = FindAirDates(subject).ToArray();
+            if (dates.Length == 1)
+            {
+                var date = dates[0].Marker;
+                if (date.Index == 0) subject = subject[date.Length..].Trim(' ', '-');
+                else if (date.Index + date.Length == subject.Length) subject = subject[..date.Index].Trim(' ', '-');
+                else return null;
+            }
+            else if (dates.Length > 1) return null;
+
+            // Require a recognizable subject phrase and an independent video
+            // boundary. Short suffixes, packs and names without that context
+            // remain outside this projection.
+            var hasSubjectCue = dates.Length == 1 ||
+                Regex.IsMatch(subject, @"(?i)^(?:affaire|reportage|sujet|le|la|les|un|une|l|en)\s");
+            return hasSubjectCue && Regex.IsMatch(subject, @"^\p{L}+(?:[ '’-]+[\p{L}0-9]+){2,}$") &&
+                !RxSeriesPackWords.IsMatch(subject) && !IsMetadataWords(subject) ? FinishTitle(subject) : null;
+        }
+
+        public static Match FindOriginalMarker(string raw, Match? marker)
+        {
+            if (marker is null) return Match.Empty;
+            // Keep offsets while applying the lexical separators relevant to S/E.
+            var tokens = raw.Replace('.', ' ').Replace('_', ' ').Replace('+', ' ');
+            foreach (var pattern in StructurePatterns)
+                foreach (Match candidate in pattern.Matches(tokens))
+                    if (candidate.Groups["s"].Value == marker.Groups["s"].Value &&
+                        candidate.Groups["e"].Value == marker.Groups["e"].Value)
+                        return candidate;
+            return Match.Empty;
+        }
+
         private static Match? FindMarker(string raw, TechnicalSuffix suffix)
         {
             foreach (var pattern in StructurePatterns)
@@ -84,7 +131,7 @@ public sealed partial class TitleParser
             return IsMetadataWords(tail) ? last : null;
         }
 
-        private static IEnumerable<AirDateEvidence> FindAirDates(string raw)
+        public static IEnumerable<AirDateEvidence> FindAirDates(string raw)
         {
             // Keep the existing DMY preference for broadcast releases. Invalid
             // calendar values do not hide a later match in either notation.
