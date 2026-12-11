@@ -63,11 +63,11 @@ internal static class SearchCandidateRanker
 
     // Used by the offline V3 policy. The legacy projection remains the default.
     internal static CandidateRankingResult RankRaw(CandidateRankingContext context,
-        IReadOnlyList<ProviderSearchCandidate> results, CandidateRankingPolicy? policy = null, MatchingEvidenceVector? evidence = null)
-        => RankCore(context, results, policy, useRawScore: true, evidence);
+        IReadOnlyList<ProviderSearchCandidate> results, CandidateRankingPolicy? policy = null, MatchingEvidenceVector? evidence = null, OfflineCandidateEvaluations? evaluations = null)
+        => RankCore(context, results, policy, useRawScore: true, evidence, evaluations);
 
     private static CandidateRankingResult RankCore(CandidateRankingContext context,
-        IReadOnlyList<ProviderSearchCandidate> results, CandidateRankingPolicy? policy, bool useRawScore, MatchingEvidenceVector? evidence)
+        IReadOnlyList<ProviderSearchCandidate> results, CandidateRankingPolicy? policy, bool useRawScore, MatchingEvidenceVector? evidence, OfflineCandidateEvaluations? shared = null)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(results);
@@ -81,11 +81,14 @@ internal static class SearchCandidateRanker
         // Never truncate results: doing so could hide a close competing identity.
         if (results.Count > policy.MaximumResults) return Result(CandidateDecision.Reject, "provider-result-limit-exceeded");
 
+        RankedSearchCandidate Assess(ProviderSearchCandidate row, SearchCandidate query, int index) =>
+            shared is null ? Evaluate(context, query, index, row, policy, useRawScore, evidence) : shared.Read(row, index);
+
         var evaluations = new List<RankedSearchCandidate>();
         foreach (var group in results.GroupBy(r => Key(r.Identity)))
         {
             var rows = group.ToArray();
-            var evaluated = rows.SelectMany(r => context.Queries.Select((q, i) => Evaluate(context, q, i, r, policy, useRawScore, evidence)))
+            var evaluated = rows.SelectMany(r => context.Queries.Select((q, i) => Assess(r, q, i)))
                 .OrderBy(r => r.Decision == CandidateDecision.Reject ? 1 : 0)
                 .ThenByDescending(DecisionScore).ThenBy(r => r.QueryIndex)
                 .ThenBy(r => string.Join("|", r.PositiveReasons), StringComparer.Ordinal)
@@ -96,8 +99,9 @@ internal static class SearchCandidateRanker
                 rows.Select(r => r.Season).Where(v => v.HasValue).Distinct().Count() > 1 ||
                 rows.Select(r => r.Episode).Where(v => v.HasValue).Distinct().Count() > 1 ||
                 rows.Select(r => r.Category).Where(v => v.HasValue).Distinct().Count() > 1;
-            if (evaluated.Decision != CandidateDecision.Reject && (conflicts || (rows.Length > 1 && rows.Any(r => context.Queries.All((q) =>
-                    Evaluate(context, q, 0, r, policy, useRawScore).Contradictions.Any(c => c.IsStrong))))))
+            if (evaluated.Decision != CandidateDecision.Reject && (conflicts || (rows.Length > 1 && rows.Any(r => shared is null
+                    ? context.Queries.All(q => Evaluate(context, q, 0, r, policy, useRawScore).Contradictions.Any(c => c.IsStrong))
+                    : Enumerable.Range(0, context.Queries.Count).All(i => shared.Read(r, i).Contradictions.Any(c => c.IsStrong))))))
                 evaluated = evaluated with { Decision = CandidateDecision.Ambiguous,
                     Contradictions = Array.AsReadOnly(evaluated.Contradictions.Append(new("conflicting-provider-records", true)).ToArray()) };
             evaluations.Add(evaluated);

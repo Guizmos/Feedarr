@@ -50,8 +50,9 @@ internal static class AdaptiveEnrichmentExecutor
             ct.ThrowIfCancellationRequested();
             var vector = new MatchingEvidenceVector();
             vector.RecordInput(title, context, complete, routing);
-            var ranking = SearchCandidateRanker.RankRaw(context, candidates, policy, vector);
-            var exact = ExactIdentityPolicy.Evaluate(title, context, candidates, complete, policy, observations, histories);
+            var evaluations = new OfflineCandidateEvaluations(context, policy, vector);
+            var ranking = SearchCandidateRanker.RankRaw(context, candidates, policy, vector, evaluations);
+            var exact = ExactIdentityPolicy.Evaluate(title, context, candidates, complete, policy, observations, histories, evaluations);
             if (conflict && exact.Outcome != ExactIdentityOutcome.PreserveExisting)
                 exact = new(ExactIdentityOutcome.Abstain, "conflicting-provider-records");
             vector.RecordOutcome(ranking, exact, observations);
