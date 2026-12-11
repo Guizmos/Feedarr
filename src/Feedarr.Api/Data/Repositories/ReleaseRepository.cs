@@ -1889,7 +1889,11 @@ public sealed partial class ReleaseRepository
 
         return ids.Distinct().ToList();
     }
-    public ReleaseForPoster? GetForPoster(long id)
+    public ReleaseForPoster? GetForPoster(long id) => GetForPoster(id, forV3Publication: false);
+
+    internal ReleaseForPoster? GetForV3Publication(long id) => GetForPoster(id, forV3Publication: true);
+
+    private ReleaseForPoster? GetForPoster(long id, bool forV3Publication)
     {
         using var conn = _db.Open();
         return conn.QueryFirstOrDefault<ReleaseForPoster>(
@@ -1902,6 +1906,17 @@ public sealed partial class ReleaseRepository
                 me.match_revision as MatchRevision,
                 releases.id as Id,
                 releases.source_id as SourceId,
+                releases.guid as ReleaseGuid,
+                releases.title_manual_override as ManualTitleOverride,
+                CASE WHEN @forV3Publication THEN releases.raw_json END as PublicationRawJson,
+                CASE WHEN @forV3Publication THEN releases.media_type END as PublicationRawMediaType,
+                CASE WHEN @forV3Publication THEN
+                    releases.poster_file IS NOT NULL AND (me.id IS NULL OR me.poster_file IS releases.poster_file)
+                    AND releases.poster_key IS NULL AND me.poster_key IS NULL
+                    AND releases.poster_store_dir IS NULL AND me.poster_store_dir IS NULL
+                    AND NOT EXISTS (SELECT 1 FROM poster_store_refs p WHERE p.release_id=releases.id)
+                    AND EXISTS (SELECT 1 FROM sources s WHERE s.id=releases.source_id AND s.enabled=1)
+                    ELSE 0 END as PublicationHasFlatReference,
                 EXISTS(SELECT 1 FROM sources s WHERE s.id = releases.source_id AND s.source_kind = 'rss') as IsDirectRss,
                 releases.entity_id as EntityId,
                 releases.title as Title,
@@ -1962,7 +1977,7 @@ public sealed partial class ReleaseRepository
               ON sc.source_id = releases.source_id AND sc.cat_id = releases.category_id
             WHERE releases.id = @id;
             """,
-            new { id }
+            new { id, forV3Publication }
         );
     }
 

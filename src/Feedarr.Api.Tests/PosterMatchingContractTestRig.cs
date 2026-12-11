@@ -99,7 +99,8 @@ internal sealed class PosterMatchingContractTestRig : IDisposable
         Microsoft.Extensions.Logging.ILogger<PosterFetchService>? posterLogger = null,
         IgdbMatchingState? igdbMatchingState = null,
         Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage?>>? tvmazeResponse = null,
-        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage?>>? fanartResponse = null)
+        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage?>>? fanartResponse = null,
+        IPosterFileStore? posterFileStore = null)
     {
         _workspace = new TestWorkspace();
 
@@ -209,7 +210,7 @@ internal sealed class PosterMatchingContractTestRig : IDisposable
             new TestWebHostEnvironment(_workspace.RootDir),
             orchestrator,
             resolver,
-            posterLogger ?? NullLogger<PosterFetchService>.Instance, automaticVideoArtwork: AutomaticArtwork);
+            posterLogger ?? NullLogger<PosterFetchService>.Instance, fileStore: posterFileStore, automaticVideoArtwork: AutomaticArtwork);
 
         _posters = _createPosters(posterOptions);
         SeedSource();
