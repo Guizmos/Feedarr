@@ -32,7 +32,7 @@ public sealed class MovieEvidenceCollectorTests
     [Theory]
     [InlineData(2024, false, "original-year-shared")]
     [InlineData(2023, false, "original-year-discriminates")]
-    [InlineData(2024, true, "history-unavailable-or-new-rival")]
+    [InlineData(2024, true, "original-year-shared")]
     public async Task CombinedReadsPreserveBothLocalesAndSeparatePrimaryAndOriginalYear(int rivalOriginal, bool missingYear, string outcome)
     {
         var requests = new List<(string Locale, int? Year)>();
@@ -65,7 +65,7 @@ public sealed class MovieEvidenceCollectorTests
         Assert.Contains(rival.OfficialTitles!, t => t.Title == "Alpha" && t.Language == "fr-FR");
         Assert.Contains(rival.OfficialTitles!, t => t.Title == "Alpha alias" && t.Identity == rival.Identity);
         var original = Assert.Single(result.Histories, h => h.Identity == rival.Identity);
-        Assert.Equal(missingYear ? null : rivalOriginal, original.OriginalYear);
+        Assert.Equal(rivalOriginal, original.OriginalYear);
         Assert.Equal(ExactIdentityOutcome.Abstain, ExactIdentityPolicy.Evaluate(Title, Context, result.Candidates, result.Complete).Outcome);
     }
 

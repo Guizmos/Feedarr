@@ -196,6 +196,49 @@ public sealed class AdaptiveEnrichmentExecutorTests
     }
 
     [Theory]
+    [InlineData(2023, true)]
+    [InlineData(2024, false)]
+    public async Task UndatedMovieRivalCanBeQualifiedWithOneRemainingRequest(int originalYear, bool accepts)
+    {
+        var title = new TitleInterpretation("Alpha (2024).WEB.1080p");
+        var context = new CandidateRankingContext([new("Alpha", 2024, CandidateYearEvidence.Parsed, SearchCandidateOrigin.Primary)],
+            UnifiedCategory.Film, SearchMediaType.Movie);
+        var first = Film("1", "Alpha");
+        var rival = Film("2", "Alpha") with { Year = null };
+        var paths = new List<string>();
+        var result = await AdaptiveEnrichmentExecutor.ExecuteAsync(title, context, [first, rival], true, 11,
+            NoCaptures, (operation, _) =>
+            {
+                paths.Add(operation.Path);
+                return Task.FromResult<JsonElement?>(History(2, "Alpha", originalYear));
+            }, default, movieHistories: [new(first.Identity, 2024, null)]);
+
+        Assert.Equal("movie/2?append_to_response=alternative_titles,release_dates", Assert.Single(paths));
+        Assert.Equal(1, result.AdditionalRequests);
+        Assert.Equal(originalYear, Assert.Single(result.MovieHistories, history => history.Identity == rival.Identity).OriginalYear);
+        Assert.Equal(accepts ? CandidateDecision.Accept : CandidateDecision.Ambiguous, result.Decision.Decision);
+        Assert.Equal(accepts ? first.Identity : null, result.Decision.Identity);
+        Assert.Null(Assert.Single(result.Candidates, candidate => candidate.Identity == rival.Identity).Year);
+    }
+
+    [Theory]
+    [InlineData(2023, 2, "Alpha", "2024-06-01", "tt1234567", null)]
+    [InlineData(null, 99, "Alpha", "2024-06-01", "tt1234567", null)]
+    [InlineData(null, 2, "Unrelated", "2024-06-01", "tt1234567", null)]
+    [InlineData(null, 2, "Alpha", "invalid", "tt1234567", "tt1234567")]
+    [InlineData(null, 2, "Alpha", "2024-06-01", "invalid", null)]
+    public void MovieOriginalHistoryRejectsInvalidEvidence(int? searchYear, int id, string name, string primaryDate,
+        string imdb, string? expectedImdb)
+    {
+        var rival = Film("2", "Alpha") with { Year = searchYear };
+
+        var history = MovieExactYearPriority.ReadOriginalHistory(History(id, name, 2023, imdb, primaryDate), rival);
+
+        Assert.Null(history.OriginalYear);
+        Assert.Equal(expectedImdb, history.ImdbId);
+    }
+
+    [Theory]
     [InlineData("http")]
     [InlineData("io")]
     [InlineData("json")]
@@ -293,9 +336,9 @@ public sealed class AdaptiveEnrichmentExecutorTests
             [new(name, identity, ProviderTitleKind.Original, ProviderTitleSource.SearchOriginalTitle)]);
     }
 
-    private static JsonElement History(int id, string title, int year, string? imdb = null) => JsonSerializer.SerializeToElement(new
+    private static JsonElement History(int id, string title, int year, string? imdb = null, string primaryDate = "2024-06-01") => JsonSerializer.SerializeToElement(new
     {
-        id, original_title = title, status = "Released", release_date = "2024-06-01", imdb_id = imdb,
+        id, original_title = title, status = "Released", release_date = primaryDate, imdb_id = imdb,
         alternative_titles = new { titles = new[] { new { title = "Alpha" } } },
         release_dates = new { results = new[]
         {

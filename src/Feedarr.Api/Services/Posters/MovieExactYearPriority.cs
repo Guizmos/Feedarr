@@ -247,7 +247,7 @@ internal sealed class MovieExactYearPriority
             response is not { ValueKind: JsonValueKind.Object } root ||
             TelevisionCandidates.Number(root, "id")?.ToString(CultureInfo.InvariantCulture) != candidate.Identity.Id)
             return (null, null);
-        if (History.TryRead(root, candidate, out var history))
+        if (History.TryRead(root, candidate, out var history, allowMissingSearchYear: true))
             return (history!.HasOriginalDate ? history.FirstOriginalYear : null, history.ImdbId);
 
         // A malformed chronology cannot corroborate an original year. The
@@ -261,7 +261,8 @@ internal sealed class MovieExactYearPriority
 
     private sealed record History(int PrimaryYear, int FirstYear, int FirstOriginalYear, HashSet<int> Years, bool HasOriginalDate, bool AmbiguousEdition, string? ImdbId, string Proofs)
     {
-        internal static bool TryRead(JsonElement? response, ProviderSearchCandidate candidate, out History? history)
+        internal static bool TryRead(JsonElement? response, ProviderSearchCandidate candidate, out History? history,
+            bool allowMissingSearchYear = false)
         {
             history = null;
             if (response is not { ValueKind: JsonValueKind.Object } root ||
@@ -269,7 +270,8 @@ internal sealed class MovieExactYearPriority
                 root.TryGetProperty("media_type", out var media) && (media.ValueKind != JsonValueKind.String || media.GetString() != "movie") ||
                 TelevisionCandidates.Text(root, "status") != "Released" ||
                 TelevisionCandidates.Text(root, "release_date") is not { } primary || !DateOnly.TryParseExact(primary, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var primaryDate) ||
-                primaryDate.Year != candidate.Year || TelevisionCandidates.Text(root, "original_title") is not { Length: > 0 } original ||
+                ((!allowMissingSearchYear || candidate.Year.HasValue) && primaryDate.Year != candidate.Year) ||
+                TelevisionCandidates.Text(root, "original_title") is not { Length: > 0 } original ||
                 !(candidate.OfficialTitles ?? Array.Empty<OfficialProviderTitle>()).Any(t => t.Identity == candidate.Identity && t.Kind == ProviderTitleKind.Original &&
                     t.Source == ProviderTitleSource.SearchOriginalTitle && TitleNormalizer.NormalizeTitleStrict(t.Title) == TitleNormalizer.NormalizeTitleStrict(original)) ||
                 root.TryGetProperty("alternative_titles", out var titleBlock) &&
