@@ -34,6 +34,10 @@ public sealed partial class ReleaseRepository
         using var tx = conn.BeginTransaction(deferred: false);
         if (v3 is not null) ValidateV3Publication(conn, tx, id, v3.Snapshot);
         ValidateMatching(conn, tx, id, tmdbId, provider: provider, providerId: providerId, tmdbType: type);
+        if (v3?.Donor is { } donor &&
+            (donor.Identity != v3.Identity || donor.Proof.PosterFile != posterFile || donor.Proof.PosterHash != v3.Hash ||
+             donor.PosterPath != posterPath || FindV3Reuse(conn, tx, v3.Snapshot, v3.Identity.MediaType) != donor))
+            throw new StaleMatchException();
         if (refreshExisting)
         {
             var known = GetForPublicationIdentity(conn, tx, id);
@@ -147,6 +151,21 @@ public sealed partial class ReleaseRepository
                 UPDATE releases SET poster_provider=@provider, poster_provider_id=@providerId, poster_hash=@hash,
                     poster_last_attempt_ts=unixepoch(), poster_last_error=NULL WHERE id=@id;
                 """, new { id, provider, providerId, hash = v3.Hash }, tx);
+            var published = GetForPoster(conn, tx, id, forV3Publication: true)!;
+            var proof = V3PublicationProof.Create(v3.Snapshot, published, v3.Identity, v3.Donor?.Id ?? id, posterFile, v3.Hash);
+            conn.Execute("UPDATE releases SET matching_v3_proof=@proof WHERE id=@id",
+                new { id, proof = System.Text.Json.JsonSerializer.Serialize(proof) }, tx);
+            if (v3.Donor is { } reused)
+            {
+                // Preserve P4's rule that a reused release cannot become a
+                // root, even if a later deployment runs only the V2 reader.
+                conn.Execute("""
+                    INSERT INTO local_identity_reuse(release_id, donor_release_id, donor_source_id, donor_entity_id,
+                        provider, provider_id, evidence, reused_at_ts)
+                    VALUES(@id,@donorId,@sourceId,@entityId,@provider,@providerId,'matching_v3_versioned_proof',unixepoch());
+                    """, new { id, donorId = reused.Id, sourceId = reused.Proof.SourceId,
+                        entityId = reused.Proof.EntityId, provider, providerId }, tx);
+            }
             v3.Cancellation.ThrowIfCancellationRequested();
         }
         else AdvanceMatchingSnapshot(conn, tx, id);

@@ -1,12 +1,14 @@
 using System.Data;
 using Dapper;
 using Feedarr.Api.Models;
+using Feedarr.Api.Services.Matching;
 
 namespace Feedarr.Api.Data.Repositories;
 
 public sealed partial class ReleaseRepository
 {
-    internal sealed record V3PublicationCommit(ReleaseForPoster Snapshot, string Hash, CancellationToken Cancellation);
+    internal sealed record V3PublicationCommit(ReleaseForPoster Snapshot, SearchIdentity Identity, string Hash,
+        CancellationToken Cancellation, V3ReuseDonor? Donor = null);
 
     internal void ValidateV3Publication(ReleaseForPoster snapshot)
     {
@@ -42,6 +44,7 @@ public sealed partial class ReleaseRepository
                 AND r.poster_key IS NULL AND e.poster_key IS NULL
                 AND r.poster_store_dir IS NULL AND e.poster_store_dir IS NULL
                 AND NOT EXISTS (SELECT 1 FROM poster_store_refs p WHERE p.release_id=r.id)
+                AND NOT EXISTS (SELECT 1 FROM local_identity_reuse p WHERE p.release_id=r.id)
                 AND NOT EXISTS (SELECT 1 FROM releases sibling WHERE sibling.entity_id=r.entity_id AND sibling.id<>r.id)
             );
             """, new { snapshot.Id, snapshot.SourceId, snapshot.ReleaseGuid, snapshot.TitleClean, snapshot.Year,

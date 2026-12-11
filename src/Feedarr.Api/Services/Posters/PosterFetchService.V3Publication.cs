@@ -150,7 +150,7 @@ public sealed partial class PosterFetchService
                 ct.ThrowIfCancellationRequested();
                 _releases.PublishAcceptedVideo(snapshot.Id, identity.Provider, identity.Id, tmdbId, type,
                     material.PosterPath, file, material.Details, material.Anime, externalIds: material.Details.ExternalIds,
-                    v3: new(snapshot, ComputeSha256Hex(bytes), ct));
+                    v3: new(snapshot, identity, ComputeSha256Hex(bytes), ct));
                 committed = true;
             }
             finally
@@ -190,7 +190,7 @@ public sealed partial class PosterFetchService
     }
 
     private static bool IsV3Receipt(ReleaseForPoster expected, ReleaseForPoster? current, QualifiedV3Publication decision) =>
-        current is not null && MatchesV3Receipt(expected, current) && current.PublicationHasFlatReference &&
+        current is not null && MatchesV3Receipt(expected, current) && current.PublicationOwnsFlatReference && current.PublicationSourceEnabled &&
         current.ExtSnapshotVersion == 1 && current.ExtProvider == decision.Identity.Provider && current.ExtProviderId == decision.Identity.Id &&
         current.PosterProvider == decision.Identity.Provider && current.PosterProviderId == decision.Identity.Id &&
         current.TmdbMediaType == decision.Type && current.TmdbId == decision.TmdbId &&
