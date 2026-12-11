@@ -17,7 +17,7 @@ internal static class MatchingFamilyPolicy
 {
     internal static FamilyDecision Decide(TitleInterpretation title, CandidateRankingContext context,
         CandidateRankingResult ranking, ExactIdentityDecision exact, IReadOnlyList<MatchingEvidence> evidence,
-        RoutingQualification? routing = null)
+        RoutingQualification? routing = null, IReadOnlyList<MovieHistoryObservation>? movieHistories = null)
     {
         var scope = Scope(context);
         if (exact.Outcome is ExactIdentityOutcome.PreserveExisting or ExactIdentityOutcome.Abstain)
@@ -49,7 +49,7 @@ internal static class MatchingFamilyPolicy
         switch (scope)
         {
             case FamilyMediaScope.Film or FamilyMediaScope.UnitaryShow:
-                CheckFilm(title, context, assessment);
+                CheckFilm(title, context, assessment, HomonymPolicy.MovieOriginalYear(identity, movieHistories));
                 break;
             case FamilyMediaScope.Series or FamilyMediaScope.Programme or FamilyMediaScope.RecurringShow:
                 CheckTelevision(title, context, assessment);
@@ -97,12 +97,14 @@ internal static class MatchingFamilyPolicy
         _ => FamilyMediaScope.Unknown
     };
 
-    private static void CheckFilm(TitleInterpretation title, CandidateRankingContext context, Assessment assessment)
+    private static void CheckFilm(TitleInterpretation title, CandidateRankingContext context, Assessment assessment, int? originalYear)
     {
+        var year = context.ConfirmedYear ?? ExactIdentityPolicy.SingleWorkYear(title.Read(context.Category).Temporal);
+        if (year.HasValue && originalYear.HasValue && originalYear != year)
+            assessment.Require("verified-original-year", FamilyCheckState.Contradictory, "movie-release-history");
         var releaseIdentity = assessment.VerifiedReleaseIdentity;
         assessment.Require("official-title-or-release-identity", releaseIdentity ? FamilyCheckState.Satisfied :
             assessment.State("ranker-title-comparison", OwnedTitle), "ranker-title-comparison", "matching-context-identity", "rss-id-and-synopsis");
-        var year = context.ConfirmedYear ?? ExactIdentityPolicy.SingleWorkYear(title.Read(context.Category).Temporal);
         assessment.Require("original-year-or-release-identity",
             releaseIdentity ? FamilyCheckState.Satisfied : year is null ?
                 FamilyCheckState.Unresolved : assessment.State("candidate-year-comparison", e =>

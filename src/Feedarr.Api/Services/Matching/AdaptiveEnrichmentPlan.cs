@@ -29,7 +29,8 @@ internal static class AdaptiveEnrichmentPlanner
     internal static AdaptiveEnrichmentPlan Create(TitleInterpretation title, CandidateRankingContext context,
         IReadOnlyList<ProviderSearchCandidate> candidates, bool complete, CandidateRankingResult ranking,
         ExactIdentityDecision exact, FamilyDecision family, IReadOnlyList<MatchingEvidence> evidence,
-        IReadOnlyList<ExactPremiereEvidence>? premieres = null, EnrichmentReplayState? state = null)
+        IReadOnlyList<ExactPremiereEvidence>? premieres = null, EnrichmentReplayState? state = null,
+        IReadOnlyList<MovieHistoryObservation>? movieHistories = null)
     {
         state ??= new();
         var budget = ExistingBudget(context, candidates, state.RemainingLogicalRequests);
@@ -46,7 +47,8 @@ internal static class AdaptiveEnrichmentPlanner
             return Stop(EnrichmentDisposition.Resolved, "identity-already-resolved", family.Identity);
         if (exact.Reason is "conflicting-provider-records" or "conflicting-work-years" or "exact-type-or-work-year-mismatch" ||
             context.RssEvidence is { ConflictingClaims: true } ||
-            family.Checks.Any(c => c.Requirement == "qualified-video-route" && c.State == FamilyCheckState.Contradictory))
+            family.Checks.Any(c => c.Requirement is "qualified-video-route" or "verified-original-year" &&
+                c.State == FamilyCheckState.Contradictory))
             return Stop(EnrichmentDisposition.DefinitiveContradiction, exact.Outcome == ExactIdentityOutcome.Abstain ? exact.Reason : family.Reason);
 
         var pool = candidates.GroupBy(c => Canonical(c.Identity)).OrderBy(g => g.Key.Provider, StringComparer.Ordinal)
@@ -91,7 +93,8 @@ internal static class AdaptiveEnrichmentPlanner
                     PlanTelevision(context, id, rows, facts, premiereYear, premieres ?? [], needs);
                     break;
                 case SearchMediaType.Movie when id.Provider == "tmdb":
-                    if (workYear.HasValue && (contenders is { Count: > 1 } || rows.All(r => r.Year is null) ||
+                    if (movieHistories?.Any(history => history.Identity == id && history.OriginalYear.HasValue) != true &&
+                        workYear.HasValue && (contenders is { Count: > 1 } || rows.All(r => r.Year is null) ||
                         family.Checks.Any(c => c.Requirement == "original-year-or-release-identity" && c.State != FamilyCheckState.Satisfied)))
                         Add(needs, id, EnrichmentCapability.MovieReleaseHistory, "original-release", EnrichmentPriority.DiscriminatingScope,
                             ["verify-first-original-release-and-separate-local-reissues"]);

@@ -1,3 +1,4 @@
+using Feedarr.Api.Services.Posters;
 using System.Globalization;
 using System.Text.Json.Serialization;
 using Feedarr.Api.Models;
@@ -31,7 +32,7 @@ internal static class ExactIdentityPolicy
 {
     internal static ExactIdentityDecision Evaluate(TitleInterpretation title, CandidateRankingContext context,
         IReadOnlyList<ProviderSearchCandidate> pool, bool complete, CandidateRankingPolicy? policy = null,
-        IReadOnlyList<ExactPremiereEvidence>? premieres = null)
+        IReadOnlyList<ExactPremiereEvidence>? premieres = null, IReadOnlyList<MovieHistoryObservation>? movieHistories = null)
     {
         if (context.IsLocked || context.HasManualCorrection || context.EstablishedIdentity is not null)
             return new(ExactIdentityOutcome.PreserveExisting, "existing-identity-or-lock-preserved");
@@ -102,7 +103,8 @@ internal static class ExactIdentityPolicy
             }
 
             rivals.Add(identity);
-            var admittedQuery = matches.Where(hit => Admissible(hit.Row, hit.Query, hit.Index, context, temporal, workYear, policy, premieres ?? []) &&
+            var originalYear = HomonymPolicy.MovieOriginalYear(identity, movieHistories);
+            var admittedQuery = matches.Where(hit => (!workYear.HasValue || !originalYear.HasValue || originalYear == workYear) && Admissible(hit.Row, hit.Query, hit.Index, context, temporal, workYear, policy, premieres ?? []) &&
                 group.All(row => !SearchCandidateRanker.Evaluate(context, hit.Query, hit.Index, row, policy)
                     .Contradictions.Any(veto => veto.IsStrong && veto.Code is not
                         ("title-similarity-insufficient" or "title-number-mismatch" or "title-numeric-punctuation-mismatch"))))
@@ -112,7 +114,7 @@ internal static class ExactIdentityPolicy
         }
 
         if (!exactFound) return new(ExactIdentityOutcome.ScoringAllowed, "no-official-exact-title");
-        var homonyms = HomonymPolicy.Compare(context, temporal, workYear, compared, premieres ?? []);
+        var homonyms = HomonymPolicy.Compare(context, temporal, workYear, compared, premieres ?? [], movieHistories);
         if (rivals.Count > 1)
         {
             if (homonyms is { Outcome: HomonymOutcome.Discriminated, Preferred: { } winner })

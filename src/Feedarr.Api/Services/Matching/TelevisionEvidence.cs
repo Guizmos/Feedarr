@@ -31,7 +31,8 @@ internal static class TelevisionCandidates
     internal static async Task<ProviderSearchCandidate[]> EnrichAsync(
         IReadOnlyList<SearchCandidate> queries, UnifiedCategory category, string rawTitle,
         IReadOnlyList<ProviderSearchCandidate> candidates,
-        Func<string, string, CancellationToken, Task<JsonElement?>> get, bool tvmaze, CancellationToken ct, Action<string>? diagnostic = null, CandidateRankingContext? rankingContext = null, Action<int>? configureRequestLimit = null, TitleInterpretation? interpretation = null)
+        Func<string, string, CancellationToken, Task<JsonElement?>> get, bool tvmaze, CancellationToken ct, Action<string>? diagnostic = null, CandidateRankingContext? rankingContext = null, Action<int>? configureRequestLimit = null, TitleInterpretation? interpretation = null,
+        Action<ExactPremiereEvidence>? onPremiere = null)
     {
         var parsed = TelevisionSearchInput.Parse(TitleInterpretation.For(rawTitle, interpretation));
         var context = rankingContext ?? new(queries, category, SearchMediaType.Series, Season: parsed.Season, Episode: parsed.Episode, AirDate: parsed.AirDate);
@@ -97,6 +98,7 @@ internal static class TelevisionCandidates
         var verified = new Dictionary<SearchIdentity, JsonElement>();
         try
         {
+            var premieres = onPremiere is null ? null : new List<ExactPremiereEvidence>();
             foreach (var row in plausible)
             {
                 var path = row.Identity.Provider == "tmdb" ? "tv/" + row.Identity.Id + "?append_to_response=external_ids,alternative_titles" : "shows/" + row.Identity.Id;
@@ -242,9 +244,14 @@ internal static class TelevisionCandidates
                                     Math.Abs((long)canonical.Year.Value - enrichedMaze.Year.Value) <= new CandidateRankingPolicy().ParsedYearTolerance ? maze.Identity : null } : canonical.Television,
                         KnownExternalIdentities = (canonical.KnownExternalIdentities ?? Array.Empty<SearchIdentity>())
                             .Concat(enrichedMaze.KnownExternalIdentities ?? Array.Empty<SearchIdentity>()).Append(maze.Identity).Distinct().ToArray() };
+                    if (premieres is not null && SearchCandidateRanker.VerifiedTelevisionLink(rows[index], rows[index].Television) == maze.Identity &&
+                        PremiereCorroboration.ReadWitnessYear(maze.Identity, show) is { } witnessedYear)
+                        premieres.Add(new(canonical.Identity, maze.Identity, witnessedYear));
                     rows.RemoveAll(r => r.Identity == maze.Identity);
                 }
             }
+            if (premieres is not null)
+                foreach (var premiere in premieres) onPremiere!(premiere);
             return rows.ToArray();
         }
         finally
