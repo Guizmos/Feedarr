@@ -8,7 +8,7 @@ namespace Feedarr.Api.Data.Repositories;
 public sealed partial class ReleaseRepository
 {
     internal sealed record V3PublicationCommit(ReleaseForPoster Snapshot, SearchIdentity Identity, string Hash,
-        CancellationToken Cancellation, V3ReuseDonor? Donor = null);
+        CancellationToken Cancellation, V3ReuseDonor? Donor = null, bool RepairArtwork = false);
 
     internal void ValidateV3Publication(ReleaseForPoster snapshot)
     {

@@ -8,7 +8,8 @@ namespace Feedarr.Api.Data.Repositories;
 
 public sealed partial class ReleaseRepository
 {
-    internal sealed record V3ReuseDonor(long Id, V3PublicationProof Proof, TmdbClient.DetailsResult Details, string? PosterPath)
+    internal sealed record V3ReuseDonor(long Id, V3PublicationProof Proof, TmdbClient.DetailsResult Details, string? PosterPath,
+        CorroboratedVideoIds ExternalIds)
     {
         internal SearchIdentity Identity => Proof.Identity;
     }
@@ -64,7 +65,9 @@ public sealed partial class ReleaseRepository
                 ? row.PosterPath : null;
             var details = new TmdbClient.DetailsResult(row.ExtTitle, row.ExtOverview, row.ExtTagline, row.ExtGenres,
                 row.ExtReleaseDate, row.ExtRuntimeMinutes, row.ExtRating, row.ExtVotes, row.ExtDirectors, row.ExtWriters, row.ExtCast);
-            var donor = new V3ReuseDonor(row.Id, proof, details, copiedPosterPath);
+            var externalIds = CorroboratedVideoIds.From(row.PublicationEntityImdbId,
+                row.PublicationEntityTvdbId ?? row.PublicationReleaseTvdbId);
+            var donor = new V3ReuseDonor(row.Id, proof, details, copiedPosterPath, externalIds);
             // Prefer a receipt with an intact database reference. Physical
             // availability is checked independently under the publication lease.
             if (eligible is null || eligible.PosterPath is null && donor.PosterPath is not null)

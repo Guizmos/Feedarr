@@ -20,11 +20,7 @@ public sealed partial class PosterFetchService
         var proof = (acceptedIds ?? CorroboratedVideoIds.Empty).Merge(CorroboratedVideoIds.FromExternal(external, tmdb: false))
             .Merge(_releases.ReadVerifiedVideoIds("tvmaze", showId.ToString(CultureInfo.InvariantCulture), "tv"));
         LogCorroboratedVideoIds(context.ReleaseId, "tvmaze", showId, proof);
-        var summary = TelevisionCandidates.Text(show, "summary");
-        var details = preservedDetails ?? new TmdbClient.DetailsResult(name, summary is null ? null : System.Net.WebUtility.HtmlDecode(Regex.Replace(summary, "<[^>]+>", "")),
-            null, show.TryGetProperty("genres", out var genres) && genres.ValueKind == System.Text.Json.JsonValueKind.Array ?
-                string.Join(", ", genres.EnumerateArray().Where(g => g.ValueKind == System.Text.Json.JsonValueKind.String).Select(g => g.GetString())) : null,
-            TelevisionCandidates.Text(show, "premiered"), TelevisionCandidates.Number(show, "runtime"), null, null, null, null, null);
+        var details = preservedDetails ?? ReadTvMazePublicationDetails(show, name);
         if (!refreshExisting && await TryPublishSharedVideoPosterAsync(context, "tvmaze", showId.ToString(CultureInfo.InvariantCulture),
             null, "tv", details, ct, diagnosticStage, externalIds: proof).ConfigureAwait(false) is { } reused) return reused;
         if (string.IsNullOrWhiteSpace(image))
@@ -73,5 +69,13 @@ public sealed partial class PosterFetchService
         catch (Exception error) { diagnosticFailure?.Invoke(error); _logger.LogWarning("Matching V2 materialization pending releaseId={ReleaseId} exceptionType={ExceptionType}", context.ReleaseId, error.GetType().Name); }
         if (pending) diagnosticFailure?.Invoke(new IOException());
         return new(true, 200, new { ok = true, tvmazeId = showId, storePending = pending, posterFile = file, posterUrl = $"/api/posters/release/{context.ReleaseId}" }, context.SourceId) { PublicationCommitted = true };
+    }
+    private static TmdbClient.DetailsResult ReadTvMazePublicationDetails(System.Text.Json.JsonElement show, string name)
+    {
+        var summary = TelevisionCandidates.Text(show, "summary");
+        return new TmdbClient.DetailsResult(name, summary is null ? null : System.Net.WebUtility.HtmlDecode(Regex.Replace(summary, "<[^>]+>", "")),
+            null, show.TryGetProperty("genres", out var genres) && genres.ValueKind == System.Text.Json.JsonValueKind.Array ?
+                string.Join(", ", genres.EnumerateArray().Where(g => g.ValueKind == System.Text.Json.JsonValueKind.String).Select(g => g.GetString())) : null,
+            TelevisionCandidates.Text(show, "premiered"), TelevisionCandidates.Number(show, "runtime"), null, null, null, null, null);
     }
 }

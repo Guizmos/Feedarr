@@ -5,7 +5,10 @@ namespace Feedarr.Api.Services.Posters;
 
 public sealed partial class PosterFetchService
 {
-    internal sealed record V3ReuseResult(string Status, SearchIdentity? Identity = null, long? DonorId = null, string? PosterFile = null);
+    internal sealed record V3ReuseResult(string Status, SearchIdentity? Identity = null, long? DonorId = null, string? PosterFile = null)
+    {
+        internal QualifiedV3Publication? Repair { get; init; }
+    }
 
     // Offline reuse precedes collection. A reusable identity with missing
     // artwork is a separate outcome, not a licence to choose another identity.
@@ -31,7 +34,9 @@ public sealed partial class PosterFetchService
             {
                 ct.ThrowIfCancellationRequested();
                 return _releases.FindV3Reuse(snapshot, context.ExpectedMediaType) == donor
-                    ? new("qualified-identity-poster-unavailable", donor.Identity, donor.Id) : new("stale");
+                    ? new V3ReuseResult("qualified-identity-poster-unavailable", donor.Identity, donor.Id)
+                      { Repair = QualifiedV3Publication.FromReuse(attempt, donor, type, tmdbId) }
+                    : new("stale");
             }
 
             ct.ThrowIfCancellationRequested();

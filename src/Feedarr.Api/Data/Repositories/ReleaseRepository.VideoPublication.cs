@@ -35,9 +35,12 @@ public sealed partial class ReleaseRepository
         if (v3 is not null) ValidateV3Publication(conn, tx, id, v3.Snapshot);
         ValidateMatching(conn, tx, id, tmdbId, provider: provider, providerId: providerId, tmdbType: type);
         if (v3?.Donor is { } donor &&
-            (donor.Identity != v3.Identity || donor.Proof.PosterFile != posterFile || donor.Proof.PosterHash != v3.Hash ||
-             donor.PosterPath != posterPath || FindV3Reuse(conn, tx, v3.Snapshot, v3.Identity.MediaType) != donor))
+            (donor.Identity != v3.Identity || (!v3.RepairArtwork &&
+                (donor.Proof.PosterFile != posterFile || donor.Proof.PosterHash != v3.Hash || donor.PosterPath != posterPath)) ||
+             FindV3Reuse(conn, tx, v3.Snapshot, v3.Identity.MediaType) != donor))
             throw new StaleMatchException();
+        if (v3 is { RepairArtwork: true, Donor: { } repairDonor } && repairDonor.ExternalIds.Merge(externalIds).Conflict)
+            throw new InvalidDataException("conflicting-provider-records");
         if (refreshExisting)
         {
             var known = GetForPublicationIdentity(conn, tx, id);
@@ -100,7 +103,12 @@ public sealed partial class ReleaseRepository
                 PrintCandidateAdapter.Scope(row.Title ?? "", category) != scope)) throw new InvalidDataException("print_shared_entity_scope_unverified");
         }
         if (type is not null && externalIds is not null)
-            externalIds = externalIds.Merge(ReadVerifiedVideoIds(conn, tx, provider, providerId, type));
+        {
+            var corroborated = externalIds.Merge(ReadVerifiedVideoIds(conn, tx, provider, providerId, type));
+            if (v3?.RepairArtwork != true || corroborated.Conflict) externalIds = corroborated;
+        }
+        if (v3 is not null && externalIds is { Conflict: true })
+            throw new InvalidDataException("conflicting-provider-records");
         if (artwork is not null && (externalIds is not { HasProof: true } ||
             (artwork.Provider switch
             {

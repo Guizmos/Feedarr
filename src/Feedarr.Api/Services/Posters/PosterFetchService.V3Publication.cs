@@ -41,8 +41,17 @@ public sealed partial class PosterFetchService
     // diagnostic data and cannot be passed back into the publication boundary.
     internal sealed class QualifiedV3Publication
     {
-        private QualifiedV3Publication(V3PublicationAttempt attempt, SearchIdentity identity, string reason, string? type, int? tmdbId)
-            => (Attempt, Identity, Reason, Type, TmdbId) = (attempt, identity, reason, type, tmdbId);
+        private QualifiedV3Publication(V3PublicationAttempt attempt, SearchIdentity identity, string reason, string? type,
+            int? tmdbId, CorroboratedVideoIds externalIds, ReleaseRepository.V3ReuseDonor? donor = null)
+            => (Attempt, Identity, Reason, Type, TmdbId, ExternalIds, Donor) =
+                (attempt, identity, reason, type, tmdbId, externalIds, donor);
+
+        internal CorroboratedVideoIds ExternalIds { get; }
+        internal ReleaseRepository.V3ReuseDonor? Donor { get; }
+
+        internal static QualifiedV3Publication FromReuse(V3PublicationAttempt attempt,
+            ReleaseRepository.V3ReuseDonor donor, string? type, int? tmdbId) =>
+            new(attempt, donor.Identity, "versioned-local-identity-artwork-repair", type, tmdbId, donor.ExternalIds, donor);
 
         internal V3PublicationAttempt Attempt { get; }
         internal SearchIdentity Identity { get; }
@@ -52,20 +61,33 @@ public sealed partial class PosterFetchService
 
         internal static async Task<QualifiedV3Publication?> EvaluateAsync(V3PublicationAttempt attempt,
             ProviderSearchCandidate[] candidates, bool complete, CancellationToken ct,
-            IReadOnlyList<ExactPremiereEvidence>? premieres = null, IReadOnlyList<MovieHistoryObservation>? histories = null)
+            IReadOnlyList<ExactPremiereEvidence>? premieres = null, IReadOnlyList<MovieHistoryObservation>? histories = null) =>
+            (await AdjudicateAsync(attempt, candidates, complete, 0, new Dictionary<EnrichmentRead, JsonElement?>(),
+                null, ct, premieres, histories).ConfigureAwait(false)).Decision;
+
+        internal static async Task<(QualifiedV3Publication? Decision, string Reason)> AdjudicateAsync(
+            V3PublicationAttempt attempt, ProviderSearchCandidate[] candidates, bool complete, int requestsUsed,
+            IReadOnlyDictionary<EnrichmentRead, JsonElement?> captures,
+            Func<EnrichmentRead, CancellationToken, Task<JsonElement?>>? read, CancellationToken ct,
+            IReadOnlyList<ExactPremiereEvidence>? premieres, IReadOnlyList<MovieHistoryObservation>? histories)
         {
             ct.ThrowIfCancellationRequested();
-            if (!complete || attempt.Context is not { } context) return null;
+            if (!complete || attempt.Context is not { } context) return (null, "incomplete-candidate-coverage");
             var video = context.ExpectedMediaType is SearchMediaType.Movie or SearchMediaType.Series;
             var policy = video ? new CandidateRankingPolicy(ContextualVideoDecision: true,
                 MaximumResults: context.ExpectedMediaType == SearchMediaType.Series
                     ? TelevisionCandidates.ProjectionLimit(context, candidates) : new CandidateRankingPolicy().MaximumResults) : null;
             var execution = await AdaptiveEnrichmentExecutor.ExecuteAsync(new TitleInterpretation(attempt.RawTitle), context, candidates,
-                complete, 0, new Dictionary<EnrichmentRead, JsonElement?>(), null, ct,
-                premieres: premieres, movieHistories: histories, policy: policy, routing: attempt.Route).ConfigureAwait(false);
+                complete, requestsUsed, captures, read, ct, premieres: premieres, movieHistories: histories,
+                policy: policy, routing: attempt.Route).ConfigureAwait(false);
             if (execution.Decision is not { Decision: CandidateDecision.Accept, Identity: { } identity } decision ||
-                !TryV3Identity(identity, decision.Scope, out var type, out var tmdbId)) return null;
-            return new(attempt, identity, decision.Reason, type, tmdbId);
+                !TryV3Identity(identity, decision.Scope, out var type, out var tmdbId)) return (null, execution.StopReason);
+            var ids = CorroboratedVideoIds.FromAccepted(execution.Candidates.Where(c => c.Identity == identity)
+                .SelectMany(c => c.KnownExternalIdentities ?? []));
+            foreach (var history in execution.MovieHistories.Where(h => h.Identity == identity))
+                ids = ids.Merge(CorroboratedVideoIds.From(history.ImdbId, null));
+            return ids.Conflict ? (null, "conflicting-provider-records") :
+                (new(attempt, identity, decision.Reason, type, tmdbId, ids), decision.Reason);
         }
     }
 
@@ -128,6 +150,11 @@ public sealed partial class PosterFetchService
                 (identity.Provider == "jikan" && material.Anime?.Identity != identity))
                 return new("material-unavailable");
 
+            var ids = decision.ExternalIds.Merge(material.Details.ExternalIds);
+            if (ids.Conflict) return new("conflicting-provider-records");
+            // The donor's links constrain repair. Only links observed again
+            // in the selected material can be persisted on the target.
+            var publicationIds = decision.Donor is null ? ids : material.Details.ExternalIds;
             var bytes = material.Bytes.ToArray();
             var extension = PosterImageWriter.Validate(bytes, ct) switch
             {
@@ -149,8 +176,9 @@ public sealed partial class PosterFetchService
                 await WriteAtomicAsync(full, bytes, ct, validated: true).ConfigureAwait(false);
                 ct.ThrowIfCancellationRequested();
                 _releases.PublishAcceptedVideo(snapshot.Id, identity.Provider, identity.Id, tmdbId, type,
-                    material.PosterPath, file, material.Details, material.Anime, externalIds: material.Details.ExternalIds,
-                    v3: new(snapshot, identity, ComputeSha256Hex(bytes), ct));
+                    material.PosterPath, file, material.Details, material.Anime,
+                    externalIds: publicationIds is { HasProof: true } ? publicationIds : null,
+                    v3: new(snapshot, identity, ComputeSha256Hex(bytes), ct, decision.Donor, RepairArtwork: decision.Donor is not null));
                 committed = true;
             }
             finally
