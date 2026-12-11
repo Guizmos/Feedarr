@@ -655,12 +655,13 @@ public sealed partial class PosterFetchService
         return true;
     }
 
-    private static async Task WriteAtomicAsync(string targetPath, byte[] bytes, CancellationToken ct)
+    private static async Task WriteAtomicAsync(string targetPath, byte[] bytes, CancellationToken ct, bool validated = false)
     {
         var tmpPath = targetPath + ".tmp";
         try
         {
-            await PosterImageWriter.WriteAsync(tmpPath, bytes, ct).ConfigureAwait(false);
+            if (validated) await File.WriteAllBytesAsync(tmpPath, bytes, ct).ConfigureAwait(false);
+            else await PosterImageWriter.WriteAsync(tmpPath, bytes, ct).ConfigureAwait(false);
             System.IO.File.Move(tmpPath, targetPath, overwrite: true);
         }
         catch
@@ -707,6 +708,7 @@ public sealed partial class PosterFetchService
 
     public int ClearPosterCache()
     {
+        using var reset = _releases.PosterLifecycle.EnterFlatCacheAsync(default).AsTask().GetAwaiter().GetResult();
         var cleared = 0;
         try
         {

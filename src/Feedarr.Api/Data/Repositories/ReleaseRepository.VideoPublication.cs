@@ -26,11 +26,13 @@ public sealed partial class ReleaseRepository
     // The complete image already exists; no network or filesystem IO inside this transaction.
     internal void PublishAcceptedVideo(long id, string provider, string providerId, int? tmdbId, string? type,
         string posterPath, string posterFile, TmdbClient.DetailsResult details, AnimeEvidence? anime = null, bool refreshExisting = false, ReleaseForPoster? sharedPoster = null,
-        CorroboratedVideoIds? externalIds = null, SupplementalPosterProvenance? artwork = null)
+        CorroboratedVideoIds? externalIds = null, SupplementalPosterProvenance? artwork = null, V3PublicationCommit? v3 = null)
     {
         if (provider is "jikan" or "igdb" or "rawg" or "theaudiodb" or "musicbrainz" or "googlebooks" or "openlibrary" or "comicvine" ? type is not null || tmdbId.HasValue : type is not ("movie" or "tv") || provider is not ("tmdb" or "tvmaze")) throw new ArgumentException(nameof(type));
+        using var matching = v3 is null ? null : BeginMatching(v3.Snapshot);
         using var conn = _db.Open();
         using var tx = conn.BeginTransaction(deferred: false);
+        if (v3 is not null) ValidateV3Publication(conn, tx, id, v3.Snapshot);
         ValidateMatching(conn, tx, id, tmdbId, provider: provider, providerId: providerId, tmdbType: type);
         if (refreshExisting)
         {
@@ -139,7 +141,15 @@ public sealed partial class ReleaseRepository
                     poster_last_attempt_ts=unixepoch(),poster_last_error=NULL WHERE id=@id;
                 """, new { id, artwork.Hash, artwork.Provider, artwork.ProviderId }, tx);
         }
-        AdvanceMatchingSnapshot(conn, tx, id);
+        if (v3 is not null)
+        {
+            conn.Execute("""
+                UPDATE releases SET poster_provider=@provider, poster_provider_id=@providerId, poster_hash=@hash,
+                    poster_last_attempt_ts=unixepoch(), poster_last_error=NULL WHERE id=@id;
+                """, new { id, provider, providerId, hash = v3.Hash }, tx);
+            v3.Cancellation.ThrowIfCancellationRequested();
+        }
+        else AdvanceMatchingSnapshot(conn, tx, id);
         tx.Commit();
     }
 

@@ -8,8 +8,11 @@ public sealed partial class RetentionService
 {
     internal const string HistoryConfirmation = "RECLAIM_UNUSED_HISTORY";
     private static readonly Regex OwnedLegacyPoster = new(
-        @"^(?:tmdb-[1-9][0-9]*-w500|(?:igdb|rawg)-[1-9][0-9]*-cover|tvmaze-[1-9][0-9]*-(?:original|medium)|(?:fanart|jikan|comicvine|theaudiodb)-[1-9][0-9]*)\.(?:jpg|jpeg|png|webp)$",
+        @"^(?:tmdb-[1-9][0-9]*-w500|(?:igdb|rawg)-[1-9][0-9]*-cover|tvmaze-[1-9][0-9]*-(?:original|medium)|(?:fanart|jikan|comicvine|theaudiodb)-[1-9][0-9]*|matching-v3-[0-9a-f]{32}-[0-9a-f]{32})\.(?:jpg|jpeg|png|webp)$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    private static readonly Regex OwnedV3TemporaryPoster = new(
+        @"\Amatching-v3-[0-9a-f]{32}-[0-9a-f]{32}\.(?:jpg|png|webp)\.tmp\z",
+        RegexOptions.CultureInvariant | RegexOptions.Compiled);
     internal Action<string>? HistoryFaultPoint { get; set; }
 
     public Task<HistoryCleanupReport> CleanupHistoryAsync(HistoryCleanupRequest request, CancellationToken ct = default)
@@ -140,6 +143,7 @@ public sealed partial class RetentionService
     {
         var resolver = new PosterPathResolver(root);
         var cutoffUtc = now.UtcDateTime.AddDays(-report.OrphanPosterRetentionDays);
+        var temporaryAttempts = 0;
         foreach (var file in files.Take(request.ScanLimit))
         {
             ct.ThrowIfCancellationRequested();
@@ -147,13 +151,14 @@ public sealed partial class RetentionService
             if (!resolver.TryResolvePosterFile(file, out var full))
             { report.ProtectedPosters++; AddHistoryReason(report, "poster:unsafe_path"); continue; }
             var protectedReason = "";
+            var ownedTemporary = OwnedV3TemporaryPoster.IsMatch(file);
             try
             {
                 var info = new FileInfo(full);
                 if (!info.Exists) { report.MissingPosterFiles++; continue; }
                 if (!PosterPathResolver.IsUnlinkedPath(full, root)) protectedReason = "symlink";
-                else if (info.Length <= 0) protectedReason = "empty_or_nonregular_file";
-                else if (!OwnedLegacyPoster.IsMatch(file)) protectedReason = "unknown_or_manual_file";
+                else if (info.Length <= 0 && !ownedTemporary) protectedReason = "empty_or_nonregular_file";
+                else if (!ownedTemporary && !OwnedLegacyPoster.IsMatch(file)) protectedReason = "unknown_or_manual_file";
                 else if (referenced.Contains(file) || (lookupReferences && _releases.HistoryPosterReferenced(file))) protectedReason = "database_reference";
                 else if (info.LastWriteTimeUtc > cutoffUtc) protectedReason = "file_grace_period";
                 else if (report.RestoreProtected) protectedReason = "pending_restore";
@@ -166,9 +171,10 @@ public sealed partial class RetentionService
                 report.PosterCandidates++;
                 report.EstimatedRecoverableBytes += info.Length;
                 if (request.DryRun) continue;
-                if (report.PosterDeleteAttempts >= request.Limit)
+                if (report.PosterDeleteAttempts >= request.Limit || ownedTemporary && temporaryAttempts >= 100)
                 { AddHistoryReason(report, "poster:attempt_limit"); continue; }
                 report.PosterDeleteAttempts++;
+                if (ownedTemporary) temporaryAttempts++;
                 using var lease = _releases.PosterLifecycle.TryEnterCollection();
                 if (lease is null) { report.PublicationBusy = true; report.ProtectedPosters++; AddHistoryReason(report, "poster:active_publication"); continue; }
                 if (HistoryRestoreProtected()) { report.RestoreProtected = true; report.ProtectedPosters++; AddHistoryReason(report, "poster:pending_restore"); continue; }
@@ -177,7 +183,8 @@ public sealed partial class RetentionService
                 // Re-read filesystem age and references after acquiring the publication lease.
                 info.Refresh();
                 if (!info.Exists) { report.MissingPosterFiles++; continue; }
-                if (!PosterPathResolver.IsUnlinkedPath(full, root) || info.Length <= 0 || info.LastWriteTimeUtc > cutoffUtc)
+                if (!PosterPathResolver.IsUnlinkedPath(full, root) ||
+                    (info.Length <= 0 && !ownedTemporary) || info.LastWriteTimeUtc > cutoffUtc)
                 { report.ProtectedPosters++; AddHistoryReason(report, "poster:changed_before_delete"); continue; }
                 var bytes = info.Length;
                 if (_releases.DeleteHistoryPosterIfUnreferenced(file, () =>

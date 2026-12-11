@@ -9,6 +9,11 @@ public sealed class ReleaseForPoster
 
     public long Id { get; set; }
     public long SourceId { get; set; }
+    internal string? ReleaseGuid { get; set; }
+    internal bool ManualTitleOverride { get; set; }
+    internal string? PublicationRawJson { get; set; }
+    internal string? PublicationRawMediaType { get; set; }
+    internal bool PublicationHasFlatReference { get; set; }
     public bool IsDirectRss { get; set; }
     public long? EntityId { get; set; }
     public string? Title { get; set; }
