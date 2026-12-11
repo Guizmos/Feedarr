@@ -14,9 +14,10 @@ internal static class ExactComparison
         var title = new TitleInterpretation(input.Raw);
         var evidence = new MatchingEvidenceVector();
         evidence.RecordInput(title, input.Context, input.Complete, input.Routing);
-        var rawRanking = SearchCandidateRanker.RankRaw(input.Context, input.Candidates, input.Policy, evidence);
+        var evaluations = new OfflineCandidateEvaluations(input.Context, input.Policy, evidence);
+        var rawRanking = SearchCandidateRanker.RankRaw(input.Context, input.Candidates, input.Policy, evidence, evaluations);
         var exact = ExactIdentityPolicy.Evaluate(title, input.Context,
-            input.Candidates, input.Complete, input.Policy, input.Premieres);
+            input.Candidates, input.Complete, input.Policy, input.Premieres, evaluations: evaluations);
         evidence.RecordOutcome(rawRanking, exact, input.Premieres);
         var observations = evidence.Read();
         var family = MatchingFamilyPolicy.Decide(title, input.Context, rawRanking, exact, observations, input.Routing);

@@ -32,7 +32,56 @@ internal sealed class MatchingEvidenceVector
         Converters = { new JsonStringEnumConverter() }
     };
     private static readonly EvidenceSource Release = new("release");
-    private readonly SortedDictionary<string, MatchingEvidence> _observations = new(StringComparer.Ordinal);
+    private readonly SortedDictionary<ObservationKey, MatchingEvidence> _observations = new();
+    private readonly Dictionary<object, string> _encoded = new();
+
+    private string Encode(object? value)
+    {
+        if (value is null) return "null";
+        if (!_encoded.TryGetValue(value, out var text))
+            _encoded.Add(value, text = JsonSerializer.Serialize(value, Serialization));
+        return text;
+    }
+
+    private static class EncodedEnum<T> where T : struct, Enum
+    {
+        internal static readonly Dictionary<T, string> Values = Enum.GetValues<T>()
+            .ToDictionary(value => value, value => JsonSerializer.Serialize(value, Serialization));
+    }
+
+    // Same field order as the diagnostic JSON. Keeping components separate
+    // avoids serializing the value and the surrounding observation twice.
+    private readonly record struct ObservationKey(string Dimension, string Scope, string Identity, string Source,
+        string Provenance, string State, string Reliability, string Value, string? Query) : IComparable<ObservationKey>
+    {
+        public int CompareTo(ObservationKey other)
+        {
+            var order = string.CompareOrdinal(Dimension, other.Dimension);
+            if (order != 0) return order;
+            order = string.CompareOrdinal(Scope, other.Scope);
+            if (order != 0) return order;
+            order = string.CompareOrdinal(Identity, other.Identity);
+            if (order != 0) return order;
+            order = string.CompareOrdinal(Source, other.Source);
+            if (order != 0) return order;
+            order = string.CompareOrdinal(Provenance, other.Provenance);
+            if (order != 0) return order;
+            order = string.CompareOrdinal(State, other.State);
+            if (order != 0) return order;
+            order = string.CompareOrdinal(Reliability, other.Reliability);
+            if (order != 0) return order;
+            // A number can be a prefix of another JSON value. In the complete
+            // key it is followed by a comma or closing brace, not end of string.
+            if (Value.Length < other.Value.Length && other.Value.StartsWith(Value, StringComparison.Ordinal))
+                return (Query is null ? '}' : ',').CompareTo(other.Value[Value.Length]);
+            if (other.Value.Length < Value.Length && Value.StartsWith(other.Value, StringComparison.Ordinal))
+                return Value[other.Value.Length].CompareTo(other.Query is null ? '}' : ',');
+            order = string.CompareOrdinal(Value, other.Value);
+            if (order != 0) return order;
+            if (Query is null) return other.Query is null ? 0 : 1;
+            return other.Query is null ? -1 : string.CompareOrdinal(Query, other.Query);
+        }
+    }
 
     internal IReadOnlyList<MatchingEvidence> Read() => _observations.Values.ToArray();
 
@@ -318,9 +367,11 @@ internal sealed class MatchingEvidenceVector
     private void Add(EvidenceDimension dimension, string scope, SearchIdentity? identity, EvidenceSource source,
         string provenance, EvidenceState state, EvidenceReliability reliability, object? value, SearchCandidate? query = null)
     {
-        var observation = new MatchingEvidence(dimension, scope, identity, source, provenance, state, reliability,
-            JsonSerializer.SerializeToElement(value, Serialization), query);
-        _observations.TryAdd(JsonSerializer.Serialize(observation, Serialization), observation);
+        var encodedValue = JsonSerializer.SerializeToElement(value, Serialization);
+        var key = new ObservationKey(EncodedEnum<EvidenceDimension>.Values[dimension], Encode(scope), Encode(identity), Encode(source),
+            Encode(provenance), EncodedEnum<EvidenceState>.Values[state], EncodedEnum<EvidenceReliability>.Values[reliability],
+            encodedValue.GetRawText(), query is null ? null : Encode(query));
+        _observations.TryAdd(key, new(dimension, scope, identity, source, provenance, state, reliability, encodedValue, query));
     }
 
     private static SearchIdentity Canonical(SearchIdentity identity)

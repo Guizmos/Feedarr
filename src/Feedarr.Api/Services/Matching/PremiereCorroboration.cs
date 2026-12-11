@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using Feedarr.Api.Services.Titles;
 
 namespace Feedarr.Api.Services.Matching;
@@ -7,6 +8,15 @@ internal enum PremiereCorroborationState { NotApplicable, Unverified, Agrees, Di
 
 internal static class PremiereCorroboration
 {
+    internal static int? ReadWitnessYear(SearchIdentity witness, JsonElement record)
+    {
+        if (witness is not { Provider: "tvmaze", MediaType: SearchMediaType.Series } ||
+            TelevisionCandidates.Number(record, "id")?.ToString(CultureInfo.InvariantCulture) != witness.Id)
+            return null;
+        return DateOnly.TryParseExact(TelevisionCandidates.Text(record, "premiered"), "yyyy-MM-dd",
+            CultureInfo.InvariantCulture, DateTimeStyles.None, out var date) && date.Year is >= 1801 and <= 2099 ? date.Year : null;
+    }
+
     // The witness must already be qualified by TelevisionEvidence. The value in
     // this input is the first-air year of the work, never an episode date.
     internal static PremiereCorroborationState Qualify(SearchIdentity identity, SearchIdentity? verifiedWitness,

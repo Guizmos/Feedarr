@@ -23,6 +23,92 @@ public sealed class MatchingEvidenceVectorTests
     }
 
     [Fact]
+    public void StructuredKeysMatchLegacyJsonDeduplicationAndOrder()
+    {
+        var options = new JsonSerializerOptions
+        {
+            Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() }
+        };
+        var id = new SearchIdentity("tmdb", SearchMediaType.Series, "1");
+        var other = id with { Id = "10" };
+        var firstQuery = Query() with { Title = "Alpha \"été\"\\\n" };
+        var secondQuery = firstQuery with { Year = 2024, YearEvidence = CandidateYearEvidence.Hypothesis };
+
+        // Feed both implementations the same observations, including JSON number
+        // prefixes where the next character in the legacy key affects ordering.
+        var values = new object?[] { null, 1, 10, 100, -1, -10, 1.25, 1.0m, true, "é\\\"\n", id, new { Text = "\t", Value = 1 } };
+        var observations =
+            (from value in values
+             from owner in new SearchIdentity?[] { null, id, other }
+             from source in new[] { new EvidenceSource("catalogue", owner), new EvidenceSource("indexer") }
+             from query in new[] { null, firstQuery, secondQuery }
+             from state in new[] { EvidenceState.Concordant, EvidenceState.Contradictory }
+             select (value, owner, source, query, state)).ToArray();
+        var legacy = new SortedDictionary<string, MatchingEvidence>(StringComparer.Ordinal);
+        var vector = new MatchingEvidenceVector();
+        var add = typeof(MatchingEvidenceVector).GetMethod("Add", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .CreateDelegate<Action<EvidenceDimension, string, SearchIdentity?, EvidenceSource, string, EvidenceState, EvidenceReliability, object?, SearchCandidate?>>(vector);
+        foreach (var (value, owner, source, query, state) in observations.Reverse().Concat(observations))
+        {
+            const string scope = "work";
+            const string provenance = "ranker-title-comparison";
+            var observation = new MatchingEvidence(EvidenceDimension.Title, scope, owner, source, provenance, state,
+                EvidenceReliability.Qualified, JsonSerializer.SerializeToElement(value, options), query);
+            legacy.TryAdd(JsonSerializer.Serialize(observation, options), observation);
+            add(observation.Dimension, scope, owner, source, provenance, state, observation.Reliability, value, query);
+        }
+
+        Assert.Equal(legacy.Keys.ToArray(), vector.Read().Select(observation => JsonSerializer.Serialize(observation, options)).ToArray());
+    }
+
+    [Fact]
+    public void SharedEvaluationMatchesDirectRankingAndExactChecksAcrossQueriesRowsAndPasses()
+    {
+        var id = new SearchIdentity("tmdb", SearchMediaType.Series, "1");
+        var episodeQuery = Query() with { Title = "Alpha The Great Escape" };
+        var programmeQuery = Query();
+        var context = new CandidateRankingContext([episodeQuery, programmeQuery], UnifiedCategory.Serie, SearchMediaType.Series);
+        var policy = new CandidateRankingPolicy(ContextualVideoDecision: true);
+        var row = new ProviderSearchCandidate(id, "Alpha", 2024, OfficialTitles:
+            [new("Alpha", id, ProviderTitleKind.Original, ProviderTitleSource.SearchOriginalTitle)]);
+        var contradiction = row with { Year = 1990 };
+        ProviderSearchCandidate[] rows = [row, contradiction];
+        var title = new TitleInterpretation("Alpha");
+        var evidence = new MatchingEvidenceVector();
+        var directEvidence = new MatchingEvidenceVector();
+        var evaluations = new OfflineCandidateEvaluations(context, policy, evidence);
+
+        foreach (var candidate in rows)
+        for (var index = 0; index < context.Queries.Count; index++)
+        {
+            var query = context.Queries[index];
+            var cached = evaluations.Read(candidate, index);
+            var direct = SearchCandidateRanker.Evaluate(context, query, index, candidate, policy, useRawScore: true);
+            var legacy = SearchCandidateRanker.Evaluate(context, query, index, candidate, policy);
+            Assert.Same(cached, evaluations.Read(candidate, index));
+            Assert.Equal(JsonSerializer.Serialize(direct), JsonSerializer.Serialize(cached));
+            Assert.Equal(legacy.PositiveReasons.ToArray(), cached.PositiveReasons.ToArray());
+            Assert.Equal(legacy.Contradictions.ToArray(), cached.Contradictions.ToArray());
+        }
+        Assert.NotSame(evaluations.Read(row, 0), evaluations.Read(contradiction, 0));
+        Assert.NotEqual(evaluations.Read(row, 0).Contradictions.Count, evaluations.Read(row, 1).Contradictions.Count);
+        foreach (var pool in new[] { rows, rows.Reverse().ToArray() })
+        {
+            var direct = SearchCandidateRanker.RankRaw(context, pool, policy, directEvidence);
+            var shared = SearchCandidateRanker.RankRaw(context, pool, policy, evidence, evaluations);
+            Assert.Equal(JsonSerializer.Serialize(direct), JsonSerializer.Serialize(shared));
+            Assert.Equal(JsonSerializer.Serialize(ExactIdentityPolicy.Evaluate(title, context, pool, true, policy)),
+                JsonSerializer.Serialize(ExactIdentityPolicy.Evaluate(title, context, pool, true, policy, evaluations: evaluations)));
+        }
+        Assert.Equal(JsonSerializer.Serialize(directEvidence.Read()), JsonSerializer.Serialize(evidence.Read()));
+
+        var next = context with { ConfirmedYear = 1990 };
+        var nextEvaluation = new OfflineCandidateEvaluations(next, policy, new());
+        Assert.Contains(nextEvaluation.Read(row, 1).Contradictions, c => c.IsStrong);
+        Assert.DoesNotContain(evaluations.Read(row, 1).Contradictions, c => c.IsStrong);
+    }
+
+    [Fact]
     public void MissingContradictedAndConcordantPlatformFactsRemainDistinct()
     {
         var gameId = new SearchIdentity("igdb", SearchMediaType.Game, "1");

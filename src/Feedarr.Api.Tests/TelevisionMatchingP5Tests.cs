@@ -146,14 +146,17 @@ public sealed class TelevisionMatchingP5Tests
                 JsonSerializer.Serialize(new{id=2,name="Foreign",premiered="2000-01-01",externals=new{thetvdb=77,imdb=conflict?"tt7654321":"tt1234567"}});
             return Task.FromResult<JsonElement?>(Json(value));
         }
+        var premieres = new List<ExactPremiereEvidence>();
         if(conflict)
         {
-            var error=await Assert.ThrowsAsync<InvalidDataException>(()=>TelevisionCandidates.EnrichAsync(context.Queries,UnifiedCategory.Serie,raw,[new(Id,"Foreign",2000)],Get,true,default));
+            var error=await Assert.ThrowsAsync<InvalidDataException>(()=>TelevisionCandidates.EnrichAsync(context.Queries,UnifiedCategory.Serie,raw,[new(Id,"Foreign",2000)],Get,true,default,onPremiere: premieres.Add));
             Assert.Equal("tv_external_identity_conflict",error.Message);
+            Assert.Empty(premieres);
         }
         else
         {
-            var rows=await TelevisionCandidates.EnrichAsync(context.Queries,UnifiedCategory.Serie,raw,[new(Id,"Foreign",2000)],Get,true,default);
+            var rows=await TelevisionCandidates.EnrichAsync(context.Queries,UnifiedCategory.Serie,raw,[new(Id,"Foreign",2000)],Get,true,default,onPremiere: premieres.Add);
+            Assert.Equal(new ExactPremiereEvidence(Id, new("tvmaze", SearchMediaType.Series, "2"), 2000), Assert.Single(premieres));
             Assert.Single(rows); Assert.Equal(Id,rows[0].Identity);
             Assert.Equal(CandidateDecision.Accept,SearchCandidateRanker.Rank(context,rows).Decision);
             Assert.Contains(rows[0].OfficialTitles!,t=>t.Title=="Programme"&&t.Identity==Id);

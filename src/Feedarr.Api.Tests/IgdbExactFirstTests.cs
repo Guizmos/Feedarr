@@ -11,6 +11,69 @@ public sealed class IgdbExactFirstTests
     private static HttpResponseMessage Reply(string rows, HttpStatusCode status = HttpStatusCode.OK) =>
         new(status) { Content = new StringContent(rows, Encoding.UTF8, "application/json") };
 
+    [Fact]
+    public async Task SuppliedApostropheVariantsShareOneExactWindowAndCache()
+    {
+        const string real = """{"id":289433,"name":"Don't Fret","platforms":[6]}""";
+        var requests = new List<string>();
+        using var rig = new PosterMatchingContractTestRig(PosterContractScenario.GameIgdbHit,
+            igdbResponse: async (request, ct) =>
+            {
+                if (request.RequestUri!.Host != "api.igdb.com") return null;
+                var body = await request.Content!.ReadAsStringAsync(ct);
+                requests.Add(body);
+                if (body.Contains("""name ~ "Dont Fret" """.TrimEnd(), StringComparison.Ordinal)) return Reply("[]");
+                Assert.Contains("""name ~ "Don't Fret" | alternative_names.name ~ "Don't Fret" """.TrimEnd(), body);
+                Assert.Contains("""name ~ "Don’t Fret" | alternative_names.name ~ "Don’t Fret" """.TrimEnd(), body);
+                return Reply(body.Contains("offset 0;", StringComparison.Ordinal) ? $"[{real}]" : "[]");
+            });
+
+        Assert.Equal(1, (await rig.Igdb.ReadExactMatchingCandidatesAsync("Don’t Fret", default)).GetArrayLength());
+        Assert.Equal(1, (await rig.Igdb.ReadExactMatchingCandidatesAsync("Don't Fret", default)).GetArrayLength());
+        Assert.Equal(3, requests.Count);
+        Assert.Equal(0, (await rig.Igdb.ReadExactMatchingCandidatesAsync("Dont Fret", default)).GetArrayLength());
+        Assert.Equal(4, requests.Count);
+        Assert.DoesNotContain("'", requests[^1]);
+        Assert.DoesNotContain("’", requests[^1]);
+    }
+
+    [Fact]
+    public async Task QuotedApostropheVariantsPreserveEscapingAndDoNotWarmTheV2BroadCache()
+    {
+        const string title = """Don't "Look" \ Back""";
+        const string variant = """Don’t "Look" \ Back""";
+        const string escaped = """Don't \"Look\" \\ Back""";
+        const string escapedVariant = """Don’t \"Look\" \\ Back""";
+        var requests = new List<string>();
+        using var rig = new PosterMatchingContractTestRig(PosterContractScenario.GameIgdbHit,
+            igdbResponse: async (request, ct) =>
+            {
+                if (request.RequestUri!.Host != "api.igdb.com") return null;
+                var body = await request.Content!.ReadAsStringAsync(ct);
+                requests.Add(body);
+                return Reply(body.Contains("offset 0;", StringComparison.Ordinal) ? """[{"id":1,"name":"Alpha"}]""" : "[]");
+            });
+
+        await rig.Igdb.ReadExactMatchingCandidatesAsync(title, default);
+        await rig.Igdb.ReadExactMatchingCandidatesAsync(variant, default);
+        Assert.Equal(3, requests.Count);
+        Assert.All(requests, body =>
+        {
+            Assert.StartsWith($"where name ~ \"{escaped}\" | alternative_names.name ~ \"{escaped}\" | name ~ \"{escapedVariant}\" | alternative_names.name ~ \"{escapedVariant}\"; sort id asc;", body);
+            Assert.Contains("limit 101;", body);
+        });
+
+        await rig.Igdb.ReadMatchingCandidatesAsync($" {title} ", default);
+        await rig.Igdb.ReadMatchingCandidatesAsync(title, default);
+        Assert.Equal(6, requests.Count);
+        Assert.All(requests.Skip(3), body =>
+        {
+            Assert.StartsWith($"search \"{escaped}\";", body);
+            Assert.DoesNotContain(escapedVariant, body);
+            Assert.Contains("limit 101;", body);
+        });
+    }
+
     [Theory]
     [InlineData(false, false, false)]
     [InlineData(true, false, false)]

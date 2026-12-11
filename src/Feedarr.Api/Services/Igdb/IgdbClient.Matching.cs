@@ -75,9 +75,12 @@ public sealed partial class IgdbClient
         var fingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
             credentials.ClientId + "\0" + credentials.ClientSecret)));
         var fetched = false;
-        var strategy = exact ? "igdb-exact-window-v1" : "igdb-window-v1";
-        var response = await _matchingState.Responses.GetAsync($"{strategy}:{fingerprint}:{CleanQuery(title)}",
-            async token => { fetched = true; return new CompleteResponse(await ReadCompleteMatchingWindowAsync(title, credentials, exact, token).ConfigureAwait(false)); },
+        var cleaned = CleanQuery(title);
+        var exactNames = exact ? ExactNames(cleaned) : null;
+        var strategy = exact ? "igdb-exact-window-v2" : "igdb-window-v1";
+        var cacheTitle = exactNames is null ? cleaned : string.Join('\n', exactNames);
+        var response = await _matchingState.Responses.GetAsync($"{strategy}:{fingerprint}:{cacheTitle}",
+            async token => { fetched = true; return new CompleteResponse(await ReadCompleteMatchingWindowAsync(cleaned, credentials, exactNames, token).ConfigureAwait(false)); },
             value => GetCreds() == credentials && ValidMatchingResponse(value.Value), ct).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
         MatchingAttemptDiagnostics.Current?.Response("igdb", fetched ? "provider_response" : "cache_or_coalesced");
@@ -111,7 +114,12 @@ public sealed partial class IgdbClient
         return error;
     }
 
-    private async Task<JsonElement> ReadCompleteMatchingWindowAsync(string title, (string ClientId, string ClientSecret) credentials, bool exact, CancellationToken ct)
+    private static string[] ExactNames(string title) =>
+        new[] { title, title.Replace('’', '\''), title.Replace('\'', '’') }.Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal).ToArray();
+
+    private async Task<JsonElement> ReadCompleteMatchingWindowAsync(string title, (string ClientId, string ClientSecret) credentials,
+        string[]? exactNames, CancellationToken ct)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(60));
@@ -124,10 +132,12 @@ public sealed partial class IgdbClient
         var offset = 0;
         const int window = MatchingPageSize * MatchingMaximumPages + 1;
         var requests = 0;
-        var literal = $"\"{EscapeIgdb(CleanQuery(title))}\"";
-        // An exact filter has stable ID order. Keep the provider's relevance order for broad search.
-        var plan = exact ? $"where name ~ {literal} | alternative_names.name ~ {literal}; sort id asc;"
-            : $"search {literal};";
+        // Merge punctuation variants of a supplied apostrophe into one exact
+        // window. A title without an apostrophe never generates invented spellings.
+        var terms = exactNames?.Select(name =>
+            $"name ~ \"{EscapeIgdb(name)}\" | alternative_names.name ~ \"{EscapeIgdb(name)}\"");
+        var plan = terms is null ? $"search \"{EscapeIgdb(title)}\";"
+            : $"where {string.Join(" | ", terms)}; sort id asc;";
         InvalidDataException Coverage(string reason)
         {
             var error = new InvalidDataException("game_search_coverage_unavailable");
@@ -189,7 +199,7 @@ public sealed partial class IgdbClient
             if (!SameMatchingRecord(first, await Page(0, window, "window_recheck").ConfigureAwait(false))) throw Coverage("window_changed");
         }
         ct.ThrowIfCancellationRequested();
-        MatchingAttemptDiagnostics.Current?.Collection(exact ? "igdb_exact_window" : "igdb_single_window", "complete", requests, requests);
+        MatchingAttemptDiagnostics.Current?.Collection(exactNames is not null ? "igdb_exact_window" : "igdb_single_window", "complete", requests, requests);
         return JsonSerializer.SerializeToElement(collected);
     }
 }

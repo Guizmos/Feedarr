@@ -1,3 +1,4 @@
+using Feedarr.Api.Services.Posters;
 using System.Globalization;
 using System.Text.Json.Serialization;
 using Feedarr.Api.Models;
@@ -31,7 +32,8 @@ internal static class ExactIdentityPolicy
 {
     internal static ExactIdentityDecision Evaluate(TitleInterpretation title, CandidateRankingContext context,
         IReadOnlyList<ProviderSearchCandidate> pool, bool complete, CandidateRankingPolicy? policy = null,
-        IReadOnlyList<ExactPremiereEvidence>? premieres = null)
+        IReadOnlyList<ExactPremiereEvidence>? premieres = null, IReadOnlyList<MovieHistoryObservation>? movieHistories = null,
+        OfflineCandidateEvaluations? evaluations = null)
     {
         if (context.IsLocked || context.HasManualCorrection || context.EstablishedIdentity is not null)
             return new(ExactIdentityOutcome.PreserveExisting, "existing-identity-or-lock-preserved");
@@ -51,6 +53,9 @@ internal static class ExactIdentityPolicy
         var workYear = context.ConfirmedYear ?? parsedYear;
         if (context.ConfirmedYear is { } confirmed && parsedYear is { } parsed && parsed != confirmed)
             return new(ExactIdentityOutcome.Abstain, "conflicting-work-years");
+
+        RankedSearchCandidate Assess(ProviderSearchCandidate row, SearchCandidate query, int index) =>
+            evaluations is null ? SearchCandidateRanker.Evaluate(context, query, index, row, policy) : evaluations.Read(row, index);
 
         var queries = context.Queries.Select((query, index) => (Query: query, Index: index)).ToArray();
         var groups = pool.GroupBy(c => SearchCandidateRanker.Key(c.Identity))
@@ -75,7 +80,7 @@ internal static class ExactIdentityPolicy
                 .Select(row => (Row: row, q.Query, q.Index))).ToArray();
             if (matches.Length == 0)
             {
-                if (group.Any(row => queries.Any(q => PlausibleRival(context, q.Query, row, workYear, policy))))
+                if (group.Any(row => queries.Any(q => PlausibleRival(context, q.Query, row, workYear, policy, () => Assess(row, q.Query, q.Index)))))
                 {
                     rivals.Add(identity);
                     compared.Add(new(identity, group.ToArray(), OwnsTitle: false, Admissible: false));
@@ -102,9 +107,9 @@ internal static class ExactIdentityPolicy
             }
 
             rivals.Add(identity);
-            var admittedQuery = matches.Where(hit => Admissible(hit.Row, hit.Query, hit.Index, context, temporal, workYear, policy, premieres ?? []) &&
-                group.All(row => !SearchCandidateRanker.Evaluate(context, hit.Query, hit.Index, row, policy)
-                    .Contradictions.Any(veto => veto.IsStrong && veto.Code is not
+            var originalYear = HomonymPolicy.MovieOriginalYear(identity, movieHistories);
+            var admittedQuery = matches.Where(hit => (!workYear.HasValue || !originalYear.HasValue || originalYear == workYear) && Admissible(hit.Row, hit.Query, context, temporal, workYear, Assess(hit.Row, hit.Query, hit.Index), premieres ?? []) &&
+                group.All(row => !Assess(row, hit.Query, hit.Index).Contradictions.Any(veto => veto.IsStrong && veto.Code is not
                         ("title-similarity-insufficient" or "title-number-mismatch" or "title-numeric-punctuation-mismatch"))))
                 .Select(hit => (int?)hit.Index).FirstOrDefault();
             if (admittedQuery is { } index) candidates.Add(identity, index);
@@ -112,7 +117,7 @@ internal static class ExactIdentityPolicy
         }
 
         if (!exactFound) return new(ExactIdentityOutcome.ScoringAllowed, "no-official-exact-title");
-        var homonyms = HomonymPolicy.Compare(context, temporal, workYear, compared, premieres ?? []);
+        var homonyms = HomonymPolicy.Compare(context, temporal, workYear, compared, premieres ?? [], movieHistories);
         if (rivals.Count > 1)
         {
             if (homonyms is { Outcome: HomonymOutcome.Discriminated, Preferred: { } winner })
@@ -149,13 +154,13 @@ internal static class ExactIdentityPolicy
         OfficialCompoundTitle.NumericPunctuationAgrees(query, title);
 
     private static bool PlausibleRival(CandidateRankingContext context, SearchCandidate query,
-        ProviderSearchCandidate row, int? workYear, CandidateRankingPolicy policy) =>
+        ProviderSearchCandidate row, int? workYear, CandidateRankingPolicy policy, Func<RankedSearchCandidate> assess) =>
         (!workYear.HasValue || !row.Year.HasValue ||
             Math.Abs((long)workYear.Value - row.Year.Value) <= (context.ConfirmedYear.HasValue ? policy.ConfirmedYearTolerance : policy.ParsedYearTolerance)) &&
         (SameTitle(query.Title, row.Title) ||
          OfficialCompoundTitle.Match(TitleNormalizer.NormalizeTitleStrict(query.Title), row) is not null ||
          OfficialCompoundTitle.Recognize(query, context, row, out _) is not null) &&
-        SearchCandidateRanker.Evaluate(context, query, 0, row, policy).Contradictions.All(c => !c.IsStrong ||
+        assess().Contradictions.All(c => !c.IsStrong ||
             c.Code is "game-edition-mismatch" or "pc-platform-mismatch" &&
             !GameRivalScope.Incompatible(context, row));
 
@@ -184,11 +189,10 @@ internal static class ExactIdentityPolicy
         return false;
     }
 
-    private static bool Admissible(ProviderSearchCandidate row, SearchCandidate query, int index,
-        CandidateRankingContext context, IReadOnlyList<TemporalOccurrence> temporal, int? workYear, CandidateRankingPolicy policy,
+    private static bool Admissible(ProviderSearchCandidate row, SearchCandidate query,
+        CandidateRankingContext context, IReadOnlyList<TemporalOccurrence> temporal, int? workYear, RankedSearchCandidate assessment,
         IReadOnlyList<ExactPremiereEvidence> premieres)
     {
-        var assessment = SearchCandidateRanker.Evaluate(context, query, index, row, policy);
         var independent = assessment.PositiveReasons.Contains("verified-cross-provider-tv-identity") ||
             assessment.PositiveReasons.Contains("trusted-identity-agrees");
         if (assessment.Contradictions.Any(c => c.Code != "hypothesis-needs-independent-evidence" || !independent))
