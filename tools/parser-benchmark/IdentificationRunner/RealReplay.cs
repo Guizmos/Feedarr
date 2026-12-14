@@ -85,7 +85,7 @@ internal static class RealReplay
             {
                 if (input.Engine == "V2")
                 {
-                    var result = await rig.Posters.FetchPosterAsync(id, default, logSingle: false);
+                    var result = await rig.Posters.FetchPosterWithEngineAsync(id, default, skipIfExists: true, engine: IsolatedMatchingEngine.V2, logSingle: false);
                     status = result.StatusCode.ToString(System.Globalization.CultureInfo.InvariantCulture);
                     decisionReads = logger.DecisionRequests;
                 }
