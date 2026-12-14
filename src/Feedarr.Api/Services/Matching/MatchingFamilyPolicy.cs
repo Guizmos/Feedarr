@@ -19,7 +19,7 @@ internal static class MatchingFamilyPolicy
         CandidateRankingResult ranking, ExactIdentityDecision exact, IReadOnlyList<MatchingEvidence> evidence,
         RoutingQualification? routing = null, IReadOnlyList<MovieHistoryObservation>? movieHistories = null)
     {
-        var scope = Scope(context);
+        var scope = Scope(context.Category, context.ExpectedMediaType);
         if (exact.Outcome is ExactIdentityOutcome.PreserveExisting or ExactIdentityOutcome.Abstain)
             return new(scope, CandidateDecision.Ambiguous, null, exact.Reason, []);
         var identity = exact.Outcome == ExactIdentityOutcome.Admissible ? exact.Identity : ranking.SelectedIdentity;
@@ -82,7 +82,7 @@ internal static class MatchingFamilyPolicy
                 assessment.Checks.AsReadOnly());
     }
 
-    private static FamilyMediaScope Scope(CandidateRankingContext context) => (context.Category, context.ExpectedMediaType) switch
+    internal static FamilyMediaScope Scope(UnifiedCategory category, SearchMediaType mediaType) => (category, mediaType) switch
     {
         (UnifiedCategory.Spectacle, SearchMediaType.Movie) => FamilyMediaScope.UnitaryShow,
         (UnifiedCategory.Spectacle, SearchMediaType.Series) => FamilyMediaScope.RecurringShow,

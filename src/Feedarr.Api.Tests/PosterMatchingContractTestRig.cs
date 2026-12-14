@@ -68,7 +68,7 @@ internal sealed class PosterMatchingContractTestRig : IDisposable
 {
     private readonly TestWorkspace _workspace;
     private readonly Db _db;
-    private readonly ReleaseRepository _releases;
+    private ReleaseRepository _releases;
     private PosterFetchService _posters;
     private readonly Func<AppOptions, PosterFetchService> _createPosters;
     private readonly TmdbHandler _tmdbHandler;
@@ -100,7 +100,7 @@ internal sealed class PosterMatchingContractTestRig : IDisposable
         IgdbMatchingState? igdbMatchingState = null,
         Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage?>>? tvmazeResponse = null,
         Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage?>>? fanartResponse = null,
-        IPosterFileStore? posterFileStore = null)
+        IPosterFileStore? posterFileStore = null, bool isolatedV3 = false)
     {
         _workspace = new TestWorkspace();
 
@@ -210,7 +210,7 @@ internal sealed class PosterMatchingContractTestRig : IDisposable
             new TestWebHostEnvironment(_workspace.RootDir),
             orchestrator,
             resolver,
-            posterLogger ?? NullLogger<PosterFetchService>.Instance, fileStore: posterFileStore, automaticVideoArtwork: AutomaticArtwork);
+            posterLogger ?? NullLogger<PosterFetchService>.Instance, fileStore: posterFileStore, automaticVideoArtwork: AutomaticArtwork) { IsolatedV3Allowed = isolatedV3 };
 
         _posters = _createPosters(posterOptions);
         SeedSource();
@@ -218,10 +218,12 @@ internal sealed class PosterMatchingContractTestRig : IDisposable
 
     internal AutomaticVideoArtwork? AutomaticArtwork { get; set; }
     internal string PostersDirectory => Path.Combine(_workspace.DataDir, "posters");
-    internal void RestartPosters(Action<AppOptions> configure)
+    internal void RestartPosters(Action<AppOptions> configure, bool reopenRepository = false)
     {
         var options = new AppOptions { DataDir = _workspace.DataDir, DbFileName = "feedarr.db" };
         configure(options);
+        if (reopenRepository)
+            _releases = new ReleaseRepository(_db, new TitleParser(), new UnifiedCategoryResolver());
         _posters = _createPosters(options);
     }
 

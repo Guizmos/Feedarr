@@ -24,6 +24,16 @@ public sealed class PosterMatchingOrchestrator
         _genericMatchingStrategy = genericMatchingStrategy;
     }
 
+    internal async Task<PosterFetchService.IsolatedMatchingResult> FetchIsolatedAsync(
+        PosterFetchService core, long id, IsolatedMatchingEngine engine, CancellationToken ct)
+    {
+        if (engine == IsolatedMatchingEngine.V3)
+            return await core.ExecuteIsolatedV3Async(id, ct).ConfigureAwait(false);
+        if (engine != IsolatedMatchingEngine.V2) throw new ArgumentOutOfRangeException(nameof(engine));
+        var result = await core.FetchPosterAsync(id, ct, logSingle: false).ConfigureAwait(false);
+        return new(result.Ok ? "v2-success" : "v2-refused");
+    }
+
     public Task<PosterFetchResult> FetchPosterAsync(
         PosterFetchService core,
         PosterFetchRoutingContext context,

@@ -29,22 +29,12 @@ public sealed partial class PosterFetchService
             if (_releases.ReadMatchingShadowState(releaseId) != state) throw new ReleaseRepository.StaleMatchException();
             _releases.ValidateMatching(releaseId);
             var selected = rows.Single(r => r.Candidate.Identity == identity);
-            var raw = selected.Details;
-            string? image = null;
-            if (raw.TryGetProperty("images", out var images) && images.ValueKind == System.Text.Json.JsonValueKind.Object)
-                foreach (var format in new[] { "jpg", "webp" })
-                    if (image is null && images.TryGetProperty(format, out var paths)) image = JikanCandidateAdapter.Text(paths, "large_image_url") ?? JikanCandidateAdapter.Text(paths, "image_url");
+            var artwork = ReadAnimeArtwork(selected);
+            var image = artwork.Path;
             if (string.IsNullOrWhiteSpace(image)) return Abstain("selected_identity_poster_unavailable");
             var bytes = await RunOthersAsync(token => _jikan.DownloadImageAsync(image, token), timeout.Token).ConfigureAwait(false);
             if (bytes is not { Length: > 0 }) return Abstain("jikan_poster_unavailable", 503);
-            var englishTitle = JikanCandidateAdapter.ProviderTitle(raw, "English", "title_english");
-            var title = string.IsNullOrWhiteSpace(englishTitle) ? JikanCandidateAdapter.ProviderTitle(raw, "Default", "title") : englishTitle;
-            var genres = raw.TryGetProperty("genres", out var genreList) && genreList.ValueKind == System.Text.Json.JsonValueKind.Array
-                ? string.Join(", ", genreList.EnumerateArray().Select(g => JikanCandidateAdapter.Text(g, "name")).Where(g => !string.IsNullOrWhiteSpace(g))) : null;
-            var date = raw.TryGetProperty("aired", out var aired) ? JikanCandidateAdapter.Text(aired, "from") : null;
-            var details = new TmdbClient.DetailsResult(title, JikanCandidateAdapter.Text(raw, "synopsis"), null, genres,
-                date, null, raw.TryGetProperty("score", out var score) && score.ValueKind == System.Text.Json.JsonValueKind.Number && score.TryGetDouble(out var rating) && rating > 0 ? rating : null,
-                null, null, null, null);
+            var details = artwork.Details;
             var extension = InferFileExtensionFromUrl(image, ".jpg");
             var file = $"jikan-{identity.Id}-v2-{Guid.NewGuid():N}{extension}";
             var full = Path.Combine(PostersDirAbs, file); var committed = false;

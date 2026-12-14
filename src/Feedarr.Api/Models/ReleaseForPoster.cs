@@ -13,7 +13,12 @@ public sealed class ReleaseForPoster
     internal bool ManualTitleOverride { get; set; }
     internal string? PublicationRawJson { get; set; }
     internal string? PublicationRawMediaType { get; set; }
-    internal bool PublicationHasFlatReference { get; set; }
+    internal bool PublicationOwnsFlatReference { get; set; }
+    internal bool PublicationSourceEnabled { get; set; }
+    internal string? PublicationProof { get; set; }
+    internal string? PublicationEntityImdbId { get; set; }
+    internal int? PublicationEntityTvdbId { get; set; }
+    internal int? PublicationReleaseTvdbId { get; set; }
     public bool IsDirectRss { get; set; }
     public long? EntityId { get; set; }
     public string? Title { get; set; }
