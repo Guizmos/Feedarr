@@ -6,18 +6,19 @@ namespace Feedarr.Api.Tests;
 public sealed class TitleParserResidualSuffixTests
 {
     [Theory]
-    [InlineData("Show.2026.S01.COMPLETE.VOSTFR.1080p.WAVVE.WEB.AAC2.0.H265-TEAM", "Show 2026", "1080p", "WEB", "x265")]
-    [InlineData("Show.2026.S01.COMPLETE.VOSTFR.1080p.VIU.WEB.AAC2.0.H264-TEAM", "Show 2026", "1080p", "WEB", "x264")]
-    [InlineData("Show.S01E01.FRENCH.480p.VHSRip.Vorbis.2.0.x264", "Show", "480p", "VHSRip", "x264")]
-    [InlineData("Show.1080p.VIU.BluRay.x264", "Show 1080p VIU", null, "BluRay", "x264")]
-    [InlineData("Show.1080p.WAVVE.Story.WEB-DL.x264", "Show 1080p WAVVE Story", null, "WEB-DL", "x264")]
-    [InlineData("Show.480p.VHSRip.Vorbis.Story.WEB-DL.x264", "Show 480p VHSRip Vorbis Story", null, "WEB-DL", "x264")]
+    [InlineData("Show.2026.S01.COMPLETE.VOSTFR.1080p.WAVVE.WEB.AAC2.0.H265-TEAM", "Show", 2026, "1080p", "WEB", "x265")]
+    [InlineData("Show.2026.S01.COMPLETE.VOSTFR.1080p.VIU.WEB.AAC2.0.H264-TEAM", "Show", 2026, "1080p", "WEB", "x264")]
+    [InlineData("Show.S01E01.FRENCH.480p.VHSRip.Vorbis.2.0.x264", "Show", null, "480p", "VHSRip", "x264")]
+    [InlineData("Show.1080p.VIU.BluRay.x264", "Show 1080p VIU", null, null, "BluRay", "x264")]
+    [InlineData("Show.1080p.WAVVE.Story.WEB-DL.x264", "Show 1080p WAVVE Story", null, null, "WEB-DL", "x264")]
+    [InlineData("Show.480p.VHSRip.Vorbis.Story.WEB-DL.x264", "Show 480p VHSRip Vorbis Story", null, null, "WEB-DL", "x264")]
     public void Parse_DistributionBridgesRequireTheCorrespondingTechnicalChain(
-        string raw, string title, string? resolution, string source, string codec)
+        string raw, string title, int? year, string? resolution, string source, string codec)
     {
         var parsed = new TitleParser().Parse(raw, UnifiedCategory.Serie);
 
         Assert.Equal(title, parsed.TitleClean);
+        Assert.Equal(year, parsed.Year);
         Assert.Equal(resolution, parsed.Resolution);
         Assert.Equal(source, parsed.Source);
         Assert.Equal(codec, parsed.Codec);
@@ -67,14 +68,14 @@ public sealed class TitleParserResidualSuffixTests
     }
 
     [Theory]
-    [InlineData("Show.2026.S01E09.VFQ.1080p.QSV.WEBRip.AAC.2.0.x265-TEAM", "Show 2026", 1, 9)]
-    [InlineData("1923.S02E06.1080p.QSV.WEBRip.x265-TEAM", "1923", 2, 6)]
-    public void Parse_NewIntercalarsDoNotDisambiguateEpisodicTitleNumbers(string raw, string title, int season, int episode)
+    [InlineData("Show.2026.S01E09.VFQ.1080p.QSV.WEBRip.AAC.2.0.x265-TEAM", "Show", 2026, 1, 9)]
+    [InlineData("1923.S02E06.1080p.QSV.WEBRip.x265-TEAM", "1923", null, 2, 6)]
+    public void Parse_QualifiedIntercalarsPreserveYearHypothesesAndNumericTitles(string raw, string title, int? year, int season, int episode)
     {
         var parsed = new TitleParser().Parse(raw, UnifiedCategory.Serie);
 
         Assert.Equal(title, parsed.TitleClean);
-        Assert.Null(parsed.Year);
+        Assert.Equal(year, parsed.Year);
         Assert.Equal(season, parsed.Season);
         Assert.Equal(episode, parsed.Episode);
         Assert.Equal("1080p", parsed.Resolution);

@@ -144,6 +144,24 @@ public sealed class PostersControllerSecurityAndSearchTests
     }
 
     [Fact]
+    public async Task Search_ScopedMovieUsesStoredYearOnlyForReleaseTitle()
+    {
+        var handler = new SucceedingTmdbHandler();
+        using var context = new PosterControllerContext(handler);
+        var releaseId = context.CreateRelease();
+        var controller = context.CreateController(context.TmdbClient);
+
+        await controller.Search("The Matrix", "movie", CancellationToken.None, releaseId);
+        Assert.NotEmpty(handler.Queries);
+        Assert.All(handler.Queries, query => Assert.Contains("year=1999", query));
+
+        handler.Queries.Clear();
+        await controller.Search("The Matrix Reloaded", "movie", CancellationToken.None, releaseId);
+        Assert.NotEmpty(handler.Queries);
+        Assert.All(handler.Queries, query => Assert.DoesNotContain("year=", query));
+    }
+
+    [Fact]
     public async Task Search_WithoutMediaType_StartsMovieAndTvQueriesInParallel()
     {
         var handler = new ParallelTmdbHandler();
@@ -676,9 +694,12 @@ public sealed class PostersControllerSecurityAndSearchTests
 
     private sealed class SucceedingTmdbHandler : HttpMessageHandler
     {
+        public System.Collections.Concurrent.ConcurrentQueue<string> Queries { get; } = new();
+
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            var json = """{"results":[{"id":1,"name":"The Matrix","original_name":"The Matrix","poster_path":"/matrix.jpg","first_air_date":"1999-01-01","original_language":"en"}]}""";
+            Queries.Enqueue(request.RequestUri!.Query);
+            var json = """{"results":[{"id":1,"name":"The Matrix","original_name":"The Matrix","title":"The Matrix","original_title":"The Matrix","poster_path":"/matrix.jpg","first_air_date":"1999-01-01","release_date":"1999-01-01","original_language":"en"}]}""";
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent(json, Encoding.UTF8, "application/json")

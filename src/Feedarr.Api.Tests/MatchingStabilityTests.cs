@@ -27,7 +27,7 @@ public sealed class MatchingStabilityTests
         Assert.True((await rig.FetchAsync(id)).Ok);
         var initial = rig.GetReleaseForPoster(id)!;
         var calls = (rig.TmdbSearchRequests.Count, rig.IgdbSearchRequests.Count);
-        Assert.True((await rig.Posters.FetchPosterAsync(id, default, false, skipIfExists: false)).Ok);
+        Assert.True((await rig.FetchAsync(id, default, skipIfExists: false)).Ok);
         var refreshed = rig.GetReleaseForPoster(id)!;
         Assert.Equal(initial.TmdbId, refreshed.TmdbId); Assert.Equal(initial.ExtProviderId, refreshed.ExtProviderId);
         Assert.NotEqual(initial.PosterFile, refreshed.PosterFile);
@@ -123,7 +123,7 @@ public sealed class MatchingStabilityTests
         rig.Repository.SetManualMatch(id, "comicvine", "comic", "9900");
         Assert.True((await rig.FetchAsync(id)).Ok);
         Assert.Equal("9900", rig.GetReleaseForPoster(id)!.ManualMatchId);
-        Assert.False((await rig.Posters.FetchPosterAsync(id, default, false, skipIfExists: false)).Ok);
+        Assert.False((await rig.FetchAsync(id, default, skipIfExists: false)).Ok);
         Assert.Equal("9900", rig.GetReleaseForPoster(id)!.ManualMatchId);
     }
 
@@ -175,7 +175,7 @@ public sealed class MatchingStabilityTests
         Assert.True((await rig.FetchAsync(id)).Ok);
         var before = rig.GetReleaseForPoster(id)!;
         using (var db = rig.Database.Open()) db.Execute("CREATE TRIGGER refresh_fail BEFORE UPDATE OF ext_title ON releases WHEN NEW.ext_title IS NOT NULL BEGIN SELECT RAISE(ABORT,'refresh rollback'); END;");
-        Assert.False((await rig.Posters.FetchPosterAsync(id, default, false, skipIfExists: false)).Ok);
+        Assert.False((await rig.FetchAsync(id, default, skipIfExists: false)).Ok);
         var after = rig.GetReleaseForPoster(id)!;
         Assert.Equal(before.ExtProviderId, after.ExtProviderId);
         Assert.Equal(before.ExtOverview, after.ExtOverview);
@@ -189,7 +189,7 @@ public sealed class MatchingStabilityTests
         using var rig = new PosterMatchingContractTestRig(PosterContractScenario.GameIgdbHit);
         var id = rig.CreateRelease("Legacy", "Legacy", null, UnifiedCategory.JeuWindows, "game", tmdbId: 123);
         using (var db = rig.Database.Open()) db.Execute("UPDATE releases SET ext_provider='igdb',ext_provider_id='901' WHERE id=@id", new { id });
-        var result = await rig.Posters.FetchPosterAsync(id, default, false, skipIfExists: false);
+        var result = await rig.FetchAsync(id, default, skipIfExists: false);
         Assert.Equal(409, result.StatusCode);
         Assert.Equal(123, rig.GetReleaseForPoster(id)!.TmdbId);
         Assert.Equal("901", rig.GetReleaseForPoster(id)!.ExtProviderId);

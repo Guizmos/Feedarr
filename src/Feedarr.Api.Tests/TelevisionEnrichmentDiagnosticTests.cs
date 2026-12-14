@@ -47,6 +47,38 @@ public sealed class TelevisionEnrichmentDiagnosticTests
         Assert.NotEqual(CandidateDecision.Accept, result.Decision);
     }
 
+    [Fact]
+    public async Task ReleaseAlternatePrioritizesOnlyTheBoundedDetailsFallback()
+    {
+        const string raw = "The.Ministry.of.Time.S01.FRENCH.1080p.WEB.H265-FW (Le Ministère du Temps)";
+        var queries = new[] { new SearchCandidate("The Ministry of Time", null, CandidateYearEvidence.None, SearchCandidateOrigin.Primary) };
+        ProviderSearchCandidate Candidate(string id, string name)
+        {
+            var identity = new SearchIdentity("tmdb", SearchMediaType.Series, id);
+            return new(identity, name, 2015, OfficialTitles: [new(name, identity,
+                ProviderTitleKind.Original, ProviderTitleSource.SearchOriginalTitle)]);
+        }
+
+        ProviderSearchCandidate[] rows = [Candidate("10", "Foreign"), Candidate("11", "Unrelated"),
+            Candidate("62099", "Le Ministère du Temps")];
+        var calls = new List<string>();
+        var candidates = await TelevisionCandidates.EnrichAsync(queries, UnifiedCategory.Serie, raw, rows,
+            (_, path, _) =>
+            {
+                calls.Add(path);
+                var id = path.Split('/')[1].Split('?')[0];
+                var response = id == "62099"
+                    ? """{"id":62099,"first_air_date":"2015-01-01","name":"Le Ministère du Temps","original_name":"The Ministry of Time","seasons":[{"season_number":1,"episode_count":8}]}"""
+                    : $$"""{"id":{{id}},"first_air_date":"2015-01-01"}""";
+                return Task.FromResult<JsonElement?>(Json(response));
+            }, false, default, onPremiere: _ => { });
+
+        Assert.Contains("tv/62099?append_to_response=external_ids,alternative_titles", calls);
+        Assert.Equal(TelevisionCandidates.AliasFallbackLimit, calls.Count);
+        Assert.Equal("The Ministry of Time", Assert.Single(queries).Title);
+        Assert.True(candidates.Single(candidate => candidate.Identity.Id == "62099").Television!.SeasonExists);
+    }
+
     [Theory]
     [InlineData("tvmaze_search_invalid https://private/?key=secret")]
     [InlineData("tv_untrusted")]

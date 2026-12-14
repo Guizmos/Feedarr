@@ -205,7 +205,7 @@ public sealed class PosterJobDeadlineTests
             ? entry.Level == LogLevel.Debug && entry.Message.Contains("job cancelled")
             : entry.Level == LogLevel.Warning && entry.Message.Contains("time budget exceeded"));
         Assert.DoesNotContain(logger.Entries, entry => entry.Level >= LogLevel.Error);
-        Assert.Equal(serviceCancellation ? "v2:collection:cancellation:cancelled" : "time budget exceeded",
+        Assert.Equal(serviceCancellation ? "v3:collection:cancellation:cancelled" : "time budget exceeded",
             rig.GetReleaseForPoster(pending)!.PosterLastError);
     }
 

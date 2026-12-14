@@ -108,7 +108,7 @@ public sealed partial class PosterFetchService
     // Offline description of the same selection boundary used by the worker.
     // The classification describes the input and never establishes an identity.
     internal static RoutingQualification InspectRouting(ReleaseForPoster snapshot, UnifiedCategory category,
-        TitleInterpretation? interpretation = null)
+        TitleInterpretation? interpretation = null, GameSearchScope? gameScope = null)
     {
         var title = TitleInterpretation.For(snapshot.Title, interpretation);
         var raw = title.Raw;
@@ -134,7 +134,7 @@ public sealed partial class PosterFetchService
 
         if (family == "games")
         {
-            var scope = GameSearchScope.Read(raw);
+            var scope = gameScope ?? GameSearchScope.Read(raw);
             var expected = GameCandidateAdapter.QualifiedEdition(raw, scope);
             var content = expected?.Split('|').FirstOrDefault(e => e is "dlc" or "expansion") ??
                 scope.Content ?? "unspecified";

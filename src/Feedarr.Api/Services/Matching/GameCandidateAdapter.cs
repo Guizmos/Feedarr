@@ -3,12 +3,13 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Feedarr.Api.Models;
 using Feedarr.Api.Services.Tmdb;
+using Feedarr.Api.Services.Titles;
 
 namespace Feedarr.Api.Services.Matching;
 
 // Missing platform data never supplies positive PC evidence.
 internal sealed record GameEvidence(SearchIdentity Identity, bool? Pc, string? Edition,
-    IReadOnlyList<SearchIdentity> RelatedIdentities, string? Kind = null);
+    IReadOnlyList<SearchIdentity> RelatedIdentities, string? Kind = null, SearchIdentity? VersionParent = null);
 internal sealed record GameObservation(ProviderSearchCandidate Candidate, string? Image, TmdbClient.DetailsResult Details);
 
 // Thin provider projection. Decisions and thresholds belong exclusively to SearchCandidateRanker.
@@ -24,10 +25,11 @@ internal static class GameCandidateAdapter
     private static string? WithContentKind(string? edition, string? kind)
         => kind is null ? edition : edition is null ? kind : string.Join("|", edition.Split('|').Append(kind).Distinct().Order());
     private static string BaseTitle(string title) => Regex.Replace(Edition.Replace(Words(title), " "), @"\s+", " ").Trim();
-    internal static CandidateRankingContext Context(string raw)
+    internal static CandidateRankingContext Context(string raw, TitleInterpretation? interpretation = null,
+        GameSearchScope? scope = null)
     {
-        var queries = SearchCandidateGenerator.Generate(new(raw, UnifiedCategory.JeuWindows));
-        var scope = GameSearchScope.Read(raw);
+        var queries = SearchCandidateGenerator.Generate(new(raw, UnifiedCategory.JeuWindows), interpretation);
+        scope ??= GameSearchScope.Read(raw);
         return new(queries.Select(q => q with { Title = scope.Query(BaseTitle(q.Title)) }).ToArray(),
             UnifiedCategory.JeuWindows, SearchMediaType.Game, GameEdition: QualifiedEdition(raw, scope));
     }
@@ -78,7 +80,9 @@ internal static class GameCandidateAdapter
             foreach (var field in new[] { "remakes", "remasters" })
                 if (item.TryGetProperty(field, out var relations) && relations.ValueKind == JsonValueKind.Array)
                     related.AddRange(relations.EnumerateArray().Where(r => Integer(r) is > 0).Select(r => new SearchIdentity(provider, SearchMediaType.Game, Integer(r)!.Value.ToString(CultureInfo.InvariantCulture))));
-            if (Number(item, "version_parent") is > 0) related.Add(new(provider, SearchMediaType.Game, Number(item, "version_parent")!.Value.ToString(CultureInfo.InvariantCulture)));
+            SearchIdentity? parent = Number(item, "version_parent") is > 0 and var parentId
+                ? new(provider, SearchMediaType.Game, parentId.ToString(CultureInfo.InvariantCulture)) : null;
+            if (parent is not null) related.Add(parent);
             var version = Text(item, "version_title");
             var kind = item.TryGetProperty("game_type", out var gameType) ? Text(gameType, "type") : null;
             // Provider nature (Remake/Remaster) is not a commercial edition claim.
@@ -93,7 +97,7 @@ internal static class GameCandidateAdapter
             if (item.TryGetProperty("alternative_names", out var names) && names.ValueKind == JsonValueKind.Array)
                 foreach (var alias in names.EnumerateArray())
                     if (Text(alias, "name") is { Length: > 0 } text) aliases.Add(new(BaseTitle(text), identity, ProviderTitleKind.Alternative, ProviderTitleSource.ProviderTitles));
-            var evidence = new GameEvidence(identity, pc, edition, related, kind);
+            var evidence = new GameEvidence(identity, pc, edition, related, kind, parent);
             string? image = Text(item, "background_image");
             if (provider == "igdb" && item.TryGetProperty("cover", out var cover)) image = Text(cover, "url");
             if (image?.StartsWith("//", StringComparison.Ordinal) == true) image = "https:" + image;

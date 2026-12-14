@@ -149,7 +149,7 @@ public sealed partial class ActiveMovieMatchingTests
         Assert.True(File.Exists(Path.Combine(rig.PostersDirectory, published.PosterFile!)));
         var searches = rig.TmdbSearchRequests.Count;
         rig.RestartPosters(_ => { });
-        var refreshed = await rig.Posters.FetchPosterAsync(id, default, false, skipIfExists: false);
+        var refreshed = await rig.FetchAsync(id, default, skipIfExists: false);
         Assert.True(refreshed.Ok);
         Assert.True(JsonSerializer.SerializeToElement(refreshed.Body).GetProperty("storePending").GetBoolean());
         Assert.Equal(searches, rig.TmdbSearchRequests.Count);
@@ -196,7 +196,7 @@ public sealed partial class ActiveMovieMatchingTests
                 return Task.FromResult<HttpResponseMessage?>(null);
             });
         var id = Movie(rig);
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => rig.Posters.FetchPosterAsync(id, stopping.Token, false));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => rig.FetchAsync(id, stopping.Token));
         AssertUnpublished(rig, id);
     }
 

@@ -13,6 +13,11 @@ if (args.Length != 1) return 2;
 var options = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
 options.Converters.Add(new JsonStringEnumConverter());
 using var document = JsonDocument.Parse(File.ReadAllText(args[0]));
+if (document.RootElement.TryGetProperty("realReplay", out var realReplay))
+{
+    await RealReplay.RunAsync(realReplay, options);
+    return 0;
+}
 if (document.RootElement.TryGetProperty("adaptiveComparison", out var adaptive))
 {
     var replay = adaptive.Deserialize<AdaptiveReplayInput[]>(options)!;

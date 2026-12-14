@@ -26,31 +26,36 @@ public sealed class GameV2TargetedCorrectionsTests
 
     [Theory]
     [InlineData("Phantom.Blade.Zero-voices38", "Phantom Blade Zero")]
+    [InlineData("Metaphor.ReFantazio-VoIcEs38", "Metaphor ReFantazio")]
     [InlineData("Demon.Slayer.2-voices38", "Demon Slayer 2")]
     [InlineData("F1.24.1917-voices38", "F1 24 1917")]
     [InlineData("Game.Collection.Vol.2-voices38", "Game Collection Vol 2")]
     [InlineData("Game.Bundle.Pack.2-voices38", "Game Bundle Pack 2")]
     [InlineData("Game.DLC.Content.2-voices38", "Game DLC Content 2")]
-    public void IsolatedUploaderAddsOneVariantWithoutRewritingDisplayOrScope(string raw, string clean)
+    public void TerminalPcSignatureMakesTheCleanTitleTheOnlyQuery(string raw, string clean)
     {
-        var queries = SearchCandidateGenerator.Generate(new(raw, UnifiedCategory.JeuWindows));
-        Assert.Equal(2, queries.Count);
-        Assert.Contains("voices38", queries[0].Title);
-        Assert.Equal(clean, queries[1].Title);
-        Assert.Equal(SearchCandidateOrigin.IsolatedDistributionSuffix, queries[1].Origin);
-        Assert.Equal(queries[0].Year, queries[1].Year);
-        Assert.Equal(queries[0].YearEvidence, queries[1].YearEvidence);
-        Assert.Equal(queries[0].Title, new Feedarr.Api.Services.Titles.TitleParser().Parse(raw, UnifiedCategory.JeuWindows).TitleClean);
+        var query = Assert.Single(SearchCandidateGenerator.Generate(new(raw, UnifiedCategory.JeuWindows)));
+        Assert.Equal(clean, query.Title);
+        Assert.Equal(SearchCandidateOrigin.Primary, query.Origin);
+        var parsed = new Feedarr.Api.Services.Titles.TitleParser().Parse(raw, UnifiedCategory.JeuWindows);
+        Assert.Equal(clean, parsed.TitleClean);
+        Assert.Equal(raw[(raw.LastIndexOf('-') + 1)..], parsed.ReleaseGroup);
     }
 
     [Theory]
     [InlineData("Voices38 Game")]
+    [InlineData("voices38-Game.Title")]
+    [InlineData("Game-voices39")]
     [InlineData("Game voices38")]
     [InlineData("Game-voices38-story")]
     [InlineData("Game-voices380")]
     [InlineData("voices38")]
-    public void NonIsolatedOrLegitimateWordsDoNotCreateVariants(string raw)
-        => Assert.Single(SearchCandidateGenerator.Generate(new(raw, UnifiedCategory.JeuWindows)));
+    public void NonterminalOrDifferentPcSignaturesRemainInTheTitle(string raw)
+    {
+        var query = Assert.Single(SearchCandidateGenerator.Generate(new(raw, UnifiedCategory.JeuWindows)));
+        Assert.Equal(raw.Replace('.', ' '), query.Title, ignoreCase: true);
+        Assert.Null(new Feedarr.Api.Services.Titles.TitleParser().Parse(raw, UnifiedCategory.JeuWindows).ReleaseGroup);
+    }
 
     [Theory]
     [InlineData("The Binding of Isaac Rebirth", "Accept", "7789")]

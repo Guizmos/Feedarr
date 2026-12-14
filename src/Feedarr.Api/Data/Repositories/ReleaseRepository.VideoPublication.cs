@@ -32,8 +32,8 @@ public sealed partial class ReleaseRepository
         using var matching = v3 is null ? null : BeginMatching(v3.Snapshot);
         using var conn = _db.Open();
         using var tx = conn.BeginTransaction(deferred: false);
-        if (v3 is not null) ValidateV3Publication(conn, tx, id, v3.Snapshot);
-        ValidateMatching(conn, tx, id, tmdbId, provider: provider, providerId: providerId, tmdbType: type);
+        var releaseOnly = v3 is not null && ValidateV3Publication(conn, tx, id, v3.Snapshot);
+        ValidateMatching(conn, tx, id, tmdbId, provider: provider, providerId: providerId, tmdbType: type, releaseOnly: releaseOnly);
         if (v3?.Donor is { } donor &&
             (donor.Identity != v3.Identity || (!v3.RepairArtwork &&
                 (donor.Proof.PosterFile != posterFile || donor.Proof.PosterHash != v3.Hash || donor.PosterPath != posterPath)) ||
@@ -41,6 +41,14 @@ public sealed partial class ReleaseRepository
             throw new StaleMatchException();
         if (v3 is { RepairArtwork: true, Donor: { } repairDonor } && repairDonor.ExternalIds.Merge(externalIds).Conflict)
             throw new InvalidDataException("conflicting-provider-records");
+        if (releaseOnly)
+        {
+            // Keep the existing writer release-owned by severing the incompatible
+            // grouping inside the same transaction, before any metadata writes.
+            conn.Execute("UPDATE releases SET entity_id=NULL WHERE id=@id", new { id }, tx);
+            AdvanceMatchingSnapshot(conn, tx, id);
+            Feedarr.Api.Services.Posters.MatchingAttemptDiagnostics.Current?.Collection("publication_scope", "incompatible-siblings-release-only");
+        }
         if (refreshExisting)
         {
             var known = GetForPublicationIdentity(conn, tx, id);
@@ -109,13 +117,15 @@ public sealed partial class ReleaseRepository
         }
         if (v3 is not null && externalIds is { Conflict: true })
             throw new InvalidDataException("conflicting-provider-records");
-        if (artwork is not null && (externalIds is not { HasProof: true } ||
-            (artwork.Provider switch
+        if (artwork is not null && (artwork.Provider switch
             {
-                "omdb" => externalIds.Imdb != artwork.ProviderId,
-                "thetvdb" or "fanart" => externalIds.Tvdb?.ToString(System.Globalization.CultureInfo.InvariantCulture) != artwork.ProviderId,
+                "omdb" => externalIds?.Imdb != artwork.ProviderId,
+                "fanart" when v3 is not null && provider == "tmdb" && type == "movie" => artwork.ProviderId != providerId,
+                "thetvdb" or "fanart" => externalIds?.Tvdb?.ToString(System.Globalization.CultureInfo.InvariantCulture) != artwork.ProviderId,
+                "igdb" => v3 is null || provider != "igdb" || artwork.ProviderId == providerId ||
+                    !int.TryParse(artwork.ProviderId, out var gameParent) || gameParent <= 0,
                 _ => true
-            })))
+            }))
             throw new StaleMatchException();
 
         SavePosterCore(conn, tx, id, tmdbId, posterPath, posterFile, type, provider, providerId);
@@ -156,11 +166,12 @@ public sealed partial class ReleaseRepository
         if (v3 is not null)
         {
             conn.Execute("""
-                UPDATE releases SET poster_provider=@provider, poster_provider_id=@providerId, poster_hash=@hash,
-                    poster_last_attempt_ts=unixepoch(), poster_last_error=NULL WHERE id=@id;
-                """, new { id, provider, providerId, hash = v3.Hash }, tx);
+                UPDATE releases SET poster_provider=@artworkProvider, poster_provider_id=@artworkId, poster_hash=@hash,
+                    poster_last_attempt_ts=unixepoch(), poster_last_error=NULL,
+                    poster_size=CASE WHEN poster_size='rss-unconfirmed' THEN NULL ELSE poster_size END WHERE id=@id;
+                """, new { id, artworkProvider = artwork?.Provider ?? provider, artworkId = artwork?.ProviderId ?? providerId, hash = v3.Hash }, tx);
             var published = GetForPoster(conn, tx, id, forV3Publication: true)!;
-            var proof = V3PublicationProof.Create(v3.Snapshot, published, v3.Identity, v3.Donor?.Id ?? id, posterFile, v3.Hash);
+            var proof = V3PublicationProof.Create(v3.Snapshot, published, v3.Identity, v3.Donor?.Id ?? id, posterFile, v3.Hash, externalIds?.Imdb);
             conn.Execute("UPDATE releases SET matching_v3_proof=@proof WHERE id=@id",
                 new { id, proof = System.Text.Json.JsonSerializer.Serialize(proof) }, tx);
             if (v3.Donor is { } reused)
@@ -170,9 +181,10 @@ public sealed partial class ReleaseRepository
                 conn.Execute("""
                     INSERT INTO local_identity_reuse(release_id, donor_release_id, donor_source_id, donor_entity_id,
                         provider, provider_id, evidence, reused_at_ts)
-                    VALUES(@id,@donorId,@sourceId,@entityId,@provider,@providerId,'matching_v3_versioned_proof',unixepoch());
+                    VALUES(@id,@donorId,@sourceId,@entityId,@provider,@providerId,@evidence,unixepoch());
                     """, new { id, donorId = reused.Id, sourceId = reused.Proof.SourceId,
-                        entityId = reused.Proof.EntityId, provider, providerId }, tx);
+                        entityId = reused.Proof.EntityId ?? 0, provider, providerId,
+                        evidence = reused.Historical ? "matching_v3_corroborated_history" : "matching_v3_versioned_proof" }, tx);
             }
             v3.Cancellation.ThrowIfCancellationRequested();
         }

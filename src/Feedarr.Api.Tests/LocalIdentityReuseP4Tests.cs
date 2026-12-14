@@ -55,7 +55,7 @@ public sealed class LocalIdentityReuseP4Tests
             """, new { target });
         Directory.CreateDirectory(rig.PostersDirectory);
         File.WriteAllBytes(Path.Combine(rig.PostersDirectory, "existing.jpg"), [1]);
-        Assert.True((await rig.Posters.FetchPosterAsync(target, default, false)).Ok);
+        Assert.True((await rig.FetchAsync(target, default)).Ok);
         Assert.Equal(rig.Repository.GetForPoster(donor)!.EntityId, rig.Repository.GetForPoster(target)!.EntityId);
         Assert.Equal(donor, db.ExecuteScalar<long>("SELECT donor_release_id FROM local_identity_reuse WHERE release_id=@target", new { target }));
         Assert.Empty(rig.TmdbSearchRequests);

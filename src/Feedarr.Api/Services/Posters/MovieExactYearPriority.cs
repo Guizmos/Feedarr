@@ -259,6 +259,20 @@ internal sealed class MovieExactYearPriority
         return (null, imdb is not null && Regex.IsMatch(imdb, @"^tt\d{7,10}$") ? imdb : null);
     }
 
+    internal static (int? Runtime, bool? Physical) ReadPhysicalScope(JsonElement details, ProviderSearchCandidate candidate)
+    {
+        var runtime = TelevisionCandidates.Number(details, "runtime");
+        if (runtime is not > 0 || !History.TryRead(details, candidate, out _) ||
+            !details.TryGetProperty("release_dates", out var block) || block.ValueKind != JsonValueKind.Object ||
+            !block.TryGetProperty("results", out var countries) || countries.ValueKind != JsonValueKind.Array)
+            return (null, null);
+        var types = countries.EnumerateArray()
+            .Where(country => country.TryGetProperty("release_dates", out var dates) && dates.ValueKind == JsonValueKind.Array)
+            .SelectMany(country => country.GetProperty("release_dates").EnumerateArray())
+            .Select(date => TelevisionCandidates.Number(date, "type")).OfType<int>().ToArray();
+        return (runtime, types.Length == 0 ? null : types.Contains(5));
+    }
+
     private sealed record History(int PrimaryYear, int FirstYear, int FirstOriginalYear, HashSet<int> Years, bool HasOriginalDate, bool AmbiguousEdition, string? ImdbId, string Proofs)
     {
         internal static bool TryRead(JsonElement? response, ProviderSearchCandidate candidate, out History? history,

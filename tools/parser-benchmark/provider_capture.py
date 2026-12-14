@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Explicit opt-in provider capture. No SQLite/configuration discovery or image downloads."""
+import base64
 import argparse
 import collections
 import datetime as dt
@@ -220,7 +221,10 @@ def http_transport(q, page, credentials):
         with opener.open(request, timeout=30) as response:
             raw = response.read(4_000_001)
             if len(raw) > 4_000_000: return {'status': 'oversized-response'}
-            return {'status': 'ok', 'body': json.loads(raw), 'bodySha256': hashlib.sha256(raw).hexdigest()}
+            if any(value.encode() in raw for value in credentials.values() if value):
+                return {'status': 'invalid-or-sensitive-response'}
+            return {'status': 'ok', 'body': json.loads(raw), 'bodySha256': hashlib.sha256(raw).hexdigest(),
+                    'bodyBase64': base64.b64encode(raw).decode('ascii')}
     except urllib.error.HTTPError as error:
         retry = error.headers.get('Retry-After', '')
         try:
@@ -349,6 +353,8 @@ def _collect(plan, config, out, execute=False, transport=None, environ=None, sle
                 record['status'] = 'invalid-or-sensitive-response'; capture['pages'].append(record)
                 capture['status'] = record['status']; stopped.add(p); break
             record.update(hits=hits, hasMore=more, responseSha256=response.get('bodySha256'))
+            if response.get('bodyBase64') is not None:
+                record['bodyBase64'] = response['bodyBase64']
             capture['pages'].append(record)
             if not more: capture.update(status='complete', complete=True); break
         capture['projectionSha256'] = b.digest(capture['pages'])
@@ -492,11 +498,47 @@ def measure(plan, decisions, references):
     return metrics
 
 
+def export_replay(plan, capture_dir, output):
+    """Reuse complete bodies under their exact HTTP request key."""
+    verify_plan(plan)
+    entries = []
+    placeholder = dict(apiKey="", bearer="", clientId="")
+    for request_key, spec in plan["requests"].items():
+        path = local(capture_dir) / (request_key + ".json")
+        if not path.exists():
+            continue
+        archive = b.load(path)
+        if archive["request"] != spec or archive["origin"] != "provider-http" or archive["requestKey"] != request_key:
+            continue
+        for record in archive["pages"]:
+            body = record.get("bodyBase64")
+            if body is None or record["status"] != "ok":
+                continue
+            sha = hashlib.sha256(base64.b64decode(body, validate=True)).hexdigest()
+            if sha != record["responseSha256"]:
+                raise ValueError("capture_body_hash")
+            endpoint, query, _, posted = request_details(spec, record["page"], placeholder)
+            uri = urllib.parse.urlsplit(endpoint)
+            fields = urllib.parse.urlencode(sorted((k, v) for k, v in query.items() if k != "key"),
+                                            quote_via=urllib.parse.quote)
+            method = "POST" if posted is not None else "GET"
+            suffix = ":" + hashlib.sha256(posted).hexdigest() if posted is not None else ""
+            entries.append(dict(key=f"{method} {uri.netloc}{uri.path}?{fields}{suffix}", status=200,
+                contentType="application/json", bodyBase64=body, bodySha256=sha, origin="provider-http",
+                capturedAtUtc=record["collectedAtUtc"]))
+    b.write(local(output), entries)
+    return entries
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__); sub = parser.add_subparsers(dest='action', required=True)
     prepare_cmd = sub.add_parser('prepare'); prepare_cmd.add_argument('--out', required=True); prepare_cmd.add_argument('--languages', default='default,fr-FR', help='Explicit historical locale scenario: default plus one UI language')
     collect_cmd = sub.add_parser('collect'); collect_cmd.add_argument('--plan', required=True); collect_cmd.add_argument('--config', required=True); collect_cmd.add_argument('--out', required=True); collect_cmd.add_argument('--execute', action='store_true'); collect_cmd.add_argument('--retry-incomplete', action='store_true')
     compare_cmd = sub.add_parser('compare'); compare_cmd.add_argument('--plan', required=True); compare_cmd.add_argument('--captures', required=True); compare_cmd.add_argument('--out', required=True); compare_cmd.add_argument('--references')
+    export_cmd = sub.add_parser('export-replay')
+    export_cmd.add_argument('--plan', required=True)
+    export_cmd.add_argument('--captures', required=True)
+    export_cmd.add_argument('--out', required=True)
     args = parser.parse_args()
     try:
         if args.action == 'prepare':
@@ -514,6 +556,8 @@ def main():
         elif args.action == 'collect':
             result = collect(b.load(local(args.plan)), load_config(args.config), args.out, args.execute, retry_incomplete=args.retry_incomplete)
             b.write(local(args.out) / 'collection-summary.json', result); print(json.dumps(result))
+        elif args.action == 'export-replay':
+            print(json.dumps({'archivedBodies': len(export_replay(b.load(local(args.plan)), args.captures, args.out))}))
         else:
             result = compare(b.load(local(args.plan)), args.captures, args.out, b.load(local(args.references)) if args.references else None)
             print(json.dumps({'covered': sum(r['sufficient'] for r in result['coverage']), 'metrics': result['metrics']}))

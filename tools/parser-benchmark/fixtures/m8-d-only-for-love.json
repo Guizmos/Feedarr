@@ -1,0 +1,20 @@
+{
+  "witness": {
+    "releaseId": 159603,
+    "raw": "Only.for.Love.2023.S01.VOSTFR.1080p.VIU.WEB-DL.AAC.2.0.H264-MrHulk",
+    "category": "Serie",
+    "expectedParsing": {
+      "TitleClean": "Only for Love",
+      "Year": 2023,
+      "Season": 1,
+      "Resolution": "1080p",
+      "Source": "WEB-DL",
+      "Codec": "x264",
+      "ReleaseGroup": "MrHulk",
+      "MediaType": "series"
+    },
+    "expectedIdentity": "tmdb:233194",
+    "rivalIdentity": "tmdb:197526",
+    "observedFailure": "v3:decision:rival-premiere-link-unavailable"
+  }
+}

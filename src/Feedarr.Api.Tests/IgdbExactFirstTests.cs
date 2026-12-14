@@ -165,6 +165,53 @@ public sealed class IgdbExactFirstTests
         }
     }
 
+    [Theory]
+    [InlineData("Cyberpunk 2077", 3)]
+    [InlineData("Cyberpunk 2077 Alternate", 6)]
+    public async Task IsolatedMainGameRequiresItsPrimaryTitleToStopAfterTheExactWindow(string query, int requestCount)
+    {
+        const string main = """[{"id":1877,"name":"Cyberpunk 2077","alternative_names":[{"name":"Cyberpunk 2077 Alternate"}],"platforms":[6],"game_type":{"type":"Main Game"},"cover":{"url":"//images.igdb.com/igdb/image/upload/t_thumb/coaih8.jpg"}}]""";
+        var requests = new List<string>();
+        using var rig = new PosterMatchingContractTestRig(PosterContractScenario.GameIgdbHit,
+            igdbResponse: async (req, ct) =>
+            {
+                if (req.RequestUri!.Host != "api.igdb.com") return null;
+                var body = await req.Content!.ReadAsStringAsync(ct);
+                requests.Add(body);
+                return Reply(body.Contains("offset 0;", StringComparison.Ordinal) ? main : "[]");
+            });
+
+        var result = await rig.Igdb.ReadExactFirstMatchingCandidatesAsync(query, default, _ => true,
+            GameCandidateAdapter.Context(query));
+
+        Assert.True(result.Complete);
+        Assert.Equal("1877", Assert.Single(result.Candidates).Candidate.Identity.Id);
+        Assert.Equal(requestCount, requests.Count);
+        Assert.Equal(3, requests.Count(body => body.StartsWith("where", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task NativeSlugSearchOnlyRunsForValidEmptyWindows()
+    {
+        var requests = new List<string>();
+        using var rig = new PosterMatchingContractTestRig(PosterContractScenario.GameIgdbHit,
+            igdbResponse: async (req, token) =>
+            {
+                if (req.RequestUri!.Host != "api.igdb.com") return null;
+                var body = await req.Content!.ReadAsStringAsync(token);
+                requests.Add(body);
+                return Reply(body.StartsWith("where slug = \"dont-fret\";", StringComparison.Ordinal) &&
+                    body.EndsWith("offset 0;", StringComparison.Ordinal)
+                    ? """[{"id":289433,"name":"Don't Fret","platforms":[6],"game_type":{"type":"Main Game"}}]"""
+                    : "[]");
+            });
+        var result = await rig.Igdb.ReadExactFirstMatchingCandidatesAsync("Dont Fret", default, _ => true);
+        Assert.True(result.Complete);
+        Assert.Equal("289433", Assert.Single(result.Candidates).Candidate.Identity.Id);
+        Assert.Equal(5, requests.Count);
+        Assert.StartsWith("where slug", requests[2]);
+    }
+
     [Fact]
     public async Task ExactProviderErrorDoesNotBecomeAnEmptyWindowOrSpendFallbackBudget()
     {

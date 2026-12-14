@@ -80,6 +80,94 @@ public sealed class ReleaseRepositoryManualTitleOverrideTests
         }
     }
 
+    [Fact]
+    public void ReparseAllTitles_PreservesManualAndBoundTitles_AndSkipsUnchangedRows()
+    {
+        using var workspace = new TestWorkspace();
+        var db = CreateDb(workspace);
+        new MigrationsRunner(db, NullLogger<MigrationsRunner>.Instance).Run();
+        using var conn = db.Open();
+        var sourceId = conn.ExecuteScalar<long>(
+            """
+            INSERT INTO sources(name, enabled, torznab_url, api_key, auth_mode, created_at_ts, updated_at_ts)
+            VALUES('Test Source', 1, 'http://localhost:9117/torznab', 'test', 'query', 1, 1)
+            RETURNING id;
+            """);
+        var repository = new ReleaseRepository(db, new TitleParser(), new UnifiedCategoryResolver());
+        repository.UpsertMany(sourceId, "TEST",
+        [
+            new() { Guid = "manual", Title = "Alien.1979.1080p.BluRay.x264-GRP", CategoryId = 2000, CategoryIds = [2000] },
+            new() { Guid = "bound", Title = "Aliens.1986.1080p.BluRay.x264-GRP", CategoryId = 2000, CategoryIds = [2000] },
+            new() { Guid = "unbound", Title = "Arrival.2016.1080p.BluRay.x264-GRP", CategoryId = 2000, CategoryIds = [2000] }
+        ]);
+        conn.Execute(
+            """
+            UPDATE releases SET title_manual_override = 1, title_clean = 'Manual title' WHERE guid = 'manual';
+            UPDATE releases SET title_clean = 'Bound title', resolution = NULL, matching_v3_proof = 'test-proof'
+            WHERE guid = 'bound' AND entity_id IS NOT NULL;
+            UPDATE releases SET entity_id = NULL, title_clean = 'Old title' WHERE guid = 'unbound';
+            """);
+
+        Assert.Equal(2, repository.ReparseAllTitles());
+        Assert.Equal(0, repository.ReparseAllTitles());
+        Assert.Equal("Manual title", conn.ExecuteScalar<string>("SELECT title_clean FROM releases WHERE guid = 'manual'"));
+        Assert.Equal("Bound title", conn.ExecuteScalar<string>("SELECT title_clean FROM releases WHERE guid = 'bound'"));
+        Assert.Equal("1080p", conn.ExecuteScalar<string>("SELECT resolution FROM releases WHERE guid = 'bound'"));
+        Assert.Equal("test-proof", conn.ExecuteScalar<string>("SELECT matching_v3_proof FROM releases WHERE guid = 'bound'"));
+        Assert.Equal("Arrival", conn.ExecuteScalar<string>("SELECT title_clean FROM releases WHERE guid = 'unbound'"));
+    }
+
+    [Fact]
+    public void ReparseAllTitles_ReconcilesCataloguedTitleWithoutChangingSharedIdentity()
+    {
+        using var workspace = new TestWorkspace();
+        var db = CreateDb(workspace);
+        new MigrationsRunner(db, NullLogger<MigrationsRunner>.Instance).Run();
+        using var conn = db.Open();
+        var sourceId = conn.ExecuteScalar<long>(
+            """
+            INSERT INTO sources(name, enabled, torznab_url, api_key, auth_mode, created_at_ts, updated_at_ts)
+            VALUES('Test Source', 1, 'http://localhost:9117/torznab', 'test', 'query', 1, 1)
+            RETURNING id;
+            """);
+        var repository = new ReleaseRepository(db, new TitleParser(), new UnifiedCategoryResolver());
+        repository.UpsertMany(sourceId, "TEST",
+        [
+            new() { Guid = "compatible", Title = "Arrival.2016.1080p.BluRay.x264-GRP", CategoryId = 2000, CategoryIds = [2000] },
+            new() { Guid = "sibling", Title = "Arrival.2016.2160p.BluRay.x265-GRP", CategoryId = 2000, CategoryIds = [2000] },
+            new() { Guid = "conflict", Title = "Alien.1979.1080p.BluRay.x264-GRP", CategoryId = 2000, CategoryIds = [2000] },
+            new() { Guid = "proof", Title = "Aliens.1986.1080p.BluRay.x264-GRP", CategoryId = 2000, CategoryIds = [2000] },
+            new() { Guid = "unidentified", Title = "Guerre.Et.Paix.1966.ISO.FULLBD50.BD1.BD2.MULTi.FR-RU.TrueHD.5.1.TrueHD.2.0", CategoryId = 2000, CategoryIds = [2000] }
+        ]);
+        conn.Execute(
+            """
+            UPDATE media_entities SET ext_title=title_clean, ext_provider='tmdb', tmdb_media_type='movie',
+                ext_provider_id=CAST(id AS TEXT), ext_release_date=printf('%04d-01-01',year), poster_file='existing.jpg' WHERE title_clean<>'Guerre Et Paix';
+            UPDATE media_entities SET ext_release_date='1999-01-01' WHERE title_clean='Alien';
+            UPDATE releases SET title_clean=title_clean || ' old', year=NULL WHERE guid IN ('compatible','conflict','proof');
+            UPDATE media_entities SET title_clean='Guerre Et Paix ISO', year=NULL
+                WHERE id=(SELECT entity_id FROM releases WHERE guid='unidentified');
+            UPDATE releases SET title_clean='Guerre Et Paix ISO', year=NULL WHERE guid='unidentified';
+            UPDATE releases SET matching_v3_proof='existing-receipt' WHERE guid='proof';
+            """);
+        var entity = conn.ExecuteScalar<long>("SELECT entity_id FROM releases WHERE guid='compatible'");
+        Assert.Equal(entity, conn.ExecuteScalar<long>("SELECT entity_id FROM releases WHERE guid='sibling'"));
+
+        var unidentified = conn.ExecuteScalar<long>("SELECT entity_id FROM releases WHERE guid='unidentified'");
+        Assert.Equal(2, repository.ReparseAllTitles());
+        Assert.Equal(unidentified, conn.ExecuteScalar<long>("SELECT entity_id FROM releases WHERE guid='unidentified'"));
+        Assert.Equal("Guerre Et Paix", conn.ExecuteScalar<string>("SELECT title_clean FROM media_entities WHERE id=@unidentified", new { unidentified }));
+        Assert.Equal(1966, conn.ExecuteScalar<int>("SELECT year FROM releases WHERE guid='unidentified'"));
+        Assert.Equal(0, repository.ReparseAllTitles());
+        Assert.Equal("Arrival", conn.ExecuteScalar<string>("SELECT title_clean FROM releases WHERE guid='compatible'"));
+        Assert.Equal(2016, conn.ExecuteScalar<int>("SELECT year FROM releases WHERE guid='compatible'"));
+        Assert.Equal(entity, conn.ExecuteScalar<long>("SELECT entity_id FROM releases WHERE guid='compatible'"));
+        Assert.Equal("existing.jpg", conn.ExecuteScalar<string>("SELECT poster_file FROM media_entities WHERE id=@entity", new { entity }));
+        Assert.Equal("Alien old", conn.ExecuteScalar<string>("SELECT title_clean FROM releases WHERE guid='conflict'"));
+        Assert.Equal("Aliens old", conn.ExecuteScalar<string>("SELECT title_clean FROM releases WHERE guid='proof'"));
+        Assert.Equal("existing-receipt", conn.ExecuteScalar<string>("SELECT matching_v3_proof FROM releases WHERE guid='proof'"));
+    }
+
     private static Db CreateDb(TestWorkspace workspace)
     {
         var options = OptionsFactory.Create(new AppOptions

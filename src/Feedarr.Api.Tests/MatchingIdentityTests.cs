@@ -122,7 +122,7 @@ public sealed partial class PosterFetchStoreMaterializationTests
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         c.TmdbHandler.BeforeMovieSearch = async () => { entered.SetResult(); await resume.Task; };
-        var worker = c.Posters.FetchPosterAsync(id, default, false, false);
+        var worker = c.Posters.FetchPosterWithEngineAsync(id, default, skipIfExists: false, IsolatedMatchingEngine.V2);
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
         await c.Posters.SaveTmdbPosterAsync(id, 200, "/correct.jpg", default);
         var corrected = c.Releases.GetForPoster(id)!;

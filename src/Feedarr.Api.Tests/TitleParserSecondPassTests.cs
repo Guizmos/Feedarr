@@ -7,6 +7,76 @@ namespace Feedarr.Api.Tests;
 public sealed class TitleParserSecondPassTests
 {
     [Theory]
+    [InlineData("Chien.51.2025.FRENCH.VOF.WiTH.AD.1080p.HDLight.AC3.5.1.H264-LiHDL.mkv", "Chien 51", 2025)]
+    [InlineData("Conte.dété.1996.VOF.RESTAUREE.1080p.Blu-ray.HEVC.FLAC-AZAZE", "Conte dété", 1996)]
+    [InlineData("Peaux.De.Vaches.1989.restaurée.VOF.1080p.WEB.EAC3.2.0.x265-AZAZE", "Peaux De Vaches", 1989)]
+    [InlineData("Diva.1981.FRENCH.AD.SUBS.FRE.ENG.1080p.HDR10.BluRay.AAC.2.0.x265-ZiGZaG", "Diva", 1981)]
+    [InlineData("Film.1981.FRE.ENG.Ad.SuBs.1080p.BluRay.x265-TEAM", "Film", 1981)]
+    [InlineData("La.Grande.Illusion.1937.stfr.FRENCH.1080p.BluRay.DTS.2.0.x264-rann", "La Grande Illusion", 1937)]
+    public void DatedVideoLabelsQualifyInsideTechnicalContext(string raw, string title, int year)
+    {
+        var parsed = new TitleParser().Parse(raw, UnifiedCategory.Film);
+        Assert.Equal(title, parsed.TitleClean);
+        Assert.Equal(year, parsed.Year);
+        var query = Assert.Single(SearchCandidateGenerator.Generate(new(raw, UnifiedCategory.Film)));
+        Assert.Equal(title, query.Title);
+        Assert.Equal(year, query.Year);
+    }
+
+    [Theory]
+    [InlineData("The.Restaurée.2020.FRENCH.1080p.WEB.x264-TEAM", "The Restaurée")]
+    [InlineData("A.Story.With.AD.2020.FRENCH.1080p.WEB.x264-TEAM", "A Story With AD")]
+    [InlineData("Film.2020.FRENCH.WITH.AD.1080p", "WITH AD")]
+    public void TechnicalLabelsInTitlesOrWithoutRichSuffixArePreserved(string raw, string expected)
+        => Assert.Contains(expected, new TitleParser().Parse(raw, UnifiedCategory.Film).TitleClean);
+
+    [Theory]
+    [InlineData("19-2.2011.S01.720p.BluRay.DD5.1.x264.VFQ-SbR", "19-2", 2011, 1)]
+    [InlineData("19-2.2011.S02.720p.BluRay.DD5.1.x264.VFQ-SbR", "19-2", 2011, 2)]
+    [InlineData("19-2.2011.S03.720p.BluRay.DD5.1.x264.VFQ-SbR", "19-2", 2011, 3)]
+    [InlineData("Will.Trent.Saison2/Will.Trent.S02.MULTI.VFF.1080p.10bit.WEBRip.6CH.AAC.5.1.x265.HEVC-SERQPH", "Will Trent", null, 2)]
+    [InlineData("1883.S01.FRENCH.1080p.WEB.x264-TEAM", "1883", null, 1)]
+    [InlineData("1923.S02.FRENCH.1080p.WEB.x264-TEAM", "1923", null, 2)]
+    [InlineData("24.S01.FRENCH.1080p.WEB.x264-TEAM", "24", null, 1)]
+    public void SeasonTitlesUseCorroboratedNumericAndRepeatedTitleStructures(string raw, string title, int? year, int season)
+    {
+        var (parsed, temporal) = new TitleParser().ParseWithTemporalEvidence(raw, UnifiedCategory.Serie);
+        Assert.Equal(title, parsed.TitleClean);
+        Assert.Equal(year, parsed.Year);
+        Assert.Equal(season, parsed.Season);
+        if (year.HasValue)
+        {
+            Assert.Contains(temporal, t => t.Value == year.ToString() &&
+                t.Interpretations.Any(i => i.Role == TemporalRole.WorkYearHypothesis));
+            Assert.Null(parsed.AirDate);
+            var query = SearchCandidateGenerator.Generate(new(raw, UnifiedCategory.Serie))[0];
+            Assert.Equal(title, query.Title);
+            Assert.Equal(year, query.Year);
+            Assert.Equal(CandidateYearEvidence.Hypothesis, query.YearEvidence);
+        }
+    }
+
+    [Theory]
+    [InlineData("Example.Saison1/Example.S02.MULTI.1080p.WEB.x264-TEAM", "Saison1")]
+    [InlineData("Example.Saison2/Other.S02.MULTI.1080p.WEB.x264-TEAM", "Other")]
+    public void RepeatedSeasonLabelsRequireTheSameTitleAndSeason(string raw, string retained)
+        => Assert.Contains(retained, new TitleParser().Parse(raw, UnifiedCategory.Serie).TitleClean);
+
+    [Theory]
+    [InlineData("Infinite.2021.MULTi.TRUEFRENCH.LiMiTED.2160p.DOLBY.ViSiON.WEB.H265-FrIeNdS.FRENCH", "Infinite", 2021)]
+    [InlineData("Example.2020.TRUEFRENCH.IMAX.1080p.WEB.x264-TEAM", "Example", 2020)]
+    [InlineData("The.Limited.2021.MULTi.2160p.DOLBY.ViSiON.WEB.H265-TEAM", "The Limited", 2021)]
+    public void FilmReleaseLabelsCanFollowLanguageMetadata(string raw, string title, int year)
+    {
+        var parsed = new TitleParser().Parse(raw, UnifiedCategory.Film);
+        Assert.Equal(title, parsed.TitleClean);
+        Assert.Equal(year, parsed.Year);
+        var query = Assert.Single(SearchCandidateGenerator.Generate(new(raw, UnifiedCategory.Film)));
+        Assert.Equal(title, query.Title);
+        Assert.Equal(year, query.Year);
+    }
+
+    [Theory]
     [InlineData("DOC")]
     [InlineData("iNTERNAL")]
     [InlineData("DC")]
@@ -82,6 +152,7 @@ public sealed class TitleParserSecondPassTests
     {
         var parser = new TitleParser();
         Assert.Contains("AI SUB", parser.Parse("Film.2026.AI.SUB.FRENCH.1080p.WEB.x264-TEAM", UnifiedCategory.Film).TitleClean);
+        Assert.Contains("AI SUB", parser.Parse("Film.2026.VOSTFR.AI.SUB.1080p.WEB.x264-TEAM", UnifiedCategory.Film).TitleClean);
         Assert.Contains("AI Story", parser.Parse("The.AI.Story.2026.VOSTFR.1080p.WEB.x264-TEAM", UnifiedCategory.Film).TitleClean);
     }
 

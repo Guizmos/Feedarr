@@ -6,7 +6,7 @@ namespace Feedarr.Api.Services.Matching;
 
 internal enum HomonymOutcome { Discriminated, Favoured, Collision, AllExcluded }
 internal enum HomonymStanding { Discriminated, Favoured, Plausible, Excluded }
-internal enum HomonymProof { VerifiedReleaseIdentity, IndependentPremiere, QualifiedWorkYear, OwnedTitle, SpecializedScope, Lexical }
+internal enum HomonymProof { VerifiedReleaseIdentity, IndependentPremiere, QualifiedWorkYear, VerifiedReleaseAlias, OwnedTitle, SpecializedScope, Lexical }
 
 internal sealed record HomonymIdentity(SearchIdentity Identity, HomonymStanding Standing, IReadOnlyList<HomonymProof> Proofs, string Reason);
 internal sealed record HomonymResolution(HomonymOutcome Outcome, SearchIdentity? Preferred, IReadOnlyList<HomonymIdentity> Identities);
@@ -19,11 +19,15 @@ internal static class HomonymPolicy
 {
     internal static HomonymResolution? Compare(CandidateRankingContext context, IReadOnlyList<TemporalOccurrence> temporal,
         int? workYear, IReadOnlyList<HomonymRival> rivals, IReadOnlyList<ExactPremiereEvidence> premieres,
-        IReadOnlyList<MovieHistoryObservation>? movieHistories = null)
+        IReadOnlyList<MovieHistoryObservation>? movieHistories = null, string? releaseAlias = null)
     {
         if (rivals.Count < 2) return null;
         var targetYear = workYear ?? SingleHypothesis(temporal);
-        var profiles = rivals.Select(r => Profile(context, r, workYear, targetYear, premieres, movieHistories)).ToArray();
+        var compareAliases = context.ExpectedMediaType == SearchMediaType.Movie && workYear.HasValue && releaseAlias is not null &&
+            rivals.All(r => r.ExcludedByWorkYear || r.Rows.All(row => row.Year == workYear) &&
+                movieHistories?.Any(h => h.Identity == r.Identity && h.TitlesChecked) == true);
+        var profiles = rivals.Select(r => Profile(context, r, workYear, targetYear, premieres, movieHistories,
+            compareAliases || context.ExpectedMediaType == SearchMediaType.Series ? releaseAlias : null)).ToArray();
         var poolIdentities = profiles.Select(p => SearchCandidateRanker.Key(p.Rival.Identity)).ToHashSet();
         var hasUncollectedGameRelation = profiles.Any(p => p.Rival.Rows.Any(r => r.Game?.Identity == r.Identity &&
             r.Game.RelatedIdentities.Any(i => !poolIdentities.Contains(SearchCandidateRanker.Key(i)))));
@@ -31,7 +35,11 @@ internal static class HomonymPolicy
                 .SelectMany(r => r.KnownExternalIdentities ?? []).Append(p.Rival.Identity)
                 .Select(SearchCandidateRanker.Key).Distinct())
             .GroupBy(i => i).Any(g => g.Skip(1).Any());
-        var resolved = profiles.Where(p => !sharedIdentityClaim && p.Rival.Admissible && profiles.Where(q => q != p)
+        var aliasOwners = profiles.Where(p => compareAliases && p.Proofs.Contains(HomonymProof.VerifiedReleaseAlias)).ToArray();
+        // An original-year or identity proof cannot select a rival that contradicts
+        // a covered title suffix found on another identity.
+        var resolved = profiles.Where(p => !sharedIdentityClaim && p.Rival.Admissible &&
+                (aliasOwners.Length == 0 || aliasOwners.Contains(p)) && profiles.Where(q => q != p)
                 .All(q => Exclusion(context, p, q, targetYear, hasUncollectedGameRelation) is not null))
             .ToArray();
 
@@ -69,10 +77,10 @@ internal static class HomonymPolicy
         return 0;
     }
 
-    private sealed record RivalProfile(HomonymRival Rival, int? IndependentYear, int? OriginalMovieYear, IReadOnlyList<HomonymProof> Proofs);
+    private sealed record RivalProfile(HomonymRival Rival, int? IndependentYear, int? OriginalMovieYear, MovieHistoryObservation? MovieScope, IReadOnlyList<HomonymProof> Proofs);
 
     private static RivalProfile Profile(CandidateRankingContext context, HomonymRival rival, int? workYear,
-        int? targetYear, IReadOnlyList<ExactPremiereEvidence> premieres, IReadOnlyList<MovieHistoryObservation>? movieHistories)
+        int? targetYear, IReadOnlyList<ExactPremiereEvidence> premieres, IReadOnlyList<MovieHistoryObservation>? movieHistories, string? releaseAlias)
     {
         var proof = new List<HomonymProof>();
         if (rival.Rows.Any(r => MatchesTrusted(context.TrustedIdentityHint, r) || context.RssEvidence?.Supports(r) == true))
@@ -82,10 +90,14 @@ internal static class HomonymPolicy
         var originalMovieYear = MovieOriginalYear(rival.Identity, movieHistories);
         if (workYear.HasValue && (originalMovieYear.HasValue ? originalMovieYear == workYear : rival.Rows.Any(r => r.Year == workYear)))
             proof.Add(HomonymProof.QualifiedWorkYear);
+        if (releaseAlias is not null && (context.ExpectedMediaType != SearchMediaType.Series || rival.OwnsTitle && rival.Admissible) &&
+            rival.Rows.SelectMany(OfficialCompoundTitle.Verified)
+                .Any(t => TitleNormalizer.NormalizeTitleStrict(t.Title) == releaseAlias))
+            proof.Add(HomonymProof.VerifiedReleaseAlias);
         if (rival.OwnsTitle) proof.Add(HomonymProof.OwnedTitle);
         if (rival.Rows.Any(r => HasSpecializedScope(context, r))) proof.Add(HomonymProof.SpecializedScope);
         proof.Add(HomonymProof.Lexical);
-        return new(rival, independent, originalMovieYear, proof.AsReadOnly());
+        return new(rival, independent, originalMovieYear, movieHistories?.FirstOrDefault(h => h.Identity == rival.Identity), proof.AsReadOnly());
     }
 
     internal static int? MovieOriginalYear(SearchIdentity identity, IReadOnlyList<MovieHistoryObservation>? histories)
@@ -115,7 +127,9 @@ internal static class HomonymPolicy
     internal static int? SingleHypothesis(IReadOnlyList<TemporalOccurrence> temporal)
     {
         var years = temporal.Where(o => o.Interpretations.Any(i => i.Role == TemporalRole.WorkYearHypothesis &&
-            i.Scope == TemporalScope.Work)).Select(o => o.Value).Distinct(StringComparer.Ordinal).ToArray();
+            i.Scope == TemporalScope.Work) &&
+            !o.Interpretations.Any(i => i.Role is TemporalRole.BroadcastYear or TemporalRole.EpisodeDate or TemporalRole.CalendarSeason))
+            .Select(o => o.Value).Distinct(StringComparer.Ordinal).ToArray();
         return years is [var year] && int.TryParse(year, NumberStyles.None, CultureInfo.InvariantCulture, out var value) ? value : null;
     }
 
@@ -137,6 +151,16 @@ internal static class HomonymPolicy
         if (targetYear.HasValue && winner.OriginalMovieYear == targetYear && rival.OriginalMovieYear is { } originalYear &&
             originalYear != targetYear)
             return "verified-original-movie-year-mismatch";
+        if (winner.MovieScope is { RuntimeMinutes: >= 60, MatchingDistribution: true } &&
+            rival.MovieScope is { RuntimeMinutes: <= 30, MatchingDistribution: false })
+            return "documented-physical-feature-versus-short";
+        if (context.ExpectedMediaType == SearchMediaType.Movie && winner.Proofs.Contains(HomonymProof.VerifiedReleaseAlias) &&
+            !rival.Proofs.Contains(HomonymProof.VerifiedReleaseAlias))
+            return "verified-release-alias-mismatch";
+        if (context.GameEdition is not null &&
+            winner.Rival.Rows.Any(row => GameRivalScope.Supports(context, row) &&
+                rival.Rival.Rows.All(parent => GameRivalScope.IsCommercialEditionOf(row.Game, parent.Game))))
+            return "verified-commercial-edition-parent-mismatch";
         if (winner.Rival.Rows.Any(r => HasSpecializedScope(context, r)) &&
             rival.Rival.Rows.All(r => IncompatibleSpecializedScope(context, r)))
             return "verified-specialized-scope-mismatch";

@@ -7,7 +7,7 @@ public sealed partial class TitleParser
 {
     // Per-call immutable input; policies are shared and contain no per-release state.
     private readonly record struct ParseInput(string Original, string Tokens, UnifiedCategory Category,
-        Match? EpisodeMarker = null, AirDateEvidence? BroadcastDate = null);
+        Match? EpisodeMarker = null, AirDateEvidence? BroadcastDate = null, Match? GluedYear = null, int? EpisodeBroadcastYear = null);
 
     private abstract class CategoryParser
     {

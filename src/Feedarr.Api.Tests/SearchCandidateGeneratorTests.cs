@@ -98,16 +98,27 @@ public sealed class SearchCandidateGeneratorTests
         Assert.Throws<NotSupportedException>(() => ((IList<SearchCandidate>)result)[0] = result[1]);
     }
     [Theory]
-    [InlineData("Yu.Yu.Hakusho.2023.S01E01.MULTi.1080p.WEB.H264-TEAM")]
-    [InlineData("Class.1984.S01E01.MULTi.1080p.WEB.H264-TEAM")]
-    public void UnbracketedSeriesYearKeepsBothInterpretations(string raw)
+    [InlineData("Yu.Yu.Hakusho.2023.S01E01.MULTi.1080p.WEB.H264-TEAM", "Yu Yu Hakusho", 2023)]
+    [InlineData("Class.1984.S01E01.MULTi.1080p.WEB.H264-TEAM", "Class", 1984)]
+    public void CorroboratedUnbracketedSeriesYearKeepsTheDatedFallback(string raw, string clean, int year)
     {
         var queries = SearchCandidateGenerator.Generate(new(raw, UnifiedCategory.Serie));
-        Assert.Equal(2, queries.Count);
-        Assert.Null(queries[0].Year);
-        Assert.Equal(CandidateYearEvidence.None, queries[0].YearEvidence);
-        Assert.Equal(CandidateYearEvidence.Hypothesis, queries[1].YearEvidence);
-        Assert.EndsWith(queries[1].Year!.Value.ToString(), queries[0].Title);
+        Assert.Equal(new[]
+        {
+            new SearchCandidate(clean, year, CandidateYearEvidence.Hypothesis, SearchCandidateOrigin.Primary),
+            new SearchCandidate($"{clean} {year}", null, CandidateYearEvidence.None, SearchCandidateOrigin.DatedTitleFallback)
+        }, queries);
+    }
+
+    [Fact]
+    public void UnbracketedSeriesYearWithoutCorroboratedSuffixKeepsTheLiteralTitleFirst()
+    {
+        var queries = SearchCandidateGenerator.Generate(new("Class.1984.S01E01.1080p.WEB.H264-TEAM", UnifiedCategory.Serie));
+        Assert.Equal(new[]
+        {
+            new SearchCandidate("Class 1984", null, CandidateYearEvidence.None, SearchCandidateOrigin.Primary),
+            new SearchCandidate("Class", 1984, CandidateYearEvidence.Hypothesis, SearchCandidateOrigin.AmbiguousTrailingNumber)
+        }, queries);
     }
 
     [Fact]

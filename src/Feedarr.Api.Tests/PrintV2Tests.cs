@@ -34,7 +34,7 @@ public sealed class PrintV2Tests
         Assert.Equal(comic ? "Batman #1" : "Clean Architecture", before.ExtTitle);
         Assert.NotNull(before.PosterFile); Assert.Null(before.TmdbId);
         var count = searches;
-        Assert.True((await rig.Posters.FetchPosterAsync(id, default, false, skipIfExists: false)).Ok);
+        Assert.True((await rig.FetchAsync(id, default, skipIfExists: false)).Ok);
         var after = rig.GetReleaseForPoster(id)!;
         Assert.Equal(before.ExtProviderId, after.ExtProviderId);
         Assert.Equal(before.ExtTitle, after.ExtTitle);

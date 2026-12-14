@@ -229,7 +229,7 @@ public sealed class PosterFetchJobProcessor : IPosterFetchJobProcessor
 
         var diagnostic = MatchingAttemptDiagnostics.Current;
         var provider = diagnostic?.Providers ?? "not_recorded";
-        var reason = reasonOverride ?? release.PosterLastError;
+        var reason = reasonOverride ?? (diagnostic?.Reason == "stale" ? "v3:publication:stale" : release.PosterLastError);
         if (string.IsNullOrWhiteSpace(reason))
             reason = "unknown";
 

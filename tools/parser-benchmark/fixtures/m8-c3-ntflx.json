@@ -1,0 +1,18 @@
+{
+  "witness": {
+    "releaseId": 138006,
+    "raw": "Detrompez-vous.2007.TRUEFRENCH.1080p.NTFLX.WEB.x264.AAC-STORiES.FRENCH",
+    "category": "Film"
+  },
+  "parserExpected": {
+    "TitleClean": "Detrompez-vous",
+    "Year": 2007,
+    "Resolution": "1080p",
+    "Source": "WEB",
+    "Codec": "x264",
+    "ReleaseGroup": "STORiES.FRENCH"
+  },
+  "queriesExpected": [
+    { "Title": "Detrompez-vous", "Year": 2007, "YearEvidence": "Parsed", "Origin": "Primary" }
+  ]
+}

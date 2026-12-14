@@ -32,10 +32,10 @@ internal static class MatchingFamilyPolicy
         assessment.Check("complete-pool", "coverage-attestation", e => Concordant(e, EvidenceReliability.Qualified));
         assessment.Check("typed-canonical-identity", "candidate-type", e => Concordant(e, EvidenceReliability.Observed));
         var exactUsesDifferentQuery = exact.Outcome == ExactIdentityOutcome.Admissible && exact.QueryIndex != ranked?.QueryIndex;
-        var veto = ranked?.Contradictions.Any(v => v.IsStrong &&
+        var veto = !exact.DirectVideo && (ranked?.Contradictions.Any(v => v.IsStrong &&
             (!exactUsesDifferentQuery || !MatchingEvidenceVector.DependsOnQuery(v.Code, context))) == true ||
             exactUsesDifferentQuery && evidence.Any(e => e.Identity == identity && e.Provenance == "ranker-check" &&
-                e.AppliesTo(query) && e.State == EvidenceState.Contradictory);
+                e.AppliesTo(query) && e.State == EvidenceState.Contradictory));
         assessment.Require("ranking-veto", veto ? FamilyCheckState.Contradictory : FamilyCheckState.Satisfied, "ranker-check");
         if (routing is not null && identity.MediaType is SearchMediaType.Movie or SearchMediaType.Series)
         {
@@ -46,13 +46,14 @@ internal static class MatchingFamilyPolicy
             assessment.Require("qualified-video-route", route, "routing-qualification");
         }
 
-        switch (scope)
+        if (!exact.DirectVideo) switch (scope)
         {
             case FamilyMediaScope.Film or FamilyMediaScope.UnitaryShow:
-                CheckFilm(title, context, assessment, HomonymPolicy.MovieOriginalYear(identity, movieHistories));
+                CheckFilm(title, context, assessment, HomonymPolicy.MovieOriginalYear(identity, movieHistories),
+                    exact.Reason == "qualified-near-year-exact-identity");
                 break;
             case FamilyMediaScope.Series or FamilyMediaScope.Programme or FamilyMediaScope.RecurringShow:
-                CheckTelevision(title, context, assessment);
+                CheckTelevision(title, context, assessment, exact.Outcome == ExactIdentityOutcome.Admissible);
                 break;
             case FamilyMediaScope.Anime:
                 CheckAnime(context, assessment);
@@ -97,9 +98,9 @@ internal static class MatchingFamilyPolicy
         _ => FamilyMediaScope.Unknown
     };
 
-    private static void CheckFilm(TitleInterpretation title, CandidateRankingContext context, Assessment assessment, int? originalYear)
+    private static void CheckFilm(TitleInterpretation title, CandidateRankingContext context, Assessment assessment, int? originalYear, bool nearExact)
     {
-        var year = context.ConfirmedYear ?? ExactIdentityPolicy.SingleWorkYear(title.Read(context.Category).Temporal);
+        var year = context.ConfirmedYear ?? ExactIdentityPolicy.WorkYear(title.Read(context.Category).Temporal, context);
         if (year.HasValue && originalYear.HasValue && originalYear != year)
             assessment.Require("verified-original-year", FamilyCheckState.Contradictory, "movie-release-history");
         var releaseIdentity = assessment.VerifiedReleaseIdentity;
@@ -108,24 +109,27 @@ internal static class MatchingFamilyPolicy
         assessment.Require("original-year-or-release-identity",
             releaseIdentity ? FamilyCheckState.Satisfied : year is null ?
                 FamilyCheckState.Unresolved : assessment.State("candidate-year-comparison", e =>
-                    Concordant(e, EvidenceReliability.Observed) && Number(Field(e, "Candidate")) == year),
+                    Concordant(e, EvidenceReliability.Observed) && Number(Field(e, "Candidate")) is { } observed &&
+                    (observed == year || nearExact && Math.Abs(observed - year.Value) <= new CandidateRankingPolicy().ParsedYearTolerance)),
             "candidate-year-comparison", "title-interpretation", "matching-context-identity", "rss-id-and-synopsis");
     }
 
-    private static void CheckTelevision(TitleInterpretation title, CandidateRankingContext context, Assessment assessment)
+    private static void CheckTelevision(TitleInterpretation title, CandidateRankingContext context, Assessment assessment, bool exactAdmission)
     {
         var scoped = context.Season.HasValue || context.Episode.HasValue || context.AirDate is not null;
-        var linked = assessment.VerifiedReleaseIdentity ||
-            assessment.State("verified-catalogue-link", e => Concordant(e, EvidenceReliability.Verified)) == FamilyCheckState.Satisfied;
         assessment.Check("verified-season", "television-verified-season", e =>
             Concordant(e, EvidenceReliability.Verified), context.Season.HasValue);
         assessment.Check("verified-episode", "television-verified-episode", e =>
             Concordant(e, EvidenceReliability.Verified), context.Episode.HasValue);
         assessment.Check("verified-broadcast-date", "television-air-date", e =>
             Concordant(e, EvidenceReliability.Qualified), context.AirDate is not null);
+        if (exactAdmission) return;
+
+        var linked = assessment.VerifiedReleaseIdentity ||
+            assessment.State("verified-catalogue-link", e => Concordant(e, EvidenceReliability.Verified)) == FamilyCheckState.Satisfied;
         // Scope can establish the programme alongside a provider-owned title;
         // it does not corroborate a first-air year.
-        var year = context.ConfirmedYear ?? ExactIdentityPolicy.SingleWorkYear(title.Read(context.Category).Temporal);
+        var year = context.ConfirmedYear ?? ExactIdentityPolicy.WorkYear(title.Read(context.Category).Temporal, context);
         var workYearAgrees = year.HasValue && assessment.State("candidate-year-comparison", e =>
             Concordant(e, EvidenceReliability.Observed) && Number(Field(e, "Candidate")) == year) == FamilyCheckState.Satisfied;
         var owned = assessment.State("ranker-title-comparison", OwnedTitle) == FamilyCheckState.Satisfied;

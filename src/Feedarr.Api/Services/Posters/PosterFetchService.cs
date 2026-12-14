@@ -1117,46 +1117,55 @@ public sealed partial class PosterFetchService
         return _activeConfigResolver.GetActiveEnabled(ExternalProviderKeys.Tvmaze);
     }
 
-    public async Task<PosterFetchResult> FetchPosterAsync(long id, CancellationToken ct, bool logSingle, bool skipIfExists = true)
+    public Task<PosterFetchResult> FetchPosterAsync(long id, CancellationToken ct, bool logSingle, bool skipIfExists = true) =>
+        FetchPosterWithEngineAsync(id, ct, skipIfExists, IsolatedMatchingEngine.V3, logSingle);
+
+    internal async Task<PosterFetchResult> FetchPosterWithEngineAsync(long id, CancellationToken ct, bool skipIfExists,
+        IsolatedMatchingEngine engine, bool logSingle = false)
     {
+        using var diagnosticScope = MatchingAttemptDiagnostics.Current is null ? MatchingAttemptDiagnostics.Begin(id) : null;
+        MatchingAttemptDiagnostics.Current?.SetEngine(engine);
         var snapshot = _releases.GetForPoster(id);
-        if (snapshot is null) return new(false, 404, new { error = "release not found" }, null);
-        using var matching = _releases.BeginMatching(snapshot);
-        try { return await FetchPosterCoreAsync(id, snapshot, ct, logSingle, skipIfExists).ConfigureAwait(false); }
-        catch (ReleaseRepository.StaleMatchException)
-        {
-            _logger.LogInformation("Discarded obsolete poster match releaseId={ReleaseId}", id);
-            return new(false, 409, new { error = "matching_identity_changed" }, snapshot.SourceId);
-        }
-    }
-
-    private async Task<PosterFetchResult> FetchPosterCoreAsync(long id, ReleaseForPoster snapshot, CancellationToken ct, bool logSingle, bool skipIfExists)
-    {
-        using var publication = await _releases.PosterLifecycle.EnterPublicationAsync(ct).ConfigureAwait(false);
-        Directory.CreateDirectory(PostersDirAbs);
-        var forceRefresh = !skipIfExists;
-
-        var r = snapshot;
-        if (r is null)
+        if (snapshot is null)
         {
             if (logSingle)
             {
                 _activity.BeginEvent("posters.release.missing", LogLevel.Warning, "poster_fetch")
                     ?.WriteData(null, "Poster fetch failed: release not found", new { releaseId = id });
             }
-            PosterAudit.UpdateAttemptFailure(_releases, id, null, null, null, null, "release not found");
-            return new PosterFetchResult(false, 404, new { error = "release not found" }, null);
+            return new(false, 404, new { error = "release not found" }, null);
         }
-
-        if (r.ManualMatchProvider is not null ||
-            (r.MatchRevision is null && r.PosterFile?.Contains("-manual", StringComparison.OrdinalIgnoreCase) == true))
+        using var matching = _releases.BeginMatching(snapshot);
+        try { return await FetchPosterCoreAsync(id, snapshot, ct, skipIfExists, engine).ConfigureAwait(false); }
+        catch (ReleaseRepository.StaleMatchException)
         {
-            return await RefreshEstablishedMatchAsync(r, ct, skipIfExists).ConfigureAwait(false);
+            MatchingAttemptDiagnostics.Current?.SetOutcome("publication", "matching_identity_changed");
+            _logger.LogInformation("Discarded obsolete poster match releaseId={ReleaseId} engine={MatchingEngine}", id, engine);
+            return new(false, 409, new { error = "matching_identity_changed" }, snapshot.SourceId);
         }
+    }
 
+    private async Task<PosterFetchResult> FetchPosterCoreAsync(long id, ReleaseForPoster r, CancellationToken ct,
+        bool skipIfExists, IsolatedMatchingEngine engine)
+    {
         UnifiedCategoryMappings.TryParse(r.UnifiedCategory, out var initialCategory);
-        if (initialCategory is (UnifiedCategory.Film or UnifiedCategory.Animation or UnifiedCategory.Spectacle or UnifiedCategory.Serie or UnifiedCategory.Emission or UnifiedCategory.Anime or UnifiedCategory.JeuWindows or UnifiedCategory.Autre) && MatchingShadowState.From(r).Protected)
+        var v3 = engine == IsolatedMatchingEngine.V3;
+        var manual = r.ManualMatchProvider is not null ||
+            r.MatchRevision is null && r.PosterFile?.Contains("-manual", StringComparison.OrdinalIgnoreCase) == true;
+        var preserve = manual ||
+            (v3 || initialCategory is UnifiedCategory.Film or UnifiedCategory.Animation or UnifiedCategory.Spectacle or
+                UnifiedCategory.Serie or UnifiedCategory.Emission or UnifiedCategory.Anime or UnifiedCategory.JeuWindows or UnifiedCategory.Autre) &&
+            MatchingShadowState.From(r).Protected;
+        // The V3 writer takes its own publication and flat-cache leases in order.
+        if (v3 && !preserve)
+            return await FetchV3PosterAsync(r, ct).ConfigureAwait(false);
+
+        using var publication = await _releases.PosterLifecycle.EnterPublicationAsync(ct).ConfigureAwait(false);
+        Directory.CreateDirectory(PostersDirAbs);
+        var forceRefresh = !skipIfExists;
+        if (preserve)
         {
+            if (v3) MatchingAttemptDiagnostics.Current?.SetStrategy("established_identity");
             return await RefreshEstablishedMatchAsync(r, ct, skipIfExists).ConfigureAwait(false);
         }
 

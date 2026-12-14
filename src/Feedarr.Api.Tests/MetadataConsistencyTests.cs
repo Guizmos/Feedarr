@@ -14,7 +14,7 @@ public sealed partial class PosterFetchStoreMaterializationTests
     {
         using var c = new PosterStoreContext(ImagePayloadMode.ValidImage);
         var id = c.CreateAutomaticMovie("The Matrix", 2012);
-        var result = await c.Posters.FetchPosterAsync(id, default, true, false);
+        var result = await c.Posters.FetchPosterWithEngineAsync(id, default, skipIfExists: false, IsolatedMatchingEngine.V2, logSingle: true);
         Assert.False(result.Ok);
         Assert.Null(c.Releases.GetForPoster(id)!.TmdbId);
         Assert.Null(c.Releases.GetForPoster(id)!.PosterFile);
@@ -27,7 +27,7 @@ public sealed partial class PosterFetchStoreMaterializationTests
         using var c = new PosterStoreContext(ImagePayloadMode.ValidImage);
         var id = c.CreateAutomaticMovie("The Matrix", 2012);
         c.TmdbHandler.MovieSearchJson = """{"results":[{"id":999,"title":"The Matrix","poster_path":"/wrong.jpg","release_date":"1990-01-01"},{"id":100,"title":"The Matrix","poster_path":"/correct.jpg","release_date":"2012-01-01"}]}""";
-        var result = await c.Posters.FetchPosterAsync(id, default, true, false);
+        var result = await c.Posters.FetchPosterWithEngineAsync(id, default, skipIfExists: false, IsolatedMatchingEngine.V2, logSingle: true);
         Assert.True(result.Ok, JsonSerializer.Serialize(result.Body));
         Assert.Equal(100, c.Releases.GetForPoster(id)!.TmdbId);
     }
@@ -38,7 +38,7 @@ public sealed partial class PosterFetchStoreMaterializationTests
         using var c = new PosterStoreContext(ImagePayloadMode.ValidImage);
         var id = c.CreateAutomaticMovie("The Matrix", 1999);
         c.TmdbHandler.MovieSearchJson = """{"results":[{"id":999,"title":"The Matrix","poster_path":null,"release_date":"1999-01-01"},{"id":100,"title":"The Matrix","poster_path":"/correct.jpg","release_date":"1999-01-01"}]}""";
-        var result = await c.Posters.FetchPosterAsync(id, default, false, false);
+        var result = await c.Posters.FetchPosterWithEngineAsync(id, default, skipIfExists: false, IsolatedMatchingEngine.V2, logSingle: false);
         Assert.False(result.Ok);
         Assert.Contains("ambiguous", JsonSerializer.Serialize(result.Body));
         var row = c.Releases.GetForPoster(id)!;
@@ -108,7 +108,7 @@ public sealed partial class PosterFetchStoreMaterializationTests
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         c.TmdbHandler.BeforeMovieDetails = async () => { entered.SetResult(); await resume.Task; };
-        var old = c.Posters.FetchPosterAsync(id, default, false, false);
+        var old = c.Posters.FetchPosterWithEngineAsync(id, default, skipIfExists: false, IsolatedMatchingEngine.V2);
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
         if (manual) await c.Posters.SaveTmdbPosterAsync(id, 200, "/manual.jpg", default);
         else c.Releases.UpdateExternalDetails(id, "tmdb", "200", "Replacement", null, null, null, null, null, null, null, null, null, null, "movie");
@@ -160,7 +160,7 @@ public sealed partial class PosterFetchStoreMaterializationTests
         var id = c.CreateRelease("The Matrix", "The Matrix", 1999);
         c.TmdbHandler.MovieSearchJson = """{"results":[]}""";
         c.TmdbHandler.TvSearchJson = """{"results":[{"id":100,"name":"The Matrix","poster_path":"/wrong.jpg","first_air_date":"1999-01-01"}]}""";
-        Assert.False((await c.Posters.FetchPosterAsync(id, default, true, false)).Ok);
+        Assert.False((await c.Posters.FetchPosterWithEngineAsync(id, default, skipIfExists: false, IsolatedMatchingEngine.V2, logSingle: true)).Ok);
         Assert.Null(c.Releases.GetForPoster(id)!.TmdbId);
     }
 
@@ -172,7 +172,7 @@ public sealed partial class PosterFetchStoreMaterializationTests
             using var c = new PosterStoreContext(ImagePayloadMode.ValidImage);
             var id = c.CreateAutomaticMovie("The Matrix", year);
             using var diagnostic = MatchingAttemptDiagnostics.Begin(id);
-            var result = await c.Posters.FetchPosterAsync(id, default, false, false);
+            var result = await c.Posters.FetchPosterWithEngineAsync(id, default, skipIfExists: false, IsolatedMatchingEngine.V2, logSingle: false);
             if (year.HasValue)
             {
                 Assert.True(result.Ok, $"year={year};{JsonSerializer.Serialize(result.Body)};{diagnostic.Ranking}");
@@ -234,7 +234,7 @@ public sealed partial class PosterFetchStoreMaterializationTests
         var oldKey = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
             System.Text.Encoding.UTF8.GetBytes("tmdb-v2:movie|the matrix|1999|null|null"))).ToLowerInvariant();
         using (var db = c.Db.Open()) db.Execute("UPDATE poster_matches SET fingerprint=@oldKey", new { oldKey });
-        Assert.True((await c.Posters.FetchPosterAsync(id, default, false, true)).Ok);
+        Assert.True((await c.Posters.FetchPosterWithEngineAsync(id, default, skipIfExists: true, IsolatedMatchingEngine.V2, logSingle: false)).Ok);
         Assert.Equal(100, c.Releases.GetForPoster(id)!.TmdbId);
         Assert.True(File.Exists(Path.Combine(c.PostersDir, "tmdb-movie-999-w500.jpg")));
     }

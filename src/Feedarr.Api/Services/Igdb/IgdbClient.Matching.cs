@@ -27,17 +27,40 @@ public sealed partial class IgdbClient
     internal Task<JsonElement> ReadMatchingCandidatesAsync(string title, CancellationToken ct) =>
         ReadMatchingCandidatesAsync(title, exact: false, ct);
 
-    // Offline plan. Each window costs at most three requests, including its
+    // Each window costs at most three requests, including its
     // terminal probe and recheck. Both windows share one attempt deadline.
-    internal async Task<IgdbExactFirstCollection> ReadExactFirstMatchingCandidatesAsync(string title, CancellationToken ct)
+    internal async Task<IgdbExactFirstCollection> ReadExactFirstMatchingCandidatesAsync(string title, CancellationToken ct,
+        Func<GameObservation, bool>? canStopAtExact = null, CandidateRankingContext? context = null)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(60));
-        var exact = await ReadExactMatchingCandidatesAsync(title, deadline.Token).ConfigureAwait(false);
+        // An explicit remaster supplies a narrower native lexical key than
+        // the base name, which IGDB may index only on the original release.
+        var editionSlug = context?.GameEdition == "remaster" ? LexicalSlug(title + " remastered") : null;
+        var exact = editionSlug is null
+            ? await ReadExactMatchingCandidatesAsync(title, deadline.Token).ConfigureAwait(false)
+            : await ReadMatchingCandidatesAsync(title, exact: true, deadline.Token, editionSlug).ConfigureAwait(false);
         var first = GameCandidateAdapter.Project("igdb", exact, completeIgdbCollection: true);
-        // Completeness of a literal filter does not cover related editions or
-        // alternative spellings admitted by the ranker. Keep the exact window
-        // for inspection and obtain broader coverage before ranking.
+        var relevant = context is null ? first : first.Where(row => !GameRivalScope.Incompatible(context, row.Candidate)).ToArray();
+        if (canStopAtExact is not null && relevant is [var match] &&
+            match.Candidate.Game is { Pc: true, Kind: not null } game &&
+            (context is not null || game is { Edition: null, Kind: "Main Game" }) &&
+            game.RelatedIdentities.All(id => first.Any(row => row.Candidate.Identity == id) ||
+                id == game.VersionParent && context?.GameEdition is not null) &&
+            !string.IsNullOrWhiteSpace(match.Image))
+        {
+            var primaryTitleMatches = TitleNormalizer.NormalizeTitleStrict(title) == TitleNormalizer.NormalizeTitleStrict(match.Details.Title!);
+            var nativeEditionMatches = editionSlug is not null && GameRivalScope.Supports(context!, match.Candidate) &&
+                TitleNormalizer.NormalizeTitleStrict(title) == TitleNormalizer.NormalizeTitleStrict(match.Candidate.Title);
+            // An alias in the base-name window is not a complete view of
+            // games whose primary title owns the query.
+            if (primaryTitleMatches || nativeEditionMatches)
+            {
+                match = match with { Candidate = WithOfficialName(match, primaryTitleMatches ? null : match.Candidate.Title) };
+                if (canStopAtExact(match))
+                    return new(exact, [match], null);
+            }
+        }
         JsonElement broad;
         try
         {
@@ -48,6 +71,16 @@ public sealed partial class IgdbClient
             return new(exact, [], error.Data["IgdbCoverageReason"] as string ?? error.Message);
         }
         var expanded = GameCandidateAdapter.Project("igdb", broad, completeIgdbCollection: true);
+        if (editionSlug is null && canStopAtExact is not null && first.Count == 0 && expanded.Count == 0 && LexicalSlug(title) is { } slug)
+        {
+            var lexical = await ReadMatchingCandidatesAsync(title, exact: true, deadline.Token, slug).ConfigureAwait(false);
+            first = GameCandidateAdapter.Project("igdb", lexical, completeIgdbCollection: true)
+                .Select(match => match with { Candidate = WithOfficialName(match) }).ToArray();
+            if (!first.Any(row => ExactIdentityPolicy.OfficialExact(title, row.Candidate)))
+                return new(exact, [], null);
+            return new(exact, first, first.Any(row => row.Candidate.Game!.RelatedIdentities.Count != 0)
+                ? "related_identity_not_covered" : null);
+        }
         var byIdentity = first.ToDictionary(row => row.Candidate.Identity);
         var rawExact = exact.EnumerateArray().ToDictionary(row => row.GetProperty("id").GetInt32());
         foreach (var (row, raw) in expanded.Zip(broad.EnumerateArray()))
@@ -57,17 +90,49 @@ public sealed partial class IgdbClient
                 return new(exact, [], "conflicting-provider-records");
             byIdentity.TryAdd(row.Candidate.Identity, row);
         }
+        var observedIdentities = byIdentity.Keys.ToHashSet();
+        if (context is not null)
+        {
+            var unrelated = byIdentity.Values.Where(row => GameRivalScope.Incompatible(context, row.Candidate) &&
+                !byIdentity.Values.Any(owner => owner.Candidate.Game?.VersionParent == row.Candidate.Identity))
+                .Select(row => row.Candidate.Identity).ToArray();
+            foreach (var id in unrelated) byIdentity.Remove(id);
+        }
         if (byIdentity.Count > MatchingPageSize * MatchingMaximumPages)
             return new(exact, [], "candidate_budget_exceeded");
-        if (byIdentity.Values.Any(row => row.Candidate.Game!.RelatedIdentities.Any(id => !byIdentity.ContainsKey(id))))
+        if (byIdentity.Values.Any(row => row.Candidate.Game!.RelatedIdentities.Any(id => !observedIdentities.Contains(id))))
             return new(exact, [], "related_identity_not_covered");
-        return new(exact, byIdentity.Values.ToArray(), null);
+        var queryName = TitleNormalizer.NormalizeTitleStrict(title);
+        if (context is { GameEdition: null } &&
+            byIdentity.Values.Where(row => row.Candidate.Game is { Pc: true, Edition: null, Kind: "Main Game", VersionParent: null } &&
+                TitleNormalizer.NormalizeTitleStrict(row.Details.Title) == queryName).ToArray() is [var main])
+        {
+            // Covered catalogue editions with distinct names cannot compete for
+            // an unqualified base-game query which explicitly names their parent.
+            foreach (var edition in byIdentity.Values.Where(row => row.Candidate.Game?.VersionParent == main.Candidate.Identity &&
+                TitleNormalizer.NormalizeTitleStrict(row.Details.Title) != queryName).ToArray())
+                byIdentity.Remove(edition.Candidate.Identity);
+        }
+        var covered = byIdentity.Values.Select(row =>
+        {
+            if (TitleNormalizer.NormalizeTitleStrict(row.Details.Title) == queryName)
+                return row with { Candidate = WithOfficialName(row) };
+            // A covered commercial edition can inherit its verified parent's
+            // search spelling while keeping its own ID, scope and artwork.
+            if (context?.GameEdition is not null && GameRivalScope.Supports(context, row.Candidate) &&
+                row.Candidate.Game?.VersionParent is { } parent && byIdentity.TryGetValue(parent, out var owner) &&
+                GameRivalScope.IsCommercialEditionOf(row.Candidate.Game, owner.Candidate.Game) &&
+                TitleNormalizer.NormalizeTitleStrict(owner.Details.Title!) == TitleNormalizer.NormalizeTitleStrict(title))
+                return row with { Candidate = WithOfficialName(row, owner.Details.Title) };
+            return row;
+        }).ToArray();
+        return new(exact, covered, null);
     }
 
     internal Task<JsonElement> ReadExactMatchingCandidatesAsync(string title, CancellationToken ct) =>
         ReadMatchingCandidatesAsync(title, exact: true, ct);
 
-    private async Task<JsonElement> ReadMatchingCandidatesAsync(string title, bool exact, CancellationToken ct)
+    private async Task<JsonElement> ReadMatchingCandidatesAsync(string title, bool exact, CancellationToken ct, string? slug = null)
     {
         if (exact && (string.IsNullOrWhiteSpace(title) || title.Length > 200 || title.Any(char.IsControl)))
             throw new ArgumentException("game_query_unsupported", nameof(title));
@@ -77,10 +142,10 @@ public sealed partial class IgdbClient
         var fetched = false;
         var cleaned = CleanQuery(title);
         var exactNames = exact ? ExactNames(cleaned) : null;
-        var strategy = exact ? "igdb-exact-window-v2" : "igdb-window-v1";
-        var cacheTitle = exactNames is null ? cleaned : string.Join('\n', exactNames);
+        var strategy = slug is not null ? "igdb-slug-window" : exact ? "igdb-exact-window-v2" : "igdb-window-v1";
+        var cacheTitle = slug ?? (exactNames is null ? cleaned : string.Join('\n', exactNames));
         var response = await _matchingState.Responses.GetAsync($"{strategy}:{fingerprint}:{cacheTitle}",
-            async token => { fetched = true; return new CompleteResponse(await ReadCompleteMatchingWindowAsync(cleaned, credentials, exactNames, token).ConfigureAwait(false)); },
+            async token => { fetched = true; return new CompleteResponse(await ReadCompleteMatchingWindowAsync(cleaned, credentials, exactNames, token, slug).ConfigureAwait(false)); },
             value => GetCreds() == credentials && ValidMatchingResponse(value.Value), ct).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
         MatchingAttemptDiagnostics.Current?.Response("igdb", fetched ? "provider_response" : "cache_or_coalesced");
@@ -118,8 +183,22 @@ public sealed partial class IgdbClient
         new[] { title, title.Replace('’', '\''), title.Replace('\'', '’') }.Distinct(StringComparer.Ordinal)
             .Order(StringComparer.Ordinal).ToArray();
 
+    private static ProviderSearchCandidate WithOfficialName(GameObservation match, string? scopedTitle = null)
+    {
+        var candidate = match.Candidate;
+        var official = new OfficialProviderTitle(scopedTitle ?? match.Details.Title!, candidate.Identity,
+            ProviderTitleKind.ResponseTitle, ProviderTitleSource.SearchTitle);
+        return candidate with { OfficialTitles = [.. candidate.OfficialTitles ?? [], official] };
+    }
+
+    private static string? LexicalSlug(string title)
+    {
+        var normalized = TitleNormalizer.NormalizeApostropheOmissions(title);
+        return normalized.Contains(' ') && normalized.Any(char.IsLetter) ? normalized.Replace(' ', '-') : null;
+    }
+
     private async Task<JsonElement> ReadCompleteMatchingWindowAsync(string title, (string ClientId, string ClientSecret) credentials,
-        string[]? exactNames, CancellationToken ct)
+        string[]? exactNames, CancellationToken ct, string? slug = null)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(60));
@@ -136,7 +215,8 @@ public sealed partial class IgdbClient
         // window. A title without an apostrophe never generates invented spellings.
         var terms = exactNames?.Select(name =>
             $"name ~ \"{EscapeIgdb(name)}\" | alternative_names.name ~ \"{EscapeIgdb(name)}\"");
-        var plan = terms is null ? $"search \"{EscapeIgdb(title)}\";"
+        var plan = slug is not null ? $"where slug = \"{EscapeIgdb(slug)}\"; sort id asc;"
+            : terms is null ? $"search \"{EscapeIgdb(title)}\";"
             : $"where {string.Join(" | ", terms)}; sort id asc;";
         InvalidDataException Coverage(string reason)
         {

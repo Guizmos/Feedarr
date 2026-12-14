@@ -325,14 +325,26 @@ internal static class SearchCandidateRanker
         }
 
         var normalizedQuery = TitleNormalizer.NormalizeTitleStrict(query.Title);
+        var apostropheQuery = query.Title.AsSpan().IndexOfAny('\'', '’', 'ʼ') < 0
+            ? normalizedQuery : TitleNormalizer.NormalizeApostropheOmissions(query.Title);
         var titles = new[] { (Title: candidate.Title, Alternate: false, Official: (OfficialProviderTitle?)null) }
             .Concat((candidate.AlternativeTitles ?? Array.Empty<string>()).Select(t => (Title: t, Alternate: true, Official: (OfficialProviderTitle?)null)))
             .Concat(OwnedRankingTitles(candidate)
                 .Select(t => (Title: t.Title, Alternate: true, Official: (OfficialProviderTitle?)t)))
             .Where(t => !string.IsNullOrWhiteSpace(t.Title))
             .Select(t => (Title: TitleNormalizer.NormalizeTitleStrict(t.Title), RawTitle: t.Title, t.Alternate, t.Official));
-        var best = titles.Select(t => (t.Title, t.RawTitle, t.Alternate, t.Official, Score: Math.Max(Similarity(normalizedQuery, t.Title),
-                Similarity(TitleNormalizer.NormalizeApostropheOmissions(query.Title), TitleNormalizer.NormalizeApostropheOmissions(t.RawTitle)))))
+        var best = titles.Select(t =>
+            {
+                var score = Similarity(normalizedQuery, t.Title);
+                if (score < 1)
+                {
+                    var alternate = t.RawTitle.AsSpan().IndexOfAny('\'', '’', 'ʼ') < 0
+                        ? t.Title : TitleNormalizer.NormalizeApostropheOmissions(t.RawTitle);
+                    if (apostropheQuery != normalizedQuery || alternate != t.Title)
+                        score = Math.Max(score, Similarity(apostropheQuery, alternate));
+                }
+                return (t.Title, t.RawTitle, t.Alternate, t.Official, Score: score);
+            })
             .OrderByDescending(t => t.Score).ThenBy(t => t.Official is null).ThenBy(t => t.Alternate).ThenBy(t => t.Title, StringComparer.Ordinal)
             .DefaultIfEmpty(("", "", false, null, 0d)).First();
         string? titleVariant = null;
@@ -341,7 +353,7 @@ internal static class SearchCandidateRanker
         var reliableCompound = query.YearEvidence == CandidateYearEvidence.Parsed && query.Year is not null && query.Year == candidate.Year &&
             context.ExpectedMediaType == identity.MediaType;
         var compound = best.Score == 1 ? null : OfficialCompoundTitle.Match(normalizedQuery, candidate, allowContained: reliableCompound) ??
-            OfficialCompoundTitle.Match(TitleNormalizer.NormalizeApostropheOmissions(query.Title), candidate, omitApostrophes: true, allowContained: reliableCompound);
+            OfficialCompoundTitle.Match(apostropheQuery, candidate, omitApostrophes: true, allowContained: reliableCompound);
         int? trailingYearHypothesis = null;
         if (compound is not null)
             best = (normalizedQuery, compound.First.Title + " " + compound.Second.Title, true, null, 1d);

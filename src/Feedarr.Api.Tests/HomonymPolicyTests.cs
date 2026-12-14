@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Feedarr.Api.Models;
 using Feedarr.Api.Services.Matching;
+using Feedarr.Api.Services.Posters;
 using Feedarr.Api.Services.Titles;
 
 namespace Feedarr.Api.Tests;
@@ -48,6 +49,23 @@ public sealed class HomonymPolicyTests
             Run("Alpha sortie française 2024", context, [selected, distant]).Outcome);
     }
 
+    [Theory]
+    [InlineData(12, false, true)]
+    [InlineData(12, true, false)]
+    [InlineData(95, false, false)]
+    [InlineData(null, false, false)]
+    public void PhysicalDistributionAndFeatureRuntimeDiscriminateOnlyDocumentedShorts(
+        int? rivalRuntime, bool? rivalPhysical, bool accepted)
+    {
+        var feature = Row("1", SearchMediaType.Movie, 2024);
+        var rival = Row("2", SearchMediaType.Movie, 2024);
+        var context = Context(SearchMediaType.Movie, UnifiedCategory.Film, 2024);
+        var result = ExactIdentityPolicy.Evaluate(new("Alpha.(2024).1080p.BluRay"), context, [feature, rival], true,
+            movieHistories: [new(feature.Identity, 2024, null, RuntimeMinutes: 105, MatchingDistribution: true),
+                new(rival.Identity, 2024, null, RuntimeMinutes: rivalRuntime, MatchingDistribution: rivalPhysical)]);
+        Assert.Equal(accepted ? feature.Identity : null, result.Identity);
+    }
+
     [Fact]
     public void StrongIndependentPremieresCanResolveCloseHomonymsEvenWhenScoringTies()
     {
@@ -64,6 +82,63 @@ public sealed class HomonymPolicyTests
         Assert.Equal(CandidateDecision.Ambiguous, SearchCandidateRanker.RankRaw(context, [winner, rival]).Decision);
         var reverse = Run(raw, context, [rival, winner], premises.Reverse().ToArray());
         Assert.Equal(JsonSerializer.Serialize(forward.Homonyms), JsonSerializer.Serialize(reverse.Homonyms));
+    }
+
+    [Fact]
+    public void HypothesisAbsentFromProviderQueryStillUsesVerifiedPremieres()
+    {
+        var (winner, witness) = Television("1", "30", 2024);
+        var (rival, otherWitness) = Television("2", "31", 2023);
+        var context = Context(SearchMediaType.Series, UnifiedCategory.Serie);
+        const string raw = "Alpha.2024.INTEGRALE.VFF.1080p.WEBRip";
+        ExactPremiereEvidence first = new(winner.Identity, witness, 2024);
+        ExactPremiereEvidence second = new(rival.Identity, otherWitness, 2023);
+
+        Assert.Null(Assert.Single(context.Queries).Year);
+        Assert.Equal(ExactIdentityOutcome.Abstain, Run(raw, context, [winner, rival], [first]).Outcome);
+        Assert.Equal(winner.Identity, Run(raw, context, [winner, rival], [first, second]).Identity);
+        Assert.Equal(rival.Identity, Run(raw, context, [rival], [second]).Identity);
+    }
+
+    [Fact]
+    public void EpisodeYearWithCompetingWorkReadingDoesNotTargetPremieres()
+    {
+        const string raw = "The.Walking.Dead.S02E13.2010.MULTi.1080p.WEB-DL.AC3.H265";
+        var reading = new TitleInterpretation(raw).Read(UnifiedCategory.Serie);
+
+        Assert.Equal(2010, reading.Parsed.BroadcastYear);
+        Assert.Contains(reading.Temporal, occurrence => occurrence.Value == "2010" &&
+            occurrence.Interpretations.Any(i => i.Role == TemporalRole.WorkYearHypothesis));
+        Assert.Null(HomonymPolicy.SingleHypothesis(reading.Temporal));
+    }
+
+    [Fact]
+    public void ScopedTvAlternateCorroboratesBothNamesWithoutEliminatingRival()
+    {
+        const string raw = "The.Ministry.of.Time.S01.FRENCH.1080p.WEB.H265-FW (Le Ministère du Temps)";
+        var context = new CandidateRankingContext([new("The Ministry of Time", null, CandidateYearEvidence.None,
+            SearchCandidateOrigin.Primary)], UnifiedCategory.Serie, SearchMediaType.Series, Season: 1);
+        ProviderSearchCandidate Candidate(string id, bool alternate)
+        {
+            var identity = new SearchIdentity("tmdb", SearchMediaType.Series, id);
+            var titles = new List<OfficialProviderTitle> { new("The Ministry of Time", identity,
+                ProviderTitleKind.Original, ProviderTitleSource.SearchOriginalTitle) };
+            if (alternate) titles.Add(new("Le Ministère du Temps", identity,
+                ProviderTitleKind.Alternative, ProviderTitleSource.AlternativeTitlesEndpoint));
+            return new(identity, "The Ministry of Time", 2015, OfficialTitles: titles, Season: 1,
+                Television: new(identity, true, null));
+        }
+
+        var winner = Candidate("62099", true);
+        var rival = Candidate("99999", false);
+        var decision = ExactIdentityPolicy.Evaluate(new(raw), context, [winner, rival], true,
+            new(ContextualVideoDecision: true));
+
+        Assert.Equal(ExactIdentityOutcome.Abstain, decision.Outcome);
+        Assert.Equal(winner.Identity, decision.Homonyms!.Preferred);
+        Assert.Contains(decision.Homonyms.Identities, i => i.Identity == winner.Identity &&
+            i.Proofs.Contains(HomonymProof.VerifiedReleaseAlias));
+        Assert.Contains(decision.Homonyms.Identities, i => i.Identity == rival.Identity && i.Standing == HomonymStanding.Plausible);
     }
 
     [Fact]
