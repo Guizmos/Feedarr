@@ -9,6 +9,25 @@ public sealed class TitleParserGameParsingTests
 
     // An unbracketed four-digit game number is retained unless independent date evidence exists.
     [Theory]
+    [InlineData("Gears.of.War.Reloaded.Update.v1.0.1.3741586.AIO-Mephisto", "Gears of War Reloaded")]
+    [InlineData("Forza.Horizon.6.online.fix.(2026)", "Forza Horizon 6")]
+    [InlineData("Mortal Shell II update 93241.H1 - 93241.H2", "Mortal Shell II")]
+    [InlineData("rune-until.dawn", "until dawn")]
+    [InlineData("Legacy.Of.Kain.Defiance.Remastered.v1.0.7.MULTi9.REPACK-KaOs", "Legacy Of Kain Defiance Remastered")]
+    public void Parse_PreservesWorkScopeWhileRemovingDistributionSuffix(string raw, string expected)
+    {
+        Assert.Equal(expected, _parser.Parse(raw, UnifiedCategory.JeuWindows).TitleClean);
+    }
+
+    [Theory]
+    [InlineData("Professor.Layton.and.the.New.World.of.Steam-RUNE", "Professor Layton and the New World of Steam")]
+    [InlineData("Example.v1.2.Steam-RUNE", "Example")]
+    public void Parse_StorefrontRequiresDistributionEvidence(string raw, string title)
+    {
+        Assert.Equal(title, new TitleParser().Parse(raw, UnifiedCategory.JeuWindows).TitleClean);
+    }
+
+    [Theory]
     [InlineData(
         "Machine Tower 2984: Supporter Pack-FitGirl Repack (v1.0.0) + (Bonus OST)",
         "Machine Tower 2984")]

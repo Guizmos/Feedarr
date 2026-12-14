@@ -32,6 +32,59 @@ internal static class LocalIdentityReuse
                 System.Globalization.DateTimeStyles.None, out var date) && date.Year == q.Year));
     }
 
+    internal static bool CorroboratesVariant(ReleaseForPoster target, ReleaseForPoster donor, string type,
+        string targetTitle, string donorTitle)
+    {
+        if (type == "movie")
+        {
+            var targetParsed = new TitleInterpretation(targetTitle).Read(UnifiedCategory.Film).Parsed;
+            var donorParsed = new TitleInterpretation(donorTitle).Read(UnifiedCategory.Film).Parsed;
+            var targetName = TitleNormalizer.NormalizeTitleStrict(targetParsed.TitleClean);
+            return targetParsed.Edition == donorParsed.Edition && targetName.Length > 0 &&
+                (MetadataCorroborates(target, donor.ExtTitle, donor.ExtReleaseDate) ||
+                 targetParsed.Year is null && !string.IsNullOrWhiteSpace(donor.ExtTitle) &&
+                 targetName == TitleNormalizer.NormalizeTitleStrict(donorParsed.TitleClean));
+        }
+
+        var targetQueries = TelevisionSearchInput.Queries(targetTitle);
+        if (DateOnly.TryParseExact(donor.ExtReleaseDate, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None, out var premiere) &&
+            targetQueries.Any(query => query.YearEvidence == CandidateYearEvidence.Parsed && query.Year != premiere.Year))
+            return false;
+
+        var titles = TelevisionSearchInput.Queries(donorTitle)
+            .Where(query => query.Origin is SearchCandidateOrigin.Primary or SearchCandidateOrigin.AmbiguousTrailingNumber)
+            .Select(query => TitleNormalizer.NormalizeTitleStrict(query.Title)).ToHashSet(StringComparer.Ordinal);
+        if (!string.IsNullOrWhiteSpace(donor.ExtTitle))
+            titles.Add(TitleNormalizer.NormalizeTitleStrict(donor.ExtTitle));
+        return targetQueries.Any(query => query.Origin is SearchCandidateOrigin.Primary or SearchCandidateOrigin.AmbiguousTrailingNumber &&
+            titles.Contains(TitleNormalizer.NormalizeTitleStrict(query.Title)));
+    }
+
+    internal static SearchCandidate? DatedVariant(string title, string type)
+    {
+        var category = type == "tv" ? UnifiedCategory.Serie : UnifiedCategory.Film;
+        var queries = SearchCandidateGenerator.Generate(new(title, category));
+        return queries.FirstOrDefault(q => q.Origin == SearchCandidateOrigin.Primary && q.Year.HasValue &&
+            q.YearEvidence is CandidateYearEvidence.Parsed or CandidateYearEvidence.Hypothesis);
+    }
+
+    internal static bool CorroboratesDatedVariant(ReleaseForPoster target, ReleaseForPoster donor,
+        string type, SearchCandidate variant, bool catalogAlias)
+    {
+        if (target.Title is not { Length: > 0 } raw || donor.Title is not { Length: > 0 } other ||
+            Scope(target) != type || Scope(donor) != type ||
+            !DateOnly.TryParse(donor.ExtReleaseDate, System.Globalization.CultureInfo.InvariantCulture, out var date) ||
+            date.Year != variant.Year || target.Year.HasValue && target.Year != variant.Year ||
+            donor.Year.HasValue && donor.Year != variant.Year || EditionScope(raw) != EditionScope(other) ||
+            target.Season != donor.Season || target.Episode != donor.Episode)
+            return false;
+        var canonical = TitleNormalizer.NormalizeTitleStrict(variant.Title);
+        return canonical.Length > 0 && (catalogAlias ||
+            canonical == TitleNormalizer.NormalizeTitleStrict(donor.ExtTitle) ||
+            canonical == TitleNormalizer.NormalizeTitleStrict(DatedVariant(other, type)?.Title));
+    }
+
     internal static bool Corroborates(ReleaseForPoster target, ReleaseForPoster donor, bool sameHash)
     {
         var scope = Scope(target);
@@ -63,7 +116,7 @@ internal static class LocalIdentityReuse
     }
     // The general parser intentionally removes some edition words from search text.
     // Keep those raw-title distinctions at the identity reuse boundary.
-    private static string EditionScope(string raw) => string.Join("|", Regex.Matches(
+    internal static string EditionScope(string raw) => string.Join("|", Regex.Matches(
         raw.Replace('.', ' ').Replace('_', ' ').Replace('-', ' '),
         @"(?i)\b(?:extended|unrated|uncut|remastered|remaster|theatrical|directors?\s*cut|director['’]s\s*cut|final\s*cut|special\s*edition|ultimate\s*edition|anniversary|redux|restored)\b")
         .Select(m => Regex.Replace(m.Value.ToLowerInvariant(), @"\s+", " ")).Distinct().Order());

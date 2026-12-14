@@ -697,6 +697,8 @@ builder.Services.AddRateLimiter(options =>
 
 var app = builder.Build();
 
+app.Logger.LogInformation("Poster matching engine V3 (environment {Environment})", app.Environment.EnvironmentName);
+
 ForwardedHeaderTrust.Use(app);
 
 // Correlation ID: must run early so downstream middleware and controllers

@@ -62,24 +62,25 @@ public sealed partial class TmdbClient
     }
 
     // Full pages only: historical list helpers deliberately truncate and cannot prove coverage.
-    internal async Task<VideoMatchingPage?> SearchVideoMatchingPageAsync(string title, string language, int page, string type, CancellationToken ct, int? primaryReleaseYear = null)
+    internal async Task<VideoMatchingPage?> SearchVideoMatchingPageAsync(string title, string language, int page, string type, CancellationToken ct, int? workYear = null)
     {
-        if (primaryReleaseYear is not null && (type != "movie" || primaryReleaseYear is < 1800 or > 2100))
-            throw new ArgumentOutOfRangeException(nameof(primaryReleaseYear));
+        if (workYear is < 1800 or > 2100)
+            throw new ArgumentOutOfRangeException(nameof(workYear));
         var key = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(GetApiKeyOrThrow())));
-        return await _matchingResponses.GetAsync($"search:{key}:{type}:{language}:{page}:{primaryReleaseYear?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "all"}:{title}",
-            token => SearchVideoMatchingPageCoreAsync(title, language, page, type, token, primaryReleaseYear), _ => true, ct).ConfigureAwait(false);
+        return await _matchingResponses.GetAsync($"search:{key}:{type}:{language}:{page}:{workYear?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "all"}:{title}",
+            token => SearchVideoMatchingPageCoreAsync(title, language, page, type, token, workYear), _ => true, ct).ConfigureAwait(false);
     }
 
-    private async Task<VideoMatchingPage?> SearchVideoMatchingPageCoreAsync(string title, string language, int page, string type, CancellationToken ct, int? primaryReleaseYear = null)
+    private async Task<VideoMatchingPage?> SearchVideoMatchingPageCoreAsync(string title, string language, int page, string type, CancellationToken ct, int? workYear = null)
     {
         if (type is not ("movie" or "tv")) throw new ArgumentException(nameof(type));
         if (string.IsNullOrWhiteSpace(title) || title.Length > 200) return null;
         var key = GetApiKeyOrThrow();
-        // A filter is supplied only by the reliable-film plan, which also covers neighboring admissible years.
+        // TMDB exposes separate filters for movie release and series premiere.
         var url = $"search/{type}?api_key={Uri.EscapeDataString(key)}&query={Uri.EscapeDataString(title)}&language={Uri.EscapeDataString(language)}&include_adult=false&page={page}";
-        if (primaryReleaseYear.HasValue)
-            url += "&primary_release_year=" + primaryReleaseYear.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (workYear.HasValue)
+            url += (type == "movie" ? "&primary_release_year=" : "&first_air_date_year=") +
+                workYear.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
         var data = await GetJsonAsync<SearchResponse>(url, ct, disableRetries: true).ConfigureAwait(false);
         static int? Number(JsonElement? element) => element is { ValueKind: JsonValueKind.Number } e && e.TryGetInt32(out var n) ? n : null;
         if (data?.Results is null || Number(data.Page) != page || Number(data.TotalPages) is not { } pages || pages is < 0 or > 500 ||

@@ -21,7 +21,7 @@ public sealed partial class ReleaseRepository
     }
 
     private void ValidateMatching(IDbConnection conn, IDbTransaction tx, long id,
-        int? tmdbId = null, string? provider = null, string? providerId = null, string? tmdbType = null)
+        int? tmdbId = null, string? provider = null, string? providerId = null, string? tmdbType = null, bool releaseOnly = false)
     {
         var current = conn.QueryFirstOrDefault<ReleaseForPoster>("""
             SELECT r.entity_id EntityId, me.match_revision MatchRevision,
@@ -43,7 +43,7 @@ public sealed partial class ReleaseRepository
              current.TmdbId != expected.TmdbId || current.TmdbMediaType != expected.TmdbMediaType ||
              current.ExtProvider != expected.ExtProvider || current.ExtProviderId != expected.ExtProviderId)))
             throw new StaleMatchException();
-        if (current.EntityId.HasValue && conn.ExecuteScalar<int>("""
+        if (!releaseOnly && current.EntityId.HasValue && conn.ExecuteScalar<int>("""
             SELECT COUNT(DISTINCT CASE
               WHEN COALESCE(me.tmdb_media_type,r.tmdb_media_type) IN ('movie','tv') THEN COALESCE(me.tmdb_media_type,r.tmdb_media_type)
               WHEN lower(r.media_type) IN ('series','tv','show') THEN 'tv'
@@ -126,7 +126,7 @@ public sealed partial class ReleaseRepository
               media_type=CASE WHEN @tmdbType='tv' THEN 'series' WHEN @tmdbType='movie' THEN 'movie' ELSE media_type END,
               tvdb_id=NULL, poster_file=NULL, poster_path=NULL,
               poster_key=NULL, poster_store_dir=NULL, poster_updated_at_ts=NULL,
-              poster_provider=NULL, poster_provider_id=NULL, poster_hash=NULL,
+              poster_provider=NULL, poster_provider_id=NULL, poster_hash=NULL, poster_size=NULL,
               ext_snapshot_version=NULL, ext_provider=NULL, ext_provider_id=NULL, ext_title=NULL, ext_overview=NULL, ext_tagline=NULL,
               ext_genres=NULL, ext_release_date=NULL, ext_runtime_minutes=NULL, ext_rating=NULL, ext_votes=NULL,
               ext_directors=NULL, ext_writers=NULL, ext_cast=NULL, ext_updated_at_ts=NULL

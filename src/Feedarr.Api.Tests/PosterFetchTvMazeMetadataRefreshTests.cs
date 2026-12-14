@@ -50,7 +50,7 @@ public sealed class PosterFetchTvMazeMetadataRefreshTests
         AssertTvmazeSnapshot(rig, id, "3101");
         var before = rig.GetReleaseForPoster(id)!;
         var searches = rig.TmdbSearchRequests.Count;
-        Assert.True((await rig.Posters.FetchPosterAsync(id, default, false, skipIfExists: false)).Ok);
+        Assert.True((await rig.FetchAsync(id, default, skipIfExists: false)).Ok);
         AssertTvmazeSnapshot(rig, id, "3101");
         Assert.NotEqual(before.PosterFile, rig.GetReleaseForPoster(id)!.PosterFile);
         Assert.Equal(searches, rig.TmdbSearchRequests.Count);

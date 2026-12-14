@@ -93,6 +93,72 @@ public sealed class MatchingV3ReuseTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task DifferentVideoReleaseTitlesReuseOnlyWithTheSameTorrentAndScope()
+    {
+        using var rig = new PosterMatchingContractTestRig(PosterContractScenario.MovieTmdbHit);
+        var donor = await Root(rig);
+        var target = Release(rig, "The.Matrix.(1999).2160p.BluRay");
+        var incompatible = Release(rig, "The.Matrix.(1999).Extended.2160p.BluRay");
+        using (var conn = rig.Database.Open())
+            conn.Execute("UPDATE releases SET info_hash=@hash WHERE id IN (@donor,@target,@incompatible)",
+                new { hash = new string('a', 40), donor = donor.Id, target, incompatible });
+
+        Assert.Equal("no-qualified-donor", (await Reuse(rig, incompatible)).Status);
+        var reused = await Reuse(rig, target);
+        Assert.Equal("reused", reused.Status);
+        Assert.Equal(donor.File, reused.PosterFile);
+        Assert.Empty(rig.TmdbSearchRequests);
+        Assert.Null(rig.GetReleaseForPoster(incompatible)!.PosterFile);
+    }
+
+    [Theory]
+    [InlineData("Alpha.(2024).S01E02.1080p.WEB", true)]
+    [InlineData("Alpha.(2008).S01E02.1080p.WEB", false)]
+    [InlineData("Alpha.2025.S01E02.1080p.WEB", true)]
+    public void VariantReuseDistinguishesAnExplicitPremiereFromAHypothesis(string raw, bool compatible)
+    {
+        var target = new ReleaseForPoster { Title = raw };
+        var donor = new ReleaseForPoster { Title = "Alpha.S01E02.2160p.WEB", ExtTitle = "Alpha", ExtReleaseDate = "2024-01-01" };
+        Assert.Equal(compatible, LocalIdentityReuse.CorroboratesVariant(target, donor, "tv", raw, donor.Title!));
+    }
+
+    [Theory]
+    [InlineData(true, false, false)]
+    [InlineData(false, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(true, false, true)]
+    public async Task DifferentTorrentCanReuseCorroboratedHistoricalArtwork(bool corroborated, bool extended, bool corrupt)
+    {
+        using var rig = new PosterMatchingContractTestRig(PosterContractScenario.MovieTmdbHit);
+        var donor = await Root(rig, new("tt1234567", null));
+        var target = Release(rig, extended ? "The.Matrix.(1999).Extended.2160p.BluRay" : "The.Matrix.(1999).2160p.BluRay");
+        WriteClaims(rig, target, new(1, 100, null, corroborated ? "tt1234567" : "tt7654321", null));
+        using var conn = rig.Database.Open();
+        conn.Execute("""
+            UPDATE releases SET matching_v3_proof=NULL, info_hash=@donorHash,
+                poster_key='tmdb:movie:100',poster_store_dir='tmdb-movie-100' WHERE id=@donor;
+            UPDATE media_entities SET poster_key='tmdb:movie:100',poster_store_dir='tmdb-movie-100'
+                WHERE id=(SELECT entity_id FROM releases WHERE id=@donor);
+            UPDATE releases SET info_hash=@targetHash WHERE id=@target;
+            """, new { donor = donor.Id, target, donorHash = new string('a', 40), targetHash = new string('b', 40) });
+        if (corrupt) File.WriteAllBytes(Path.Combine(rig.PostersDirectory, donor.File), [1]);
+
+        var result = await Reuse(rig, target);
+        if (!corroborated || extended)
+            Assert.Equal("no-qualified-donor", result.Status);
+        else if (corrupt)
+            Assert.Equal("qualified-identity-poster-unavailable", result.Status);
+        else
+        {
+            Assert.Equal("reused", result.Status);
+            Assert.Equal(donor.File, result.PosterFile);
+            Assert.Equal("matching_v3_corroborated_history", conn.ExecuteScalar<string>(
+                "SELECT evidence FROM local_identity_reuse WHERE release_id=@target", new { target }));
+        }
+        Assert.Empty(rig.TmdbSearchRequests);
+    }
+
+    [Fact]
     public async Task CorroboratedRssClaimsAllowReuseWithoutCopyingSecondaryIds()
     {
         using var rig = new PosterMatchingContractTestRig(PosterContractScenario.MovieTmdbHit);
@@ -146,6 +212,18 @@ public sealed class MatchingV3ReuseTests(ITestOutputHelper output)
         Assert.Equal(donor.Id, conn.ExecuteScalar<long>("SELECT donor_release_id FROM local_identity_reuse WHERE release_id=@idTarget", new { idTarget }));
         Assert.Equal(0, conn.ExecuteScalar<int>("SELECT COUNT(*) FROM poster_store_refs"));
         output.WriteLine($"Fresh V2 fixture: {baselineSearches} TMDB searches, {baselineCalls} TMDB transport calls. V3 local reuse: 0 searches, 0 transport calls.");
+    }
+
+    [Fact]
+    public async Task VerifiedDatedFilmVariantReusesAcrossDifferentReleaseTitles()
+    {
+        using var rig = new PosterMatchingContractTestRig(PosterContractScenario.MovieTmdbHit,
+            tmdbResponse: (_, _) => throw new InvalidOperationException("V3 reuse must not reach transport."));
+        var donor = await Root(rig);
+        var target = Release(rig, "The.Matrix.(1999).1080p.BluRay", 1999, UnifiedCategory.Film, "movie");
+        Assert.Equal("reused", (await Reuse(rig, target)).Status);
+        Assert.Equal(donor.File, rig.GetReleaseForPoster(target)!.PosterFile);
+        Assert.Empty(rig.TmdbSearchRequests);
     }
 
     [Theory]
@@ -266,7 +344,7 @@ public sealed class MatchingV3ReuseTests(ITestOutputHelper output)
         var donor = await Root(rig);
         var target = Release(rig);
         store.OnExists = () => rig.Repository.SetManualMatch(correctDonor ? donor.Id : target, "tmdb", "movie", "999");
-        Assert.Equal("stale", (await Reuse(rig, target)).Status);
+        Assert.Equal(correctDonor ? "no-qualified-donor" : "stale", (await Reuse(rig, target)).Status);
         Assert.Null(rig.GetReleaseForPoster(target)!.PosterFile);
         Assert.Equal(999, rig.GetReleaseForPoster(correctDonor ? donor.Id : target)!.TmdbId);
     }
@@ -287,19 +365,27 @@ public sealed class MatchingV3ReuseTests(ITestOutputHelper output)
         Assert.Equal(0, conn.ExecuteScalar<int>("SELECT COUNT(*) FROM releases WHERE id=@sibling AND ext_provider_id IS NOT NULL", new { sibling }));
     }
 
-    [Fact]
-    public async Task SharedTargetDoesNotPropagateAcrossIncompatibleSiblings()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task IncompatibleSiblingsLimitReuseToTheRelease(bool compatible)
     {
         using var rig = new PosterMatchingContractTestRig(PosterContractScenario.MovieTmdbHit);
         await Root(rig);
         var target = Release(rig);
         var entity = Attach(rig, target);
-        var sibling = Release(rig, "The.Matrix.(2003).1080p.BluRay");
+        var sibling = compatible ? Release(rig) : Release(rig, "The.Matrix.(2003).1080p.BluRay");
         using var conn = rig.Database.Open();
         conn.Execute("UPDATE releases SET entity_id=@entity WHERE id=@sibling", new { entity, sibling });
-        Assert.Equal("stale", (await Reuse(rig, target)).Status);
-        Assert.Null(rig.GetReleaseForPoster(target)!.TmdbId);
-        Assert.Null(rig.GetReleaseForPoster(sibling)!.TmdbId);
+        Assert.Equal("reused", (await Reuse(rig, target)).Status);
+        Assert.Equal(100, rig.GetReleaseForPoster(target)!.TmdbId);
+        Assert.Equal(compatible ? (long?)entity : null, rig.GetReleaseForPoster(target)!.EntityId);
+        if (!compatible)
+        {
+            Assert.Null(rig.GetReleaseForPoster(sibling)!.TmdbId);
+            Assert.Null(rig.GetReleaseForPoster(sibling)!.PosterFile);
+            Assert.Equal(entity, rig.GetReleaseForPoster(sibling)!.EntityId);
+        }
     }
 
     [Fact]

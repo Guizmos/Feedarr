@@ -3,10 +3,13 @@
     <OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable>
     <!-- Existing friend assembly: access the internal V2.3 components without expanding the production API. -->
+    <FeedarrReplaySourceRoot Condition="'$(FeedarrReplaySourceRoot)' == ''">$(MSBuildThisFileDirectory)../../..</FeedarrReplaySourceRoot>
     <AssemblyName>Feedarr.Api.Tests</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../../../src/Feedarr.Api/Feedarr.Api.csproj" />
+    <ProjectReference Include="$(FeedarrReplaySourceRoot)/src/Feedarr.Api/Feedarr.Api.csproj" />
+    <Compile Include="$(FeedarrReplaySourceRoot)/src/Feedarr.Api.Tests/PosterMatchingContractTestRig.cs" Link="PosterMatchingContractTestRig.cs" />
+    <Compile Include="$(FeedarrReplaySourceRoot)/src/Feedarr.Api.Tests/PosterTestImage.cs" Link="PosterTestImage.cs" />
     <Compile Remove="RunnerRouting.cs" Condition="'$(RoutingOnly)' != 'true'" />
     <Compile Remove="Program.cs;CaptureComparison.cs" Condition="'$(RoutingOnly)' == 'true'" />
   </ItemGroup>

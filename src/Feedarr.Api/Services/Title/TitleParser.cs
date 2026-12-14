@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Feedarr.Api.Models;
 using Feedarr.Api.Services.Categories;
 
@@ -23,9 +24,13 @@ public sealed partial class TitleParser
         if (raw.Length == 0) return new ParsedTitle { TitleClean = "" };
 
         var policy = CategoryParser.For(category);
-        var input = new ParseInput(raw, policy.Normalize(raw, category), category);
-        var suffix = TechnicalRecognition.Analyze(input.Tokens, input.Original, input.Category);
-        var p = new ParsedTitle { ReleaseGroup = suffix.Group };
+        Match? gluedYear = null;
+        var technicalRaw = TechnicalRecognition.SupportsGluedVideoTokens(category)
+            ? TechnicalRecognition.NormalizeGluedVideoTokens(original, out gluedYear).Trim()
+            : raw;
+        var input = new ParseInput(raw, policy.Normalize(technicalRaw, category), category, GluedYear: gluedYear);
+        var suffix = TechnicalRecognition.Analyze(input.Tokens, technicalRaw, input.Category);
+        var p = new ParsedTitle { ReleaseGroup = suffix.Group, AlternateTitle = suffix.AlternateTitle };
         input = policy.ReadStructure(input, p, suffix);
 
         var commercialEdition = FindCommercialVideoEdition(input, suffix);
@@ -46,7 +51,7 @@ public sealed partial class TitleParser
         if (string.IsNullOrWhiteSpace(p.TitleClean))
             p.TitleClean = FallbackTitle(raw);
 
-        SeparateSearchMetadata(input, p, suffix);
+        SeparateSearchMetadata(input, p, suffix, releaseYear);
         if (commercialEdition is not null)
         {
             p.Edition ??= commercialEdition.Name;

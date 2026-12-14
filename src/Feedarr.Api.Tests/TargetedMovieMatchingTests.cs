@@ -74,22 +74,35 @@ public sealed class TargetedMovieMatchingTests
     }
 
     [Fact]
-    public async Task YearFilterIsPartOfResponseCacheKeyAndCannotBeAppliedToTelevision()
+    public async Task YearFiltersUseTheCorrectParameterAndDistinctResponseCacheKeys()
     {
-        var calls = new List<int?>();
+        var calls = new List<(string Path, int? MovieYear, int? TelevisionYear)>();
         using var rig = new PosterMatchingContractTestRig(PosterContractScenario.MovieTmdbHit, tmdbResponse: (request, _) => {
-            var query = QueryHelpers.ParseQuery(request.RequestUri!.Query);
-            calls.Add(int.TryParse(query.GetValueOrDefault("primary_release_year"), out var year) ? year : null);
+            var uri = request.RequestUri!;
+            var query = QueryHelpers.ParseQuery(uri.Query);
+            calls.Add((uri.AbsolutePath,
+                int.TryParse(query.GetValueOrDefault("primary_release_year"), out var movieYear) ? movieYear : null,
+                int.TryParse(query.GetValueOrDefault("first_air_date_year"), out var televisionYear) ? televisionYear : null));
             return Task.FromResult<HttpResponseMessage?>(Page());
         });
+
         await rig.Tmdb.SearchVideoMatchingPageAsync("F1", "fr-FR", 1, "movie", default, 2025);
         await rig.Tmdb.SearchVideoMatchingPageAsync("F1", "fr-FR", 1, "movie", default, 2025);
         await rig.Tmdb.SearchVideoMatchingPageAsync("F1", "fr-FR", 1, "movie", default, 2024);
         await rig.Tmdb.SearchVideoMatchingPageAsync("F1", "fr-FR", 1, "movie", default);
         await rig.Tmdb.SearchVideoMatchingPageAsync("F1", "en-US", 1, "movie", default, 2025);
-        Assert.Equal(new int?[] { 2025, 2024, null, 2025 }, calls);
-        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => rig.Tmdb.SearchVideoMatchingPageAsync("F1", "fr-FR", 1, "tv", default, 2025));
-        Assert.Equal(4, calls.Count);
+        await rig.Tmdb.SearchVideoMatchingPageAsync("F1", "fr-FR", 1, "tv", default, 2025);
+        await rig.Tmdb.SearchVideoMatchingPageAsync("F1", "fr-FR", 1, "tv", default, 2025);
+        await rig.Tmdb.SearchVideoMatchingPageAsync("F1", "fr-FR", 1, "tv", default, 2024);
+        await rig.Tmdb.SearchVideoMatchingPageAsync("F1", "fr-FR", 1, "tv", default);
+
+        Assert.Equal(new (string, int?, int?)[]
+        {
+            ("/3/search/movie", 2025, null), ("/3/search/movie", 2024, null),
+            ("/3/search/movie", null, null), ("/3/search/movie", 2025, null),
+            ("/3/search/tv", null, 2025), ("/3/search/tv", null, 2024),
+            ("/3/search/tv", null, null)
+        }, calls);
     }
 
     [Fact]

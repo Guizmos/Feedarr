@@ -60,13 +60,14 @@ public sealed class TitleParserTemporalEvidenceTests
     }
 
     [Fact]
-    public void BroadcastDoesNotPromoteBareProgrammeYear()
+    public void BroadcastKeepsBareProgrammeYearHypothetical()
     {
         const string raw = "Echappees.belles.2006.S16E13.La.Provence.de.Pagnol.11.12.2021.VOF.1080p.WEBRIP.AAC.2.0.x264-Notag";
         var (parsed, temporal) = _parser.ParseWithTemporalEvidence(raw, UnifiedCategory.Emission);
         Assert.Equal(2021, parsed.BroadcastYear);
         Assert.Equal("La Provence de Pagnol", parsed.EpisodeSubject);
-        Assert.Equal([TemporalRole.TitleNumber, TemporalRole.WorkYearHypothesis], temporal[0].Interpretations.Select(i => i.Role));
+        Assert.Equal(2006, parsed.Year);
+        Assert.Equal([TemporalRole.WorkYearHypothesis, TemporalRole.TitleNumber], temporal[0].Interpretations.Select(i => i.Role));
         Assert.Equal("2021-12-11", temporal[1].Value);
         Assert.Equal(TemporalScope.Episode, Assert.Single(temporal[1].Interpretations).Scope);
     }
@@ -120,12 +121,13 @@ public sealed class TitleParserTemporalEvidenceTests
             Assert.Single(temporal).Interpretations.Select(i => i.Role));
     }
     [Fact]
-    public void ProgrammeNumbersCanStayInTitleWithSeparateYearHypothesis()
+    public void ProgrammeYearHypothesisKeepsCompetingTitleReading()
     {
         const string raw = "L.amour.est.dans.le.pre.2005.S21E20.2026-12-07.FRENCH.1080p.M6P.WEB.H264-BYOR";
         var (parsed, temporal) = _parser.ParseWithTemporalEvidence(raw, UnifiedCategory.Serie);
-        Assert.Contains("2005", parsed.TitleClean);
-        Assert.Equal([TemporalRole.TitleNumber, TemporalRole.WorkYearHypothesis],
+        Assert.Equal("L amour est dans le pre", parsed.TitleClean);
+        Assert.Equal(2005, parsed.Year);
+        Assert.Equal([TemporalRole.WorkYearHypothesis, TemporalRole.TitleNumber],
             temporal[0].Interpretations.Select(i => i.Role));
         Assert.True(temporal[0].Uncertainty.HasFlag(TemporalUncertainty.CompetingInterpretations));
         Assert.Equal(TemporalRole.EpisodeDate, Assert.Single(temporal[1].Interpretations).Role);

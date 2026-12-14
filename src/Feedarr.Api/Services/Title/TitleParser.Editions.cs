@@ -60,6 +60,10 @@ public sealed partial class TitleParser
         @"(?i)\b(?:doc|internal|dc|limited|imax|ai\s+sub|remastered|resmastered|unrated|exten(?:ded|ted)\s+cut|(?-i:RM)|theatrical(?:\s+cut)?|encore\s+edition|\d+(?:st|nd|rd|th)\s+anniversary(?:\s+edition)?)\b",
         RegexOptions.Compiled);
 
+    private static readonly Regex RxDatedFilmReleaseLanguage = new(
+        @"\b(?:MULTI\d*|TRUEFRENCH|SUBFRENCH|FRENCH|VOF|VFF|VFQ|VFI|VF\d*|VOSTFR|VOST|ENGLISH|ENG)\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
     private static FilmEditionEvidence? FindFilmEditionEvidence(string raw, TechnicalSuffix suffix)
     {
         // Resolution alone, or an edition-like word in free text, is not evidence.
@@ -76,15 +80,16 @@ public sealed partial class TitleParser
             if (!IsMetadataWords(remaining)) continue;
 
             var previous = FindYearCandidates(raw[..marker.Index]).LastOrDefault();
+            var beforeMarker = previous is null ? "" : raw[(previous.Index + previous.Length)..marker.Index];
             // Short distribution/format labels need a dated, single-work suffix.
             // Unknown title words, conflicting dates and composite packs remain intact.
             if (Regex.IsMatch(marker.Value, @"(?i)^(?:DOC|INTERNAL|DC|LIMITED|IMAX|AI\s+SUB)$"))
             {
-                if (previous is null || !IsMetadataWords(raw[(previous.Index + previous.Length)..marker.Index]) ||
+                if (previous is null || !IsMetadataWords(beforeMarker) ||
                     FindYearCandidates(raw[..marker.Index]).Select(m => m.Value).Distinct().Count() != 1 ||
                     RxSeriesPackWords.IsMatch(raw[marker.Index..]) ||
                     datedEdition.Success && datedEdition.Groups["year"].Value != previous.Value ||
-                    !Regex.IsMatch(remaining, @"(?i)\b(?:MULTI\d*|FRENCH|VOF|VFF|VFQ|VFI|VF\d*|VOSTFR|VOST|ENGLISH|ENG)\b") ||
+                    (!RxDatedFilmReleaseLanguage.IsMatch(beforeMarker) && !RxDatedFilmReleaseLanguage.IsMatch(remaining)) ||
                     Regex.IsMatch(marker.Value, @"(?i)^AI\s+SUB$") && !Regex.IsMatch(remaining.Trim(), @"(?i)^(?:VOSTFR|VOST|SUBFRENCH)$"))
                     continue;
             }
@@ -97,8 +102,7 @@ public sealed partial class TitleParser
             // language declaration and an established technical block after it.
             if (marker.Value == "RM" && !RxContextHardLanguage.IsMatch(remaining.Trim()) &&
                 !Regex.IsMatch(remaining, @"(?i)\b(?:MULTI\d*|VFF|VFQ|VFI|VOSTFR)\b")) continue;
-            if (previous is not null &&
-                IsMetadataWords(raw[(previous.Index + previous.Length)..marker.Index]))
+            if (previous is not null && IsMetadataWords(beforeMarker))
             {
                 // An earlier year followed by a named edition and a later year is
                 // lexical evidence for the original date, not provider confirmation.

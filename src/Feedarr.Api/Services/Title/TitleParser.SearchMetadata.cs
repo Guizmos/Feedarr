@@ -5,7 +5,7 @@ namespace Feedarr.Api.Services.Titles;
 
 public sealed partial class TitleParser
 {
-    private static void SeparateSearchMetadata(ParseInput input, ParsedTitle parsed, TechnicalSuffix suffix)
+    private static void SeparateSearchMetadata(ParseInput input, ParsedTitle parsed, TechnicalSuffix suffix, Match? releaseYear)
     {
         if (input.Category == UnifiedCategory.JeuWindows) return;
         if (input.Category == UnifiedCategory.Emission && parsed.AirDate is { Length: >= 4 } broadcast)
@@ -24,7 +24,14 @@ public sealed partial class TitleParser
         if (suffix.Rich && parsed.Year.HasValue && parsed.ReleaseGroup is { Length: > 0 } group)
             parsed.TitleClean = Regex.Replace(parsed.TitleClean,
                 @"(?i)\s+-\s+(?:divx|xvid)\s+(?:fr|french|en|english)\s+-\s+" + Regex.Escape(group) + "$", "");
-        if (parsed.Edition is null && Regex.Match(input.Tokens, @"(?i)\b(?:VFCUT|remastered|restored|directors?\s+cut|uncut)\b") is { Success: true } cut)
+        if (parsed.Edition is null && suffix.Rich && releaseYear is { } workYear &&
+            input.Category is UnifiedCategory.Film or UnifiedCategory.Animation or UnifiedCategory.Spectacle &&
+            workYear.Index + workYear.Length < suffix.Start &&
+            RxDatedVideoFormat.Matches(input.Tokens[(workYear.Index + workYear.Length)..suffix.Start])
+                .Any(marker => marker.Groups["criterion"].Success))
+            parsed.Edition = "Criterion Collection";
+        if (parsed.Edition is null && Regex.Match(input.Tokens, @"(?i)\b(?:VFCUT|remastered|restored|director(?:['’]s|s)?\s+cut|uncut)\b") is { Success: true } cut &&
+            (!cut.Value.Equals("uncut", StringComparison.OrdinalIgnoreCase) || releaseYear is null || cut.Index > releaseYear.Index))
             parsed.Edition = cut.Value;
         // An explicit programme/subject separator and broadcast source establish
         // episode scope. A lone year then dates the broadcast, not the programme.

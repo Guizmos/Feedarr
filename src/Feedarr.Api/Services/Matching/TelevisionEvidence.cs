@@ -11,7 +11,7 @@ internal sealed record EpisodeAirDate(SearchIdentity Series, string Date);
 // Evidence is scoped to one provider identity, never inferred from the query.
 internal sealed record TelevisionEvidence(SearchIdentity Identity, bool? SeasonExists, bool? EpisodeExists,
     string? AirDate = null, SearchIdentity? CorroboratingIdentity = null,
-    ProviderEpisodeIdentity? EpisodeIdentity = null, IReadOnlyList<EpisodeAirDate>? AirDates = null, IReadOnlyList<ProviderEpisodeIdentity>? EpisodeIdentities = null, IReadOnlyList<string>? NetworkNames = null);
+    ProviderEpisodeIdentity? EpisodeIdentity = null, IReadOnlyList<EpisodeAirDate>? AirDates = null, IReadOnlyList<ProviderEpisodeIdentity>? EpisodeIdentities = null, IReadOnlyList<string>? NetworkNames = null, bool OmitTvdb = false, bool? EpisodeWithinSeason = null);
 
 internal static class TelevisionCandidates
 {
@@ -32,9 +32,10 @@ internal static class TelevisionCandidates
         IReadOnlyList<SearchCandidate> queries, UnifiedCategory category, string rawTitle,
         IReadOnlyList<ProviderSearchCandidate> candidates,
         Func<string, string, CancellationToken, Task<JsonElement?>> get, bool tvmaze, CancellationToken ct, Action<string>? diagnostic = null, CandidateRankingContext? rankingContext = null, Action<int>? configureRequestLimit = null, TitleInterpretation? interpretation = null,
-        Action<ExactPremiereEvidence>? onPremiere = null)
+        Action<ExactPremiereEvidence>? onPremiere = null, bool programmeScopeOnly = false)
     {
-        var parsed = TelevisionSearchInput.Parse(TitleInterpretation.For(rawTitle, interpretation));
+        var reading = TitleInterpretation.For(rawTitle, interpretation);
+        var parsed = TelevisionSearchInput.Parse(reading);
         var context = rankingContext ?? new(queries, category, SearchMediaType.Series, Season: parsed.Season, Episode: parsed.Episode, AirDate: parsed.AirDate);
         var logicalCalls = 0;
         var memoHits = 0;
@@ -78,20 +79,41 @@ internal static class TelevisionCandidates
         var collectedCount = rows.Count;
         rows = SearchCandidateRanker.PruneTelevisionPremiereContradictions(context, rows.ToArray()).ToList();
         var projectionLimit = ProjectionLimit(context, rows);
-        diagnostic?.Invoke($"candidates={rows.Count};collected={collectedCount};chronologyPruned={collectedCount - rows.Count};limit={projectionLimit}");
-        if (rows.Count > projectionLimit) throw new InvalidDataException("tv_candidate_budget");
-        // One cheap classification over the complete pool. Missing unknown aliases of
-        // distant names do not make every search hit a mandatory identity competitor.
+        // Classify locally when the complete search is larger than the evidence
+        // budget. Keep all records of a relevant identity, including unknown years.
         var initial = SearchCandidateRanker.Rank(new(queries, category, SearchMediaType.Series), rows,
-            new CandidateRankingPolicy(MaximumResults: projectionLimit));
+            new CandidateRankingPolicy(MaximumResults: Math.Max(rows.Count, projectionLimit)));
         var relevant = initial.Candidates.Where(c => c.Contradictions.All(x => !x.IsStrong || x.Code == "parsed-year-mismatch"))
             .Select(c => c.Identity).ToHashSet();
+        if (rows.Count > projectionLimit && onPremiere is not null &&
+            rows.Any(row => queries.Any(query => ExactIdentityPolicy.OfficialExact(query.Title, row))))
+            rows.RemoveAll(row => !relevant.Contains(row.Identity) &&
+                !queries.Any(query => ExactIdentityPolicy.OfficialExact(query.Title, row)));
+        diagnostic?.Invoke($"candidates={rows.Count};collected={collectedCount};chronologyPruned={collectedCount - rows.Count};limit={projectionLimit}");
+        if (rows.Count > projectionLimit) throw new InvalidDataException("tv_candidate_budget");
+        // Reorder only the existing bounded alias fallback. An alternate
+        // spelling can prioritize an observed identity for details, but those
+        // details must still verify the main title and scope.
+        var alternateOwners = onPremiere is not null && relevant.Count == 0 && reading.Read(category).Parsed.AlternateTitle is { } alternate
+            ? rows.Where(row => ExactIdentityPolicy.OfficialExact(alternate, row)).Select(row => row.Identity).ToHashSet()
+            : [];
         var fallback = relevant.Count == 0 ? initial.Candidates.Where(c => c.Contradictions.All(x => !x.IsStrong ||
                 x.Code is "parsed-year-mismatch" or "title-number-mismatch" or "title-similarity-insufficient" or "title-numeric-punctuation-mismatch"))
-            .OrderByDescending(c => c.EvidenceScore ?? c.Confidence).ThenBy(c => c.Identity.Provider, StringComparer.Ordinal).ThenBy(c => c.Identity.Id, StringComparer.Ordinal)
+            .OrderByDescending(c => alternateOwners.Contains(c.Identity)).ThenByDescending(c => c.EvidenceScore ?? c.Confidence)
+            .ThenBy(c => c.Identity.Provider, StringComparer.Ordinal).ThenBy(c => c.Identity.Id, StringComparer.Ordinal)
             .Take(AliasFallbackLimit).Select(c => c.Identity).ToHashSet() : new HashSet<SearchIdentity>();
         var plausible = rows.Where(r => relevant.Contains(r.Identity) || fallback.Contains(r.Identity)).ToArray();
         var evidenceLimit = projectionLimit == ExtendedCandidates ? ExtendedEvidence : NormalEvidence;
+        if (onPremiere is not null && plausible.Length > evidenceLimit &&
+            queries[0] is { Origin: SearchCandidateOrigin.Primary, Year: { } preferredYear } primary &&
+            plausible.Any(row => row.Year == preferredYear && ExactIdentityPolicy.OfficialExact(primary.Title, row)))
+        {
+            // Keep the entire observed pool for decision, but spend the
+            // structural budget on exact identities in the dated window.
+            var tolerance = new CandidateRankingPolicy().ParsedYearTolerance;
+            plausible = plausible.Where(row => ExactIdentityPolicy.OfficialExact(primary.Title, row) &&
+                (row.Year is not { } premiere || Math.Abs(premiere - preferredYear) <= tolerance)).ToArray();
+        }
         diagnostic?.Invoke($"plausible={plausible.Length};relevant={relevant.Count};aliasFallback={fallback.Count};weakSkipped={rows.Count - plausible.Length};limit={evidenceLimit};season={parsed.Season};episode={parsed.Episode};airDate={parsed.AirDate};broadcastYear={parsed.BroadcastYear}");
         configureRequestLimit?.Invoke(projectionLimit == ExtendedCandidates ? LogicalRequestLimit : NormalLogicalRequestLimit);
         if (plausible.Length > evidenceLimit) throw new InvalidDataException("tv_evidence_budget");
@@ -114,7 +136,7 @@ internal static class TelevisionCandidates
             {
                 var row = rows[i];
                 if (!verified.TryGetValue(row.Identity, out var details)) continue;
-                bool? seasonExists = null, episodeExists = null; string? airDate = null;
+                bool? seasonExists = null, episodeExists = null, episodeWithinSeason = null; string? airDate = null;
                 ProviderEpisodeIdentity? episodeIdentity = null;
                 var titles = (row.OfficialTitles ?? Array.Empty<OfficialProviderTitle>()).ToList();
                 if (Text(details, "name") is { Length: > 0 } local)
@@ -146,9 +168,18 @@ internal static class TelevisionCandidates
                     {
                         var matches = seasons.EnumerateArray().Where(s => Number(s, "season_number") == parsed.Season).ToArray();
                         // An absent/planned season is not proof of non-existence in an incomplete catalogue.
-                        if (matches.Length == 1 && Number(matches[0], "episode_count") is > 0) seasonExists = true;
+                        if (matches.Length == 1 && Number(matches[0], "episode_count") is > 0 and var episodeCount)
+                        {
+                            seasonExists = true;
+                            if (programmeScopeOnly && parsed.Episode is { } number && number > 0)
+                                episodeWithinSeason = number <= episodeCount ? true : null;
+                        }
+                        else if (matches.Length == 0 && Text(details, "status") is "Ended" or "Canceled" &&
+                            Number(details, "number_of_seasons") is { } count &&
+                            seasons.EnumerateArray().Count(season => Number(season, "season_number") is > 0) == count)
+                            seasonExists = false;
                     }
-                    if (parsed.Season.HasValue && parsed.Episode.HasValue)
+                    if (!programmeScopeOnly && parsed.Season.HasValue && parsed.Episode.HasValue)
                     {
                         var episode = await get("tmdb", $"tv/{row.Identity.Id}/season/{parsed.Season}/episode/{parsed.Episode}", ct).ConfigureAwait(false);
                         if (episode is { } e && Number(e, "id") is > 0 && Number(e, "season_number") == parsed.Season && Number(e, "episode_number") == parsed.Episode)
@@ -196,7 +227,7 @@ internal static class TelevisionCandidates
                 rows[i] = row with { Year = row.Year ?? Year(Text(details, row.Identity.Provider == "tmdb" ? "first_air_date" : "premiered")), OfficialTitles = titles, KnownExternalIdentities = externalIds.Distinct().ToArray(),
                     OfficialOverviews = (row.OfficialOverviews ?? Array.Empty<string>()).Concat(overview is null ? Array.Empty<string>() : new[] { overview }).Distinct().ToArray(), Season = seasonExists == true ? parsed.Season : null,
                     Episode = episodeExists == true ? parsed.Episode : null, Television = new(row.Identity, seasonExists, episodeExists, airDate, EpisodeIdentity: episodeIdentity,
-                        AirDates: airDate is null ? Array.Empty<EpisodeAirDate>() : new[] { new EpisodeAirDate(row.Identity, airDate) }, NetworkNames: networks) };
+                        AirDates: airDate is null ? Array.Empty<EpisodeAirDate>() : new[] { new EpisodeAirDate(row.Identity, airDate) }, NetworkNames: networks, EpisodeWithinSeason: episodeWithinSeason) };
             }
             // Cross-provider merging requires a verified external ID, never a similar name.
             foreach (var tmdb in plausible.Where(r => r.Identity.Provider == "tmdb"))
@@ -210,8 +241,35 @@ internal static class TelevisionCandidates
                     var tvdb = Number(external, "tvdb_id"); var imdb = Text(external, "imdb_id");
                     var same = tvdb is > 0 && Number(other, "thetvdb") == tvdb || !string.IsNullOrWhiteSpace(imdb) && Text(other, "imdb") == imdb;
                     if (!same) continue;
-                    if ((tvdb is > 0 && Number(other, "thetvdb") is > 0 && Number(other, "thetvdb") != tvdb) ||
-                        (!string.IsNullOrWhiteSpace(imdb) && Text(other, "imdb") is { Length: > 0 } otherImdb && otherImdb != imdb))
+                    var tvdbConflict = tvdb is > 0 && Number(other, "thetvdb") is > 0 && Number(other, "thetvdb") != tvdb;
+                    var imdbConflict = !string.IsNullOrWhiteSpace(imdb) &&
+                        Text(other, "imdb") is { Length: > 0 } otherImdb && otherImdb != imdb;
+                    var omitTvdb = onPremiere is not null && tvdbConflict && !imdbConflict && CorroboratedVideoIds.IsImdb(imdb) &&
+                        context.RssEvidence is { TmdbId: > 0, TvdbId: null, ConflictingClaims: false } rss &&
+                        rss.TmdbId.Value.ToString(CultureInfo.InvariantCulture) == tmdb.Identity.Id && rss.ImdbId == imdb &&
+                        Text(other, "imdb") == imdb && tmdb.Year.HasValue && tmdb.Year == maze.Year &&
+                        queries.Any(q => ExactIdentityPolicy.OfficialExact(q.Title, tmdb) &&
+                            ExactIdentityPolicy.OfficialExact(q.Title, maze));
+                    // A shared TVDB number can be a bad cross-link between two
+                    // independently dated works. Keep both identities, and do
+                    // not publish the disputed number from the corroborated one.
+                    if (onPremiere is not null && imdbConflict && !tvdbConflict && tmdb.Year.HasValue &&
+                        maze.Year.HasValue && Math.Abs(tmdb.Year.Value - maze.Year.Value) > new CandidateRankingPolicy().ParsedYearTolerance &&
+                        context.RssEvidence is { TmdbId: > 0, TvdbId: null, ConflictingClaims: false } typedClaim &&
+                        typedClaim.TmdbId.Value.ToString(CultureInfo.InvariantCulture) == tmdb.Identity.Id &&
+                        typedClaim.ImdbId == imdb && CorroboratedVideoIds.IsImdb(imdb) &&
+                        queries.Any(q => q.Year == tmdb.Year && ExactIdentityPolicy.OfficialExact(q.Title, tmdb)))
+                    {
+                        var canonicalIndex = rows.FindIndex(r => r.Identity == tmdb.Identity);
+                        var canonicalRow = rows[canonicalIndex];
+                        rows[canonicalIndex] = canonicalRow with
+                        {
+                            KnownExternalIdentities = canonicalRow.KnownExternalIdentities?.Where(link => link.Provider != "tvdb").ToArray(),
+                            Television = canonicalRow.Television is { } scope ? scope with { OmitTvdb = true } : null,
+                        };
+                        continue;
+                    }
+                    if (imdbConflict || tvdbConflict && !omitTvdb)
                         throw new InvalidDataException("tv_external_identity_conflict");
                     var index = rows.FindIndex(r => r.Identity == tmdb.Identity);
                     var canonical = rows[index];
@@ -237,13 +295,15 @@ internal static class TelevisionCandidates
                         Season = canonical.Season ?? enrichedMaze.Season, Episode = canonical.Episode ?? enrichedMaze.Episode,
                         Television = canonical.Television is { } proof && enrichedMaze.Television is { } mazeProof
                             ? proof with { AirDate = calendarConflict ? null : proof.AirDate ?? mazeProof.AirDate, AirDates = dates,
+                                OmitTvdb = omitTvdb || proof.OmitTvdb,
                                 NetworkNames = (proof.NetworkNames ?? Array.Empty<string>()).Concat(mazeProof.NetworkNames ?? Array.Empty<string>()).Distinct().ToArray(),
                                 EpisodeIdentities = new[] { episode, otherEpisode }.Where(e => e is not null).Cast<ProviderEpisodeIdentity>().ToArray(),
                                 SeasonExists = proof.SeasonExists ?? mazeProof.SeasonExists, EpisodeExists = proof.EpisodeExists ?? mazeProof.EpisodeExists,
                                 CorroboratingIdentity = canonical.Year.HasValue && enrichedMaze.Year.HasValue &&
                                     Math.Abs((long)canonical.Year.Value - enrichedMaze.Year.Value) <= new CandidateRankingPolicy().ParsedYearTolerance ? maze.Identity : null } : canonical.Television,
                         KnownExternalIdentities = (canonical.KnownExternalIdentities ?? Array.Empty<SearchIdentity>())
-                            .Concat(enrichedMaze.KnownExternalIdentities ?? Array.Empty<SearchIdentity>()).Append(maze.Identity).Distinct().ToArray() };
+                            .Concat(enrichedMaze.KnownExternalIdentities ?? Array.Empty<SearchIdentity>()).Append(maze.Identity)
+                            .Where(link => !(omitTvdb || canonical.Television?.OmitTvdb == true) || link.Provider != "tvdb").Distinct().ToArray() };
                     if (premieres is not null && SearchCandidateRanker.VerifiedTelevisionLink(rows[index], rows[index].Television) == maze.Identity &&
                         PremiereCorroboration.ReadWitnessYear(maze.Identity, show) is { } witnessedYear)
                         premieres.Add(new(canonical.Identity, maze.Identity, witnessedYear));

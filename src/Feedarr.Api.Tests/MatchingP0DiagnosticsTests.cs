@@ -41,6 +41,36 @@ public sealed class MatchingP0DiagnosticsTests
     }
 
     [Fact]
+    public async Task V3RetroAbstentionIsTerminalAndKeepsEngineAndProviderDiagnostics()
+    {
+        var requests = 0;
+        using var rig = new PosterMatchingContractTestRig(PosterContractScenario.MovieTmdbHit,
+            tmdbResponse: (req, _) =>
+            {
+                Assert.EndsWith("/search/movie", req.RequestUri!.AbsolutePath);
+                Assert.Contains("primary_release_year=1999", req.RequestUri.Query);
+                requests++;
+                return Task.FromResult<HttpResponseMessage?>(Json("""
+                    {"page":1,"total_pages":1,"total_results":2,"results":[
+                    {"id":100,"title":"The Matrix","original_title":"The Matrix","release_date":"1999-01-01"},
+                    {"id":101,"title":"The Matrix","original_title":"The Matrix","release_date":"1999-01-01"}]}
+                    """));
+            });
+        var id = rig.CreateRelease("The.Matrix.(1999).1080p.BluRay", "The Matrix", 1999, UnifiedCategory.Film, "movie");
+        var worker = Worker(rig);
+        var file = worker.Csv.CreateRetroFetchLog();
+        Assert.False((await worker.Processor.ProcessJobAsync(Job(id, "The Matrix", UnifiedCategory.Film, file), 1, default)).Succeeded);
+        Assert.Equal(2, requests);
+        var row = Assert.Single(Read(worker.Csv.ResolveLogPath(file)!));
+        Assert.Equal("v3", row["strategy"]);
+        Assert.Equal("collection", row["stage"]);
+        Assert.Equal("tmdb", row["provider"]);
+        Assert.Contains("\"Engine\":\"V3\"", row["coverage"]);
+        Assert.Equal("v3:collection:plausible-identity-collision", row["reason"]);
+        Assert.Null(rig.GetReleaseForPoster(id)!.PosterFile);
+    }
+
+    [Fact]
     public async Task UnauthorizedRawgStopsWorkerRetriesAndReportsActualProvidersAndIgdbRanking()
     {
         var calls = 0;
@@ -53,10 +83,10 @@ public sealed class MatchingP0DiagnosticsTests
         var row = Assert.Single(Read(worker.Csv.ResolveLogPath(file)!));
         Assert.Equal(id.ToString(),row["releaseId"]); Assert.Equal("igdb+rawg",row["provider"]);
         Assert.True(DateTimeOffset.TryParse(row["attemptedAtUtc"],out _));
-        Assert.Equal("igdb_then_rawg",row["strategy"]);
+        Assert.Equal("v3",row["strategy"]);
         Assert.Contains("rawg_http_unauthorized",row["reason"]);
-        Assert.Contains("no-provider-results",row["ranking"]);
-        Assert.Contains("complete",row["coverage"]);
+        Assert.Equal("collection",row["stage"]);
+        Assert.Contains("\"Engine\":\"V3\"",row["coverage"]);
         Assert.DoesNotContain("private-key-marker",File.ReadAllText(worker.Csv.ResolveLogPath(file)!));
         Assert.DoesNotContain("rawg-test-key",File.ReadAllText(worker.Csv.ResolveLogPath(file)!));
         var second = rig.IngestRelease("Another Game",UnifiedCategory.JeuWindows);
@@ -113,12 +143,11 @@ public sealed class MatchingP0DiagnosticsTests
         var worker=Worker(rig); var file=worker.Csv.CreateRetroFetchLog();
         Assert.False((await worker.Processor.ProcessJobAsync(Job(id,"Lily C A T",UnifiedCategory.Animation,file),1,default)).Succeeded);
         var saved=rig.GetReleaseForPoster(id)!;
-        Assert.StartsWith("v2:routing:business_abstention:video_type_unproven_or_conflicting",saved.PosterLastError);
-        Assert.Contains("routingReason=direct_rss_parsed_year_unavailable",saved.PosterLastError);
+        Assert.Equal("v3:routing:routing-or-protection-refused",saved.PosterLastError);
         Assert.NotNull(saved.PosterLastAttemptTs); Assert.Null(saved.TmdbId); Assert.Null(saved.PosterFile);
         var row=Assert.Single(Read(worker.Csv.ResolveLogPath(file)!));
-        Assert.Equal("none",row["provider"]); Assert.Equal("none",row["strategy"]); Assert.Equal("routing",row["stage"]);
-        Assert.Contains("video_type_unproven_or_conflicting",row["reason"]); Assert.DoesNotContain("unknown",row["reason"]);
+        Assert.Equal("none",row["provider"]); Assert.Equal("v3",row["strategy"]); Assert.Equal("routing",row["stage"]);
+        Assert.Contains("routing-or-protection-refused",row["reason"]); Assert.DoesNotContain("unknown",row["reason"]);
     }
 
     [Fact]
@@ -133,8 +162,8 @@ public sealed class MatchingP0DiagnosticsTests
         var worker=Worker(rig);var file=worker.Csv.CreateRetroFetchLog();
         Assert.False((await worker.Processor.ProcessJobAsync(Job(id,"Film",UnifiedCategory.Film,file),1,default)).Succeeded);
         var row=Assert.Single(Read(worker.Csv.ResolveLogPath(file)!));
-        Assert.Equal("tmdb",row["provider"]);Assert.Equal("targeted_year",row["strategy"]);
-        Assert.Contains("not_evaluable_search_budget",row["coverage"]);Assert.Equal("",row["ranking"]);
+        Assert.Equal("tmdb",row["provider"]);Assert.Equal("v3",row["strategy"]);
+        Assert.Contains("not_evaluable_search_budget",row["reason"]);Assert.Equal("",row["ranking"]);
     }
 
     [Fact]

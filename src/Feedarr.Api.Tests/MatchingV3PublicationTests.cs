@@ -79,6 +79,29 @@ public sealed class MatchingV3PublicationTests
     }
 
     [Fact]
+    public async Task IncompatibleSiblingDoesNotPreventIndependentPublication()
+    {
+        using var rig = Rig();
+        var id = Release(rig);
+        var sibling = rig.CreateRelease("Alpha (2005).1080p.WEB", "Alpha", 2005, UnifiedCategory.Film, "movie");
+        using var conn = rig.Database.Open();
+        var entity = conn.ExecuteScalar<long>("""
+            INSERT INTO media_entities(unified_category,title_clean,year,created_at_ts,updated_at_ts)
+            VALUES('Film','Alpha',2024,unixepoch(),unixepoch());
+            UPDATE releases SET entity_id=last_insert_rowid() WHERE id IN (@id,@sibling);
+            SELECT entity_id FROM releases WHERE id=@id;
+            """, new { id, sibling });
+        var attempt = rig.Posters.CaptureV3Publication(id)!;
+        Assert.Equal("no-qualified-donor", (await rig.Posters.TryReuseV3Async(attempt, default)).Status);
+        Assert.Equal("committed", (await rig.Posters.PublishV3Async(attempt, await Decide(attempt), Load, default)).Status);
+        Assert.Null(rig.GetReleaseForPoster(id)!.EntityId);
+        Assert.Equal(100, rig.GetReleaseForPoster(id)!.TmdbId);
+        Assert.Equal(entity, rig.GetReleaseForPoster(sibling)!.EntityId);
+        Assert.Null(rig.GetReleaseForPoster(sibling)!.TmdbId);
+        Assert.Null(rig.GetReleaseForPoster(sibling)!.PosterFile);
+    }
+
+    [Fact]
     public async Task IncompleteBlockedOrOutOfScopeDecisionCannotRequestArtwork()
     {
         using var rig = Rig();
@@ -191,8 +214,8 @@ public sealed class MatchingV3PublicationTests
                 (_, _) => Task.FromResult(material), default)).Status);
         await Assert.ThrowsAsync<HttpRequestException>(() => rig.Posters.PublishV3Async(attempt, decision,
             (_, _) => throw new HttpRequestException(), default));
-        await Assert.ThrowsAsync<InvalidDataException>(() => rig.Posters.PublishV3Async(attempt, decision,
-            (_, _) => Task.FromResult<PosterFetchService.V3PosterMaterial?>(Material() with { Bytes = [0, 1, 2] }), default));
+        Assert.Equal("artwork-format-rejected", (await rig.Posters.PublishV3Async(attempt, decision,
+            (_, _) => Task.FromResult<PosterFetchService.V3PosterMaterial?>(Material() with { Bytes = [0, 1, 2] }), default)).Status);
         AssertUnpublished(rig, id);
     }
 

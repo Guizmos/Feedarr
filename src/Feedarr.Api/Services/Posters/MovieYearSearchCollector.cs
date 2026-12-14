@@ -11,7 +11,7 @@ internal static class MovieYearSearchCollector
         IEnumerable<string> languages,
         Func<string, string, int, int?, CancellationToken, Task<TmdbClient.VideoMatchingPage?>> getPage,
         CancellationToken ct, Action<VideoCollectionDiagnostic>? diagnostic = null,
-        int maximumPageBudget = VideoSearchCollector.ExtendedPages)
+        int maximumPageBudget = VideoSearchCollector.ExtendedPages, bool reconcileLocaleDrift = false)
     {
         var titles = context.Queries.Select(q => q.Title).ToArray();
         var locales = languages.ToArray();
@@ -25,7 +25,7 @@ internal static class MovieYearSearchCollector
                     TitleNormalizer.NormalizeTitleStrict(q.Title) == TitleNormalizer.NormalizeTitleStrict(r.Result.Title) ||
                     TitleNormalizer.NormalizeTitleStrict(q.Title) == TitleNormalizer.NormalizeTitleStrict(r.Result.OriginalTitle)));
         async Task<VideoSearchCollection> General(int remaining, int maximum) => await VideoSearchCollector.CollectAsync(titles, locales,
-            (title, language, page, token) => getPage(title, language, page, null, token), ct, remaining, Promising, maximum).ConfigureAwait(false);
+            (title, language, page, token) => getPage(title, language, page, null, token), ct, remaining, Promising, maximum, reconcileLocaleDrift).ConfigureAwait(false);
         if (!reliableMovie)
         {
             var general = await General(Math.Min(VideoSearchCollector.MaximumPages, maximumPageBudget), maximumPageBudget).ConfigureAwait(false);

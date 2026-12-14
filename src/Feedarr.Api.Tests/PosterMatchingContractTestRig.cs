@@ -172,12 +172,6 @@ internal sealed class PosterMatchingContractTestRig : IDisposable
         _releases = new ReleaseRepository(_db, new TitleParser(), new UnifiedCategoryResolver());
         var activity = new ActivityRepository(_db, new BadgeSignal());
         var matchCache = new PosterMatchCacheService(_db);
-        var orchestrator = new PosterMatchingOrchestrator(
-            new VideoMatchingStrategy(),
-            new GameMatchingStrategy(),
-            new AnimeMatchingStrategy(),
-            new AudioMatchingStrategy(),
-            new GenericMatchingStrategy());
 
         HttpMessageHandler libraryTransport = new NullHttpHandler();
         if (openLibraryResponse is not null) libraryTransport = new OverrideTmdbHandler(libraryTransport, openLibraryResponse);
@@ -208,7 +202,8 @@ internal sealed class PosterMatchingContractTestRig : IDisposable
             musicBrainz,
             OptionsFactory.Create(options),
             new TestWebHostEnvironment(_workspace.RootDir),
-            orchestrator,
+            new PosterMatchingOrchestrator(new VideoMatchingStrategy(), new GameMatchingStrategy(),
+                new AnimeMatchingStrategy(), new AudioMatchingStrategy(), new GenericMatchingStrategy()),
             resolver,
             posterLogger ?? NullLogger<PosterFetchService>.Instance, fileStore: posterFileStore, automaticVideoArtwork: AutomaticArtwork) { IsolatedV3Allowed = isolatedV3 };
 
@@ -319,8 +314,8 @@ internal sealed class PosterMatchingContractTestRig : IDisposable
             Error: TryGetString(root, "error"));
     }
 
-    public async Task<PosterFetchResult> FetchAsync(long releaseId, CancellationToken ct = default)
-        => await _posters.FetchPosterAsync(releaseId, ct, logSingle: true, skipIfExists: true);
+    public async Task<PosterFetchResult> FetchAsync(long releaseId, CancellationToken ct = default, bool skipIfExists = true)
+        => await _posters.FetchPosterWithEngineAsync(releaseId, ct, skipIfExists, IsolatedMatchingEngine.V2, logSingle: true);
 
     public ReleaseForPoster? GetReleaseForPoster(long releaseId)
         => _releases.GetForPoster(releaseId);

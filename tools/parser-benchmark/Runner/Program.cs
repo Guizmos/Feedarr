@@ -26,16 +26,21 @@ for (var i = 0; i < warmup; i++)
 
 var times = new List<double>();
 var results = new List<object>();
+using var process = Process.GetCurrentProcess();
+var loopCpu = process.TotalProcessorTime;
 var total = Stopwatch.StartNew();
 foreach (var row in entries)
 {
     ParsedTitle? parsed = null;
     var rowTimes = new List<double>();
+    long parserAllocatedBytes = 0;
     for (var i = 0; i < iterations; i++)
     {
+        var before = GC.GetAllocatedBytesForCurrentThread();
         var start = Stopwatch.GetTimestamp();
         var current = parser.Parse(row.Raw, row.Category);
         var elapsed = Stopwatch.GetElapsedTime(start).TotalMicroseconds;
+        parserAllocatedBytes += GC.GetAllocatedBytesForCurrentThread() - before;
         rowTimes.Add(elapsed);
         // Check every structured output across repetitions, not just timing stability.
         if (parsed is not null && JsonSerializer.Serialize(parsed) != JsonSerializer.Serialize(current))
@@ -51,10 +56,10 @@ foreach (var row in entries)
         var (projection, temporal) = parser.ParseWithTemporalEvidence(row.Raw, row.Category);
         if (JsonSerializer.Serialize(parsed) != JsonSerializer.Serialize(projection))
             throw new InvalidOperationException("Temporal qualification changed the parser projection");
-        results.Add(new { id = row.Id, parsed, temporal, medianMicroseconds = median });
+        results.Add(new { id = row.Id, parsed, temporal, medianMicroseconds = median, parserAllocatedBytes });
     }
     else
-        results.Add(new { id = row.Id, parsed, medianMicroseconds = median });
+        results.Add(new { id = row.Id, parsed, medianMicroseconds = median, parserAllocatedBytes });
 }
 total.Stop();
 times.Sort();
@@ -70,6 +75,7 @@ Console.WriteLine(JsonSerializer.Serialize(new
         p95Microseconds = times[Math.Max(0, (int)Math.Ceiling(times.Count * .95) - 1)],
         parseTotalMilliseconds = times.Sum() / 1000,
         loopWallMilliseconds = total.Elapsed.TotalMilliseconds,
+        loopCpuMilliseconds = (process.TotalProcessorTime - loopCpu).TotalMilliseconds,
         runtime = RuntimeInformation.FrameworkDescription,
         architecture = RuntimeInformation.ProcessArchitecture.ToString()
     }

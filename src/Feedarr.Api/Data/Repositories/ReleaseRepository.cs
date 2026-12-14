@@ -1922,6 +1922,13 @@ public sealed partial class ReleaseRepository
                     AND releases.poster_store_dir IS NULL AND me.poster_store_dir IS NULL
                     AND NOT EXISTS (SELECT 1 FROM poster_store_refs p WHERE p.release_id=releases.id)
                     ELSE 0 END as PublicationOwnsFlatReference,
+                CASE WHEN @forV3Publication THEN (
+                    SELECT group_concat(id) FROM (
+                        SELECT sibling.id FROM releases sibling
+                        WHERE sibling.entity_id=releases.entity_id AND sibling.id<>releases.id
+                        ORDER BY sibling.id LIMIT 33
+                    )
+                ) END as PublicationSiblingIds,
                 CASE WHEN @forV3Publication THEN releases.raw_json END as PublicationRawJson,
                 CASE WHEN @forV3Publication THEN releases.media_type END as PublicationRawMediaType,
                 CASE WHEN @forV3Publication THEN
@@ -3114,20 +3121,21 @@ LEFT JOIN media_entities me
 
         while (true)
         {
-            var rows = conn.Query<(long id, string title, string? unifiedCategory)>(
+            using var tx = conn.BeginTransaction();
+            var rows = conn.Query<(long id, string title, string? unifiedCategory, long? entityId,
+                string? titleClean, int? year, string? mediaType)>(
                 """
-                SELECT id, title, unified_category as unifiedCategory
+                SELECT id, title, unified_category, entity_id, title_clean, year, media_type
                 FROM releases
-                WHERE id > @lastId
+                WHERE id > @lastId AND title_manual_override = 0
                 ORDER BY id
                 LIMIT @limit;
                 """,
-                new { limit, lastId }
+                new { limit, lastId }, tx
             ).AsList();
 
             if (rows.Count == 0) break;
 
-            using var tx = conn.BeginTransaction();
             foreach (var row in rows)
             {
                 var category = UnifiedCategory.Autre;
@@ -3136,27 +3144,67 @@ LEFT JOIN media_entities me
 
                 var parsed = _parser.Parse(row.title ?? "", category);
 
-                conn.Execute(
+                var titleNormalized = TitleNormalizer.NormalizeTitleStrict(parsed.TitleClean ?? row.title);
+                var normalizedMediaType = parsed.MediaType?.Trim().ToLowerInvariant() ?? string.Empty;
+                var rekey = false;
+                var reconcile = false;
+                if (row.entityId.HasValue && (row.titleClean != parsed.TitleClean || row.year != parsed.Year) &&
+                    row.mediaType == parsed.MediaType && titleNormalized.Length != 0)
+                {
+                    rekey = TryRekeyUnidentifiedReparseEntity(conn, tx, row.id, parsed);
+                    reconcile = rekey || CanReconcileReparsedTitle(conn, tx, row.id, parsed, titleNormalized);
+                }
+                // The release projection may change while the canonical entity and its
+                // grouping key remain anchored to the existing association.
+                updated += conn.Execute(
                     """
-                    UPDATE releases SET
-                        title_clean = @titleClean,
-                        year = @year,
-                        season = @season,
-                        episode = @episode,
+                    WITH projection AS MATERIALIZED (
+                        SELECT id,
+                               CASE WHEN (entity_id IS NULL OR @reconcile) AND matching_v3_proof IS NULL THEN @titleClean ELSE title_clean END AS clean,
+                               CASE WHEN (entity_id IS NULL OR @reconcile) AND matching_v3_proof IS NULL THEN @year ELSE year END AS parsed_year,
+                               CASE WHEN entity_id IS NULL AND matching_v3_proof IS NULL THEN @season ELSE season END AS parsed_season,
+                               CASE WHEN entity_id IS NULL AND matching_v3_proof IS NULL THEN @episode ELSE episode END AS parsed_episode,
+                               CASE WHEN (entity_id IS NULL OR @reconcile) AND matching_v3_proof IS NULL THEN @titleNormalized ELSE title_normalized END AS normalized,
+                               CASE WHEN entity_id IS NULL AND matching_v3_proof IS NULL THEN @mediaType ELSE media_type END AS parsed_type,
+                               CASE WHEN (entity_id IS NOT NULL AND NOT @rekey) OR matching_v3_proof IS NOT NULL THEN dedupe_key
+                                    WHEN @titleNormalized = '' THEN 'release:' || guid
+                                    ELSE @dedupeKey END AS dedupe
+                        FROM releases
+                        WHERE id = @id AND title_manual_override = 0
+                    )
+                    UPDATE releases AS r SET
+                        title_clean = p.clean,
+                        year = p.parsed_year,
+                        season = p.parsed_season,
+                        episode = p.parsed_episode,
+                        title_normalized = p.normalized,
+                        dedupe_key = p.dedupe,
                         resolution = @resolution,
                         source = @source,
                         codec = @codec,
                         release_group = @group,
-                        media_type = @mediaType
-                    WHERE id = @id;
+                        media_type = p.parsed_type
+                    FROM projection AS p
+                    WHERE r.id = p.id AND (
+                        r.title_clean IS NOT p.clean OR r.year IS NOT p.parsed_year
+                        OR r.season IS NOT p.parsed_season OR r.episode IS NOT p.parsed_episode
+                        OR r.title_normalized IS NOT p.normalized OR r.dedupe_key IS NOT p.dedupe
+                        OR r.resolution IS NOT @resolution OR r.source IS NOT @source
+                        OR r.codec IS NOT @codec OR r.release_group IS NOT @group
+                        OR r.media_type IS NOT p.parsed_type
+                    );
                     """,
                     new
                     {
                         id = row.id,
+                        reconcile,
+                        rekey,
                         titleClean = parsed.TitleClean,
                         year = parsed.Year,
                         season = parsed.Season,
                         episode = parsed.Episode,
+                        titleNormalized,
+                        dedupeKey = $"title_year:{titleNormalized}|{(parsed.Year.HasValue ? parsed.Year.Value.ToString() : "-")}|{normalizedMediaType}",
                         resolution = parsed.Resolution,
                         source = parsed.Source,
                         codec = parsed.Codec,
@@ -3165,13 +3213,99 @@ LEFT JOIN media_entities me
                     },
                     tx
                 );
-                updated++;
             }
             tx.Commit();
             lastId = rows[^1].id;
         }
 
         return updated;
+    }
+
+    private static bool TryRekeyUnidentifiedReparseEntity(SqliteConnection conn, SqliteTransaction tx,
+        long id, ParsedTitle parsed) => conn.Execute("""
+        UPDATE media_entities AS e SET title_clean=@TitleClean, year=@Year, updated_at_ts=unixepoch()
+        FROM releases AS r
+        WHERE r.id=@id AND r.entity_id=e.id AND r.title_manual_override=0
+          AND r.unified_category=e.unified_category AND r.title_clean=e.title_clean AND r.year IS e.year
+          AND r.season IS @Season AND r.episode IS @Episode
+          AND e.retention_origin<>'manual' AND e.manual_match_provider IS NULL
+          AND e.manual_match_id IS NULL AND e.manual_match_type IS NULL AND e.match_revision IS NULL
+          AND e.request_tmdb_id IS NULL AND e.request_tmdb_status IS NULL
+          AND e.tmdb_id IS NULL AND e.tvdb_id IS NULL AND e.imdb_id IS NULL
+          AND e.ext_provider IS NULL AND e.ext_provider_id IS NULL AND e.ext_snapshot_version IS NULL
+          AND e.poster_file IS NULL AND e.poster_key IS NULL AND e.poster_store_dir IS NULL
+          AND r.tmdb_id IS NULL AND r.tvdb_id IS NULL AND r.ext_provider IS NULL AND r.ext_provider_id IS NULL
+          AND r.ext_snapshot_version IS NULL AND r.matching_v3_proof IS NULL
+          AND r.poster_file IS NULL AND r.poster_path IS NULL AND r.poster_key IS NULL AND r.poster_store_dir IS NULL
+          AND NOT EXISTS (SELECT 1 FROM releases sibling WHERE sibling.entity_id=e.id AND sibling.id<>r.id)
+          AND NOT EXISTS (SELECT 1 FROM media_entities other WHERE other.id<>e.id
+              AND other.unified_category=e.unified_category AND other.title_clean=@TitleClean AND other.year IS @Year)
+          AND NOT EXISTS (SELECT 1 FROM poster_store_refs WHERE release_id=r.id)
+          AND NOT EXISTS (SELECT 1 FROM local_identity_reuse WHERE release_id=r.id OR donor_entity_id=e.id)
+          AND NOT EXISTS (SELECT 1 FROM media_entity_arr_status WHERE entity_id=e.id AND (in_sonarr=1 OR in_radarr=1))
+          AND NOT EXISTS (SELECT 1 FROM release_arr_status WHERE release_id=r.id AND (in_sonarr=1 OR in_radarr=1));
+        """, new { id, parsed.TitleClean, parsed.Year, parsed.Season, parsed.Episode }, tx) == 1;
+
+    private static bool CanReconcileReparsedTitle(SqliteConnection conn, SqliteTransaction tx,
+        long id, ParsedTitle parsed, string normalized)
+    {
+        if (normalized.Length == 0 || GetForPoster(conn, tx, id, forV3Publication: true) is not { } current ||
+            current.PublicationProof is not null || current.PosterSize == "rss-unconfirmed" ||
+            current.ManualMatchProvider is not null || current.ManualMatchType is not null || current.ManualMatchId is not null ||
+            parsed.Season != current.Season || parsed.Episode != current.Episode)
+            return false;
+
+        // A shared sibling can be part of the transfer conditions of an
+        // existing receipt. Keep the scope of the whole group stable.
+        if (conn.ExecuteScalar<bool>("""
+            SELECT EXISTS(SELECT 1 FROM releases
+                WHERE entity_id=@EntityId AND matching_v3_proof IS NOT NULL)
+            OR EXISTS(SELECT 1 FROM releases r JOIN media_entities e ON e.id=r.entity_id
+                WHERE r.id=@Id AND (
+                    (r.ext_provider IS NOT NULL AND e.ext_provider IS NOT NULL AND r.ext_provider<>e.ext_provider)
+                    OR (r.ext_provider_id IS NOT NULL AND e.ext_provider_id IS NOT NULL AND r.ext_provider_id<>e.ext_provider_id)
+                    OR (r.tmdb_id IS NOT NULL AND e.tmdb_id IS NOT NULL AND r.tmdb_id<>e.tmdb_id)
+                    OR (r.tvdb_id IS NOT NULL AND e.tvdb_id IS NOT NULL AND r.tvdb_id<>e.tvdb_id)
+                    OR (r.tmdb_media_type IS NOT NULL AND e.tmdb_media_type IS NOT NULL AND r.tmdb_media_type<>e.tmdb_media_type)))
+            """, new { current.Id, current.EntityId }, tx))
+            return false;
+
+        var oldTitle = TitleNormalizer.NormalizeTitleStrict(current.TitleClean);
+        if (oldTitle == normalized && current.Year == parsed.Year)
+            return true;
+
+        if (string.IsNullOrEmpty(current.ExtProviderId) ||
+            normalized != TitleNormalizer.NormalizeTitleStrict(current.ExtTitle))
+            return false;
+
+        if (parsed.MediaType == "game")
+            return LocalIdentityReuse.Scope(current) == nameof(UnifiedCategory.JeuWindows) &&
+                current.ExtProvider == "igdb" && current.Year == parsed.Year;
+
+        var type = parsed.MediaType switch { "movie" => "movie", "series" => "tv", _ => null };
+        if (type is null || LocalIdentityReuse.Scope(current) != type || current.TmdbMediaType != type ||
+            current.ExtProvider is not ("tmdb" or "tvmaze"))
+            return false;
+
+        var claims = RssMatchingEvidence.Read(current.PublicationRawJson);
+        if (claims is { ConflictingClaims: true } ||
+            (claims?.TmdbId is { } claimedTmdb && current.TmdbId is { } tmdb && claimedTmdb != tmdb) ||
+            (claims?.TvdbId is { } claimedTvdb && current.TvdbId is { } tvdb && claimedTvdb != tvdb) ||
+            (claims?.ImdbId is { } claimedImdb && current.PublicationEntityImdbId is { } imdb && claimedImdb != imdb))
+            return false;
+
+        var premiere = DateOnly.TryParseExact(current.ExtReleaseDate, "yyyy-MM-dd",
+            System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var date)
+            ? (int?)date.Year : null;
+        if (parsed.Year is { } year)
+            return year == premiere;
+
+        // A broadcast date is about the episode. It can explain why a former
+        // year disappeared without implying a different work.
+        if (current.Year is { } oldYear)
+            return oldYear == premiere || type == "tv" && parsed.BroadcastYear == oldYear;
+
+        return type == "tv";
     }
 
     public sealed record DuplicateResult(int GroupsFound, int DuplicatesCount, List<long> DuplicateIds);

@@ -65,6 +65,10 @@ public sealed partial class TitleParser
         var isGame = input.Category == UnifiedCategory.JeuWindows;
         var episode = isTv ? EpisodeRecognition.FindOriginalMarker(raw, input.EpisodeMarker) : Match.Empty;
         var dates = isGame ? [] : EpisodeRecognition.FindAirDates(raw).OrderBy(d => d.Marker.Index).ToArray();
+        if (!isGame && input.BroadcastDate is { Marker.Length: 8 } compact &&
+            compact.Marker.Value.All(char.IsDigit))
+            dates = dates.Concat(EpisodeRecognition.FindAirDates(raw, compact: true)
+                .Where(d => d.Date == compact.Date)).OrderBy(d => d.Marker.Index).ToArray();
         var numericTitle = FindNumericTitle(raw, parsed.TitleClean);
         var broadcastDateConflict = parsed.AirDate is not null && dates
             .Where(d => sports || !episode.Success || d.Marker.Index >= episode.Index + episode.Length)
@@ -95,6 +99,8 @@ public sealed partial class TitleParser
                     ? TemporalUncertainty.ConflictingEvidence : TemporalUncertainty.None);
 
         var years = TemporalYear.Matches(raw).ToArray();
+        if (input.GluedYear is { } gluedYear && !years.Any(y => y.Index == gluedYear.Index))
+            years = years.Append(gluedYear).OrderBy(y => y.Index).ToArray();
         var selected = FindOriginalYearSpan(years, input.Tokens, releaseYear, parsed.Year);
         var retained = TemporalYear.Matches(parsed.TitleClean).GroupBy(m => m.Value)
             .ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal);
@@ -102,25 +108,32 @@ public sealed partial class TitleParser
         var collection = RxSeriesPackWords.IsMatch(raw) ? RxYearRange.Matches(raw).ToArray() : [];
         foreach (var year in years)
         {
-            if (dates.Any(d => Overlaps(d.Marker, year))) continue;
+            if (dates.Any(d => Overlaps(d.Marker, year)) &&
+                !(year == selected && beforeNumberedTitleSeason(year))) continue;
             var delimited = IsDelimited(raw, year);
             var beforeSeason = episode.Success && year.Index < episode.Index;
             var label = ExplicitTemporalLabel.Match(raw[..year.Index]);
             var inTitle = retained.TryGetValue(year.Value, out var remaining) && remaining > 0;
             if (inTitle) retained[year.Value]--;
             var fromBroadcast = (sports || isTv && episode.Success && year.Index >= episode.Index + episode.Length) &&
-                parsed.AirDate?.StartsWith(year.Value, StringComparison.Ordinal) == true;
+                (parsed.AirDate?.StartsWith(year.Value, StringComparison.Ordinal) == true ||
+                parsed.AirDate is null && !delimited && parsed.BroadcastYear == TryInt(year.Value));
             var primary = InterpretYear(year);
             var explicitlyCompeting = inTitle && !numericTitle.Success && delimited && selected is not null && year.Index < selected.Index &&
                 IsDelimited(raw, selected) && IsMetadataWords(raw[(year.Index + year.Length)..selected.Index].Trim(' ', ')', ']', '(', '['));
             var preserveHypothesis = primary.Role == TemporalRole.EditionYear || explicitlyCompeting ||
+                primary is { Role: TemporalRole.BroadcastYear, Confidence: TemporalConfidence.Hypothetical } ||
                 !numericTitle.Success && inTitle && primary.Role == TemporalRole.TitleNumber && beforeSeason &&
                 (parsed.Year is null || parsed.AirDate is not null) && !delimited;
             var uncertainty = primary.Confidence == TemporalConfidence.Hypothetical
                 ? TemporalUncertainty.Uncorroborated : TemporalUncertainty.None;
-            if (preserveHypothesis)
+            var retainTitleReading = primary.Role == TemporalRole.WorkYearHypothesis && beforeSeason &&
+                episode.Groups["e"].Success && !delimited;
+            if (preserveHypothesis || retainTitleReading)
                 uncertainty |= TemporalUncertainty.CompetingInterpretations | TemporalUncertainty.Uncorroborated;
-            Add(year, year.Value, primary, uncertainty, preserveHypothesis ? Hypothesis(beforeSeason) : null);
+            Add(year, year.Value, primary, uncertainty, retainTitleReading
+                ? new(TemporalRole.TitleNumber, TemporalScope.Title, TemporalOrigin.RetainedTitle, TemporalConfidence.Hypothetical)
+                : preserveHypothesis ? Hypothesis(beforeSeason) : null);
 
             TemporalInterpretation InterpretYear(Match occurrence)
             {
@@ -132,8 +145,11 @@ public sealed partial class TitleParser
                     return new(TemporalRole.CollectionYearBoundary, TemporalScope.Release,
                         TemporalOrigin.CollectionRange, TemporalConfidence.Observed);
                 if (fromBroadcast)
-                    return new(TemporalRole.BroadcastYear, TemporalScope.Programme,
-                        TemporalOrigin.BroadcastProjection, TemporalConfidence.Contextual);
+                    return parsed.AirDate is null
+                        ? new(TemporalRole.BroadcastYear, TemporalScope.Episode,
+                            TemporalOrigin.BroadcastProjection, TemporalConfidence.Hypothetical)
+                        : new(TemporalRole.BroadcastYear, TemporalScope.Programme,
+                            TemporalOrigin.BroadcastProjection, TemporalConfidence.Contextual);
                 if (occurrence == selected && commercialEdition && !delimited)
                     return new(TemporalRole.EditionYear, TemporalScope.Edition,
                         TemporalOrigin.EditionMarker, TemporalConfidence.Hypothetical);
@@ -171,6 +187,11 @@ public sealed partial class TitleParser
                     ? TemporalUncertainty.CompetingInterpretations | TemporalUncertainty.ConflictingEvidence : TemporalUncertainty.None)
         }).ToArray());
 
+        // A date-like reading must not hide a separately qualified work year.
+        bool beforeNumberedTitleSeason(Match year) => numericTitle.Success && episode.Success &&
+            !episode.Groups["e"].Success && year.Index < episode.Index &&
+            RxNumberedSeriesTitle.IsMatch(parsed.TitleClean);
+
         void Add(Capture span, string value, TemporalInterpretation first, TemporalUncertainty uncertainty,
             TemporalInterpretation? alternative = null) =>
             occurrences.Add(new(value, span.Index, span.Length,
@@ -191,7 +212,7 @@ public sealed partial class TitleParser
 
     private static Group FindNumericTitle(string raw, string title)
     {
-        if (!NumericTitle.IsMatch(title)) return Match.Empty;
+        if (!NumericTitle.IsMatch(title) && !RxNumberedSeriesTitle.IsMatch(title)) return Match.Empty;
         var components = Regex.Split(title, @"[^0-9]+");
         var pattern = @"^\s*(?<number>" + string.Join(@"[ ._,:/-]+", components) + @")(?!\d)";
         return Regex.Match(raw, pattern).Groups["number"];

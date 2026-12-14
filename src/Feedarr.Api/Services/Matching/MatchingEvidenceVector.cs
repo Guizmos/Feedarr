@@ -86,7 +86,7 @@ internal sealed class MatchingEvidenceVector
     internal IReadOnlyList<MatchingEvidence> Read() => _observations.Values.ToArray();
 
     internal void RecordInput(TitleInterpretation title, CandidateRankingContext context, bool complete,
-        RoutingQualification? routing = null)
+        RoutingQualification? routing = null, bool includeTitleSegments = true)
     {
         var reading = title.Read(context.Category);
         Add(EvidenceDimension.Coverage, "pool", null, new("capture"), "coverage-attestation",
@@ -118,10 +118,11 @@ internal sealed class MatchingEvidenceVector
         foreach (var query in context.Queries)
             Add(EvidenceDimension.Title, "query", null, Release, "search-proposal",
                 EvidenceState.Observed, EvidenceReliability.Qualified, query);
-        foreach (var segment in reading.Segments)
-            Add(segment.Kind == "edition" ? EvidenceDimension.Edition : segment.Kind == "episode_subject" ?
-                EvidenceDimension.Structure : EvidenceDimension.Title, segment.Kind, null, Release,
-                "title-interpretation", EvidenceState.Observed, EvidenceReliability.Qualified, segment);
+        if (includeTitleSegments)
+            foreach (var segment in reading.Segments)
+                Add(segment.Kind == "edition" ? EvidenceDimension.Edition : segment.Kind == "episode_subject" ?
+                    EvidenceDimension.Structure : EvidenceDimension.Title, segment.Kind, null, Release,
+                    "title-interpretation", EvidenceState.Observed, EvidenceReliability.Qualified, segment);
         Add(EvidenceDimension.Edition, "release", null, Release, "parsed-edition",
             reading.Parsed.Edition is null ? EvidenceState.Absent : EvidenceState.Observed,
             reading.Parsed.Edition is null ? EvidenceReliability.Unestablished : EvidenceReliability.Qualified, reading.Parsed.Edition);

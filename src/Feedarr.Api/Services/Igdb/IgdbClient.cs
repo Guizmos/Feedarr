@@ -193,22 +193,30 @@ public sealed partial class IgdbClient
             where += $" & first_release_date >= {start} & first_release_date < {end}";
         }
 
-        var body = $"search \"{EscapeIgdb(title)}\"; fields id,name,first_release_date,cover.url; {where}; limit 15;";
-
-        using var req = new HttpRequestMessage(HttpMethod.Post, "https://api.igdb.com/v4/games")
+        async Task<List<GameItem>?> Read(string filter)
         {
-            Content = new StringContent(body, Encoding.UTF8, "text/plain")
-        };
-        req.Headers.Add("Client-ID", creds.Value.ClientId);
-        req.Headers.Add("Authorization", $"Bearer {token}");
+            var body = $"{filter}; fields id,name,first_release_date,cover.url; limit 15;";
+            using var request = new HttpRequestMessage(HttpMethod.Post, "https://api.igdb.com/v4/games")
+            { Content = new StringContent(body, Encoding.UTF8, "text/plain") };
+            request.Headers.Add("Client-ID", creds.Value.ClientId);
+            request.Headers.Add("Authorization", $"Bearer {token}");
 
-        var sw = Stopwatch.StartNew();
-        using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);        var ok = resp.IsSuccessStatusCode;
-        _stats.RecordIgdb(ok, sw.ElapsedMilliseconds);
-        if (!ok) return new List<(int, string, int?, string)>();
+            var watch = Stopwatch.StartNew();
+            using var response = await _http.SendAsync(request, ct).ConfigureAwait(false);
+            _stats.RecordIgdb(response.IsSuccessStatusCode, watch.ElapsedMilliseconds);
+            if (!response.IsSuccessStatusCode) return null;
+            await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+            return await JsonSerializer.DeserializeAsync<List<GameItem>>(stream, JsonOpts, ct).ConfigureAwait(false);
+        }
 
-        await using var stream = await resp.Content.ReadAsStreamAsync(ct);
-        var data = await JsonSerializer.DeserializeAsync<List<GameItem>>(stream, JsonOpts, ct).ConfigureAwait(false);        if (data is null || data.Count == 0) return new List<(int, string, int?, string)>();
+        var data = await Read($"search \"{EscapeIgdb(title)}\"; {where}").ConfigureAwait(false);
+        if (data is { Count: 0 } && LexicalSlug(title) is { } slug)
+        {
+            data = await Read($"{where} & slug = \"{EscapeIgdb(slug)}\"").ConfigureAwait(false);
+            data?.RemoveAll(item => item.Name is null ||
+                Matching.TitleNormalizer.NormalizeApostropheOmissions(item.Name) != Matching.TitleNormalizer.NormalizeApostropheOmissions(title));
+        }
+        if (data is null || data.Count == 0) return new List<(int, string, int?, string)>();
 
         var results = new List<(int, string, int?, string)>();
         foreach (var item in data)

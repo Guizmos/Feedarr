@@ -17,19 +17,21 @@ public sealed partial class PosterFetchService
         private readonly ReleaseForPoster _snapshot;
         internal PosterFetchService Owner { get; }
         internal CandidateRankingContext? Context { get; }
-        internal string? RawTitle => _snapshot.Title;
+        internal TitleInterpretation Title { get; }
+        internal GameSearchScope? GameScope { get; }
         internal RoutingQualification? Route { get; }
 
         internal V3PublicationAttempt(PosterFetchService owner, ReleaseForPoster snapshot)
         {
             Owner = owner;
             _snapshot = snapshot.CopyMatchingSnapshot();
-            var title = new TitleInterpretation(_snapshot.Title);
+            Title = new(_snapshot.Title);
             if (!UnifiedCategoryMappings.TryParse(_snapshot.UnifiedCategory, out var category) &&
                 !UnifiedCategoryMappings.TryParseKey(_snapshot.UnifiedCategory, out category)) return;
-            Route = InspectRouting(_snapshot, category, title);
+            if (category == UnifiedCategory.JeuWindows) GameScope = GameSearchScope.Read(Title.Raw);
+            Route = InspectRouting(_snapshot, category, Title, GameScope);
             if (Route.Decision != "search" || _snapshot.ManualTitleOverride) return;
-            if (CreateV3Context(title, category, Route.ProviderSearchType, _snapshot.PublicationRawJson) is { } context)
+            if (CreateV3Context(Title, category, Route.ProviderSearchType, _snapshot.PublicationRawJson, GameScope) is { } context)
                 Context = context with { Queries = Array.AsReadOnly(context.Queries.ToArray()) };
         }
 
@@ -53,6 +55,16 @@ public sealed partial class PosterFetchService
             ReleaseRepository.V3ReuseDonor donor, string? type, int? tmdbId) =>
             new(attempt, donor.Identity, "versioned-local-identity-artwork-repair", type, tmdbId, donor.ExternalIds, donor);
 
+        internal static QualifiedV3Publication? FromRss(V3PublicationAttempt attempt, SearchIdentity identity,
+            CorroboratedVideoIds links, bool confirmed) => attempt.Context is { } context &&
+            TryV3Identity(identity, MatchingFamilyPolicy.Scope(context.Category, context.ExpectedMediaType),
+                out var type, out var tmdbId)
+                ? new QualifiedV3Publication(attempt, identity, confirmed ? "qualified-rss-identity" : "rss-artwork-unconfirmed",
+                    type, tmdbId, links) { ArtworkOnly = !confirmed } : null;
+
+        private bool ArtworkOnly { get; init; }
+        internal bool CanPublishIdentity => !ArtworkOnly;
+
         internal V3PublicationAttempt Attempt { get; }
         internal SearchIdentity Identity { get; }
         internal string Reason { get; }
@@ -69,17 +81,17 @@ public sealed partial class PosterFetchService
             V3PublicationAttempt attempt, ProviderSearchCandidate[] candidates, bool complete, int requestsUsed,
             IReadOnlyDictionary<EnrichmentRead, JsonElement?> captures,
             Func<EnrichmentRead, CancellationToken, Task<JsonElement?>>? read, CancellationToken ct,
-            IReadOnlyList<ExactPremiereEvidence>? premieres, IReadOnlyList<MovieHistoryObservation>? histories)
+            IReadOnlyList<ExactPremiereEvidence>? premieres, IReadOnlyList<MovieHistoryObservation>? histories, CandidateRankingContext? contextOverride = null)
         {
             ct.ThrowIfCancellationRequested();
-            if (!complete || attempt.Context is not { } context) return (null, "incomplete-candidate-coverage");
+            if (!complete || (contextOverride ?? attempt.Context) is not { } context) return (null, "incomplete-candidate-coverage");
             var video = context.ExpectedMediaType is SearchMediaType.Movie or SearchMediaType.Series;
             var policy = video ? new CandidateRankingPolicy(ContextualVideoDecision: true,
                 MaximumResults: context.ExpectedMediaType == SearchMediaType.Series
                     ? TelevisionCandidates.ProjectionLimit(context, candidates) : new CandidateRankingPolicy().MaximumResults) : null;
-            var execution = await AdaptiveEnrichmentExecutor.ExecuteAsync(new TitleInterpretation(attempt.RawTitle), context, candidates,
+            var execution = await AdaptiveEnrichmentExecutor.ExecuteAsync(attempt.Title, context, candidates,
                 complete, requestsUsed, captures, read, ct, premieres: premieres, movieHistories: histories,
-                policy: policy, routing: attempt.Route).ConfigureAwait(false);
+                policy: policy, routing: attempt.Route, includeTitleSegments: false).ConfigureAwait(false);
             if (execution.Decision is not { Decision: CandidateDecision.Accept, Identity: { } identity } decision ||
                 !TryV3Identity(identity, decision.Scope, out var type, out var tmdbId)) return (null, execution.StopReason);
             var ids = CorroboratedVideoIds.FromAccepted(execution.Candidates.Where(c => c.Identity == identity)
@@ -91,13 +103,14 @@ public sealed partial class PosterFetchService
         }
     }
 
-    private static CandidateRankingContext? CreateV3Context(TitleInterpretation title, UnifiedCategory category, string? route, string? rawJson)
+    private static CandidateRankingContext? CreateV3Context(TitleInterpretation title, UnifiedCategory category, string? route,
+        string? rawJson, GameSearchScope? gameScope)
     {
         var raw = title.Raw;
         switch (category)
         {
             case UnifiedCategory.Anime: return JikanCandidateAdapter.Context(raw);
-            case UnifiedCategory.JeuWindows: return GameCandidateAdapter.Context(raw);
+            case UnifiedCategory.JeuWindows: return GameCandidateAdapter.Context(raw, title, gameScope);
             case UnifiedCategory.Audio:
                 var (artist, audioTitle) = ParseAudioQuery(raw);
                 return AudioCandidateAdapter.Context(raw, artist, audioTitle);
@@ -123,21 +136,22 @@ public sealed partial class PosterFetchService
     }
 
     internal sealed record V3PosterMaterial(SearchIdentity Identity, TmdbClient.DetailsResult Details,
-        string PosterPath, byte[] Bytes, AnimeEvidence? Anime = null);
+        string PosterPath, byte[] Bytes, AnimeEvidence? Anime = null, int? FanartId = null, string? GameArtworkOwner = null);
 
     internal sealed record V3PublicationResult(string Status, string? PosterFile = null);
 
-    // Captured before collection. No active caller or provider route is registered.
+    // Captured before collection for the selected V3 route and the isolated test entry point.
     internal V3PublicationAttempt? CaptureV3Publication(long id) =>
         _releases.GetForV3Publication(id) is { } snapshot ? new(this, snapshot) : null;
 
     internal async Task<V3PublicationResult> PublishV3Async(V3PublicationAttempt attempt, QualifiedV3Publication? decision,
-        Func<SearchIdentity, CancellationToken, Task<V3PosterMaterial?>> materialize, CancellationToken ct)
+        Func<SearchIdentity, CancellationToken, Task<V3PosterMaterial?>> materialize, CancellationToken ct, bool rssArtworkOnly = false)
     {
         ct.ThrowIfCancellationRequested();
         if (decision is null || !ReferenceEquals(decision.Attempt, attempt) || !ReferenceEquals(attempt.Owner, this))
             return new("inadmissible");
 
+        rssArtworkOnly |= !decision.CanPublishIdentity;
         var (identity, type, tmdbId) = (decision.Identity, decision.Type, decision.TmdbId);
         var snapshot = attempt.CopySnapshot();
         try
@@ -156,13 +170,21 @@ public sealed partial class PosterFetchService
             // in the selected material can be persisted on the target.
             var publicationIds = decision.Donor is null ? ids : material.Details.ExternalIds;
             var bytes = material.Bytes.ToArray();
-            var extension = PosterImageWriter.Validate(bytes, ct) switch
+            string extension;
+            try
             {
-                SKEncodedImageFormat.Jpeg => ".jpg",
-                SKEncodedImageFormat.Png => ".png",
-                SKEncodedImageFormat.Webp => ".webp",
-                _ => throw new InvalidDataException("Unsupported poster format.")
-            };
+                extension = PosterImageWriter.Validate(bytes, ct) switch
+                {
+                    SKEncodedImageFormat.Jpeg => ".jpg",
+                    SKEncodedImageFormat.Png => ".png",
+                    SKEncodedImageFormat.Webp => ".webp",
+                    _ => throw new InvalidDataException("Unsupported poster format.")
+                };
+            }
+            catch (InvalidDataException)
+            {
+                return new("artwork-format-rejected");
+            }
             using var flatCache = await _releases.PosterLifecycle.EnterFlatCacheAsync(ct).ConfigureAwait(false);
             using var publication = await _releases.PosterLifecycle.EnterPublicationAsync(ct).ConfigureAwait(false);
             _releases.ValidateV3Publication(snapshot);
@@ -175,9 +197,15 @@ public sealed partial class PosterFetchService
             {
                 await WriteAtomicAsync(full, bytes, ct, validated: true).ConfigureAwait(false);
                 ct.ThrowIfCancellationRequested();
-                _releases.PublishAcceptedVideo(snapshot.Id, identity.Provider, identity.Id, tmdbId, type,
+                if (rssArtworkOnly)
+                    _releases.PublishV3RssArtwork(snapshot, file, ComputeSha256Hex(bytes), ct);
+                else
+                    _releases.PublishAcceptedVideo(snapshot.Id, identity.Provider, identity.Id, tmdbId, type,
                     material.PosterPath, file, material.Details, material.Anime,
                     externalIds: publicationIds is { HasProof: true } ? publicationIds : null,
+                    artwork: material.FanartId is { } fanartId
+                        ? new("fanart", fanartId.ToString(CultureInfo.InvariantCulture), ComputeSha256Hex(bytes))
+                        : material.GameArtworkOwner is { } parentId ? new("igdb", parentId, ComputeSha256Hex(bytes)) : null,
                     v3: new(snapshot, identity, ComputeSha256Hex(bytes), ct, decision.Donor, RepairArtwork: decision.Donor is not null));
                 committed = true;
             }
@@ -191,8 +219,8 @@ public sealed partial class PosterFetchService
             }
 
             _logger.LogInformation("Matching V3 publication releaseId={ReleaseId} identity={Identity} reason={Reason} poster={PosterFile}",
-                snapshot.Id, identity, decision.Reason, file);
-            return new("committed", file);
+                snapshot.Id, identity, rssArtworkOnly ? "rss-artwork-unconfirmed" : decision.Reason, file);
+            return new(rssArtworkOnly ? "rss-fallback" : "committed", file);
         }
         catch (ReleaseRepository.StaleMatchException)
         {
@@ -202,7 +230,7 @@ public sealed partial class PosterFetchService
             using var flatCache = await _releases.PosterLifecycle.EnterFlatCacheAsync(ct).ConfigureAwait(false);
             using var publication = await _releases.PosterLifecycle.EnterPublicationAsync(ct).ConfigureAwait(false);
             var current = _releases.GetForV3Publication(snapshot.Id);
-            if (IsV3Receipt(snapshot, current, decision) && current!.PosterFile is { } file &&
+            if (!rssArtworkOnly && IsV3Receipt(snapshot, current, decision) && current!.PosterFile is { } file &&
                 await VerifyV3ReceiptPosterAsync(file, current.PosterHash, ct).ConfigureAwait(false))
             {
                 ct.ThrowIfCancellationRequested();

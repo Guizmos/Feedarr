@@ -28,9 +28,11 @@ public sealed class PosterMatchingOrchestrator
         PosterFetchService core, long id, IsolatedMatchingEngine engine, CancellationToken ct)
     {
         if (engine == IsolatedMatchingEngine.V3)
-            return await core.ExecuteIsolatedV3Async(id, ct).ConfigureAwait(false);
+            return core.IsolatedV3Allowed
+                ? await core.ExecuteV3Async(id, ct).ConfigureAwait(false)
+                : new("isolated-v3-required");
         if (engine != IsolatedMatchingEngine.V2) throw new ArgumentOutOfRangeException(nameof(engine));
-        var result = await core.FetchPosterAsync(id, ct, logSingle: false).ConfigureAwait(false);
+        var result = await core.FetchPosterWithEngineAsync(id, ct, skipIfExists: true, engine).ConfigureAwait(false);
         return new(result.Ok ? "v2-success" : "v2-refused");
     }
 

@@ -272,3 +272,74 @@ Un [guide de lancement et de revue](../../docs/parser-v2.3-pilot20.md) décrit l
 privé préparé et ses budgets. L'[exemple de configuration sans secrets](provider-capture.example.json)
 est désactivé par défaut et ne contient que des références d'environnement.
 Aucune capture n'est lancée lors de la préparation ou de la livraison Git.
+
+## Validation continue sur corpus réel
+
+`continuous.py` pilote les runners existants sur une référence immuable. Il
+sélectionne les 250 dernières dates de publication, avec la date d’insertion en
+secours et l’ID pour départager. Il ajoute les témoins M8 et le holdout M5-E
+validé. Le groupe d’œuvre est indicatif, par catégorie, titre et année. Seules
+les entrées de matching identiques partagent un passage. Le CSV garde les
+occurrences, les éditions et les contextes de routage. La copie SQLite utilise
+l’API de sauvegarde sur une connexion source en lecture seule et vérifie
+`quick_check`. Le moteur rejoué utilise une base temporaire neuve par
+représentant, avec les associations historiques et manuelles exclues de
+l’entrée. Les déclarations RSS de la release sont conservées.
+
+Pour figer une référence et rejouer deux révisions avec le même corpus, adapter
+`BASE` à la révision précédente à comparer. Ici `BASE` désigne V3 M6-C.
+
+```sh
+ROOT="$PWD"
+AUDIT="$ROOT/tools/parser-benchmark/local/continuous"
+BASE=f1e3901139aafd724f3fb48091d8438df9f2b6b7
+mkdir -p "$AUDIT/before-src"
+git archive "$BASE" src/Feedarr.Api src/Feedarr.Api.Tests | tar -xf - -C "$AUDIT/before-src"
+
+python3 tools/parser-benchmark/continuous.py freeze \
+  --db .tmp/local-dev/data/feedarr.db --out "$AUDIT/frozen"
+
+dotnet build tools/parser-benchmark/IdentificationRunner -c Release -p:NuGetAudit=false \
+  -p:FeedarrReplaySourceRoot="$AUDIT/before-src" -o "$AUDIT/before"
+dotnet build tools/parser-benchmark/IdentificationRunner -c Release -p:NuGetAudit=false \
+  -o "$AUDIT/after"
+
+python3 tools/parser-benchmark/continuous.py compare \
+  --frozen "$AUDIT/frozen" --out "$AUDIT/replay-01" \
+  --previous-runner "$AUDIT/before/Feedarr.Api.Tests.dll" \
+  --modified-runner "$AUDIT/after/Feedarr.Api.Tests.dll" \
+  --previous-source "$AUDIT/before-src" --modified-source "$ROOT"
+```
+
+Pour une nouvelle modification, reconstruire le runner modifié puis utiliser
+un nouveau dossier de résultat et le même `--frozen`. V2 et la V3 modifiée
+sont exécutées depuis le runner modifié. La V3 précédente utilise le runner
+précédent. Compiler et rejouer en série lorsque les deux builds partagent le
+même projet. Les décisions issues des projections archivées sont rejouées à
+part. Elles n’attestent pas le comportement de la collecte ni du writer.
+
+Le rejeu réseau est fermé. `--captures` accepte des fichiers privés
+supplémentaires et peut être répété. Chaque entrée contient `key`, `status`,
+`contentType`, `bodyBase64`, `bodySha256`, `origin` et idéalement
+`capturedAtUtc`. La clé contient la méthode, l’hôte, le chemin, les paramètres
+triés sans authentification et, pour POST, l’empreinte du corps de requête.
+Les réponses différentes pour une même clé exigent deux archives de
+comparaison distinctes. Les nouveaux corps JSON du collecteur existant sont
+conservés sous leur forme intégrale et peuvent être exportés avec
+`provider_capture.py export-replay --plan … --captures … --out …`. Seules les
+requêtes identiques se recouvrent, y compris le paramètre de millésime et la
+locale. Le pilote M8 conserve aussi les octets d’affiche dans le même format.
+Une réponse absente est inventoriée dans les JSONL et rend ce parcours
+non évaluable. Les collectes complémentaires utilisent le plan, les quotas et
+le cache de l’outil de capture existant.
+
+Les annotations indépendantes peuvent être complétées via `--references`, en
+copiant le fichier `references.json` figé. `parserExpected` ne contient que les
+champs contrôlés. `provider`, `providerId` et `evidence` documentent une identité
+vérifiée. Utiliser `abstentionReviewed: true` et `abstentionVerdict`
+(`justified-abstention` ou `unjustified-abstention`) seulement après examen de
+la couverture et du motif. Le rapport, le CSV par release, les traces et la
+file de revue restent privés. Les durées de matching mesurent le processus
+séquentiel sans le montage SQLite. Les temps de parsing sont chronométrés à
+part. Les mesures des parcours arrêtés sur une archive manquante ne
+permettent pas de conclure sur leur performance à résultat complet.

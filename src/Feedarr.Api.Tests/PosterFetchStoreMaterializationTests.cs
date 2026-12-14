@@ -32,7 +32,7 @@ public sealed partial class PosterFetchStoreMaterializationTests
         using var ctx = new PosterStoreContext(ImagePayloadMode.ValidImage);
         var releaseId = ctx.CreateAutomaticMovie("The Matrix", 1999);
 
-        var result = await ctx.Posters.FetchPosterAsync(releaseId, CancellationToken.None, logSingle: false, skipIfExists: true);
+        var result = await ctx.Posters.FetchPosterWithEngineAsync(releaseId, CancellationToken.None, skipIfExists: true, IsolatedMatchingEngine.V2);
 
         Assert.True(result.Ok);
 
@@ -66,7 +66,7 @@ public sealed partial class PosterFetchStoreMaterializationTests
         var result = await ctx.Posters.FetchPosterAsync(releaseId, CancellationToken.None, logSingle: false, skipIfExists: true);
 
         Assert.False(result.Ok);
-        Assert.Equal(422, result.StatusCode);
+        Assert.Equal(409, result.StatusCode);
         Assert.Null(ctx.Releases.GetForPoster(releaseId)!.TmdbId);
 
         var release = ctx.Releases.GetForPoster(releaseId);
@@ -87,8 +87,8 @@ public sealed partial class PosterFetchStoreMaterializationTests
 
         var result = await ctx.Posters.FetchPosterAsync(releaseId, CancellationToken.None, logSingle: false, skipIfExists: true);
         Assert.False(result.Ok);
-        Assert.Contains("v2:publication:publication_error", ctx.Releases.GetForPoster(releaseId)!.PosterLastError);
-        Assert.Equal(503, result.StatusCode);
+        Assert.Equal("v3:publication:artwork-format-rejected", ctx.Releases.GetForPoster(releaseId)!.PosterLastError);
+        Assert.Equal(422, result.StatusCode);
 
         var release = ctx.Releases.GetForPoster(releaseId);
         Assert.NotNull(release);
@@ -99,7 +99,8 @@ public sealed partial class PosterFetchStoreMaterializationTests
         Assert.Null(release.PosterKey);
         using (var conn = ctx.Db.Open())
             Assert.Equal(0, conn.ExecuteScalar<int>("SELECT COUNT(*) FROM poster_store_refs WHERE release_id=@releaseId", new { releaseId }));
-        Assert.Empty(Directory.EnumerateFiles(ctx.PostersDir, "*.jpg", SearchOption.AllDirectories));
+        if (Directory.Exists(ctx.PostersDir))
+            Assert.Empty(Directory.EnumerateFiles(ctx.PostersDir, "*.jpg", SearchOption.AllDirectories));
         Assert.False(File.Exists(Path.Combine(ctx.PostersDir, "tmdb-100-w500.jpg")));
         Assert.False(File.Exists(Path.Combine(ctx.StoreDir, "tmdb-movie-100", "w500.webp")));
     }
@@ -149,7 +150,7 @@ public sealed partial class PosterFetchStoreMaterializationTests
             posterProvider: "tmdb",
             posterProviderId: "movie:999");
 
-        var result = await ctx.Posters.FetchPosterAsync(releaseId, CancellationToken.None, logSingle: false, skipIfExists: true);
+        var result = await ctx.Posters.FetchPosterWithEngineAsync(releaseId, CancellationToken.None, skipIfExists: true, IsolatedMatchingEngine.V2);
 
         Assert.True(result.Ok);
         var release = ctx.Releases.GetForPoster(releaseId);
@@ -213,7 +214,7 @@ public sealed partial class PosterFetchStoreMaterializationTests
         var result = await ctx.Posters.FetchPosterAsync(releaseId, CancellationToken.None, logSingle: false, skipIfExists: true);
 
         Assert.False(result.Ok);
-        Assert.Equal(422, result.StatusCode);
+        Assert.Equal(409, result.StatusCode);
         Assert.Null(ctx.Releases.GetForPoster(releaseId)!.TmdbId);
         var release = ctx.Releases.GetForPoster(releaseId);
         Assert.NotNull(release);
@@ -278,7 +279,7 @@ public sealed partial class PosterFetchStoreMaterializationTests
                 Releases,
                 new ActivityRepository(Db, new BadgeSignal()),
                 new TmdbClient(new HttpClient(TmdbHandler), settings, stats, activeResolver),
-                null!,
+                new Feedarr.Api.Services.Fanart.FanartClient(new HttpClient(TmdbHandler), stats, activeResolver, settings),
                 null!,
                 null!,
                 null!,

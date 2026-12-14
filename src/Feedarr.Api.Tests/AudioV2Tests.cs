@@ -99,7 +99,7 @@ public sealed class AudioV2Tests
         Assert.Equal("Around the World", before.ExtTitle);
         Assert.NotNull(before.PosterFile); Assert.Null(before.TmdbId);
         var count = searches;
-        var refreshed = await rig.Posters.FetchPosterAsync(id, default, false, skipIfExists: false);
+        var refreshed = await rig.FetchAsync(id, default, skipIfExists: false);
         Assert.True(refreshed.Ok);
         var after = rig.GetReleaseForPoster(id)!;
         Assert.Equal(before.ExtProviderId, after.ExtProviderId);

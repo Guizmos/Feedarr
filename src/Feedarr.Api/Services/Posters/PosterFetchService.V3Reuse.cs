@@ -19,8 +19,6 @@ public sealed partial class PosterFetchService
             return new("inadmissible");
 
         var snapshot = attempt.CopySnapshot();
-        using var flatCache = await _releases.PosterLifecycle.EnterFlatCacheAsync(ct).ConfigureAwait(false);
-        using var publication = await _releases.PosterLifecycle.EnterPublicationAsync(ct).ConfigureAwait(false);
         try
         {
             var donor = _releases.FindV3Reuse(snapshot, context.ExpectedMediaType);
@@ -28,6 +26,8 @@ public sealed partial class PosterFetchService
                 MatchingFamilyPolicy.Scope(context.Category, context.ExpectedMediaType), out var type, out var tmdbId))
                 return new("no-qualified-donor");
 
+            using var flatCache = await _releases.PosterLifecycle.EnterFlatCacheAsync(ct).ConfigureAwait(false);
+            using var publication = await _releases.PosterLifecycle.EnterPublicationAsync(ct).ConfigureAwait(false);
             var proof = donor.Proof;
             if (string.IsNullOrWhiteSpace(donor.PosterPath) ||
                 !await VerifyV3ReceiptPosterAsync(proof.PosterFile, proof.PosterHash, ct).ConfigureAwait(false))
@@ -36,7 +36,7 @@ public sealed partial class PosterFetchService
                 return _releases.FindV3Reuse(snapshot, context.ExpectedMediaType) == donor
                     ? new V3ReuseResult("qualified-identity-poster-unavailable", donor.Identity, donor.Id)
                       { Repair = QualifiedV3Publication.FromReuse(attempt, donor, type, tmdbId) }
-                    : new("stale");
+                    : new("no-qualified-donor");
             }
 
             ct.ThrowIfCancellationRequested();
@@ -46,13 +46,16 @@ public sealed partial class PosterFetchService
             _releases.PublishAcceptedVideo(snapshot.Id, donor.Identity.Provider, donor.Identity.Id, tmdbId, type,
                 donor.PosterPath, proof.PosterFile, donor.Details, anime, v3: new(snapshot, donor.Identity, proof.PosterHash, ct, donor));
             _logger.LogInformation("Matching V3 publication releaseId={ReleaseId} identity={Identity} reason={Reason} donor={DonorId}",
-                snapshot.Id, donor.Identity, "versioned-local-identity-reuse", donor.Id);
+                snapshot.Id, donor.Identity, donor.Historical ? "corroborated-historical-identity-reuse" : "versioned-local-identity-reuse", donor.Id);
             return new("reused", donor.Identity, donor.Id, proof.PosterFile);
         }
         catch (ReleaseRepository.StaleMatchException)
         {
             ct.ThrowIfCancellationRequested();
-            return new("stale");
+            // The donor can change while validating its file even when the target is untouched.
+            try { _releases.ValidateV3Publication(attempt.CopySnapshot()); }
+            catch (ReleaseRepository.StaleMatchException) { return new("stale"); }
+            return new("no-qualified-donor");
         }
     }
 }

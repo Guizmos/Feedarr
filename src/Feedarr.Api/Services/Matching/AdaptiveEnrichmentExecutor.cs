@@ -21,7 +21,7 @@ internal static class AdaptiveEnrichmentExecutor
         Func<EnrichmentRead, CancellationToken, Task<JsonElement?>>? read, CancellationToken ct,
         IReadOnlyList<ExactPremiereEvidence>? premieres = null, IReadOnlyList<MovieHistoryObservation>? movieHistories = null,
         IReadOnlyList<EnrichmentAttempt>? priorAttempts = null, IReadOnlySet<EnrichmentRead>? priorReads = null,
-        CandidateRankingPolicy? policy = null, RoutingQualification? routing = null)
+        CandidateRankingPolicy? policy = null, RoutingQualification? routing = null, bool includeTitleSegments = true)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(requestsUsed);
         var observations = (premieres ?? []).Where(p => VerifiedWitness(candidates, p.Identity) == p.Witness &&
@@ -49,12 +49,14 @@ internal static class AdaptiveEnrichmentExecutor
         {
             ct.ThrowIfCancellationRequested();
             var vector = new MatchingEvidenceVector();
-            vector.RecordInput(title, context, complete, routing);
+            vector.RecordInput(title, context, complete, routing, includeTitleSegments);
             var evaluations = new OfflineCandidateEvaluations(context, policy, vector);
-            var ranking = SearchCandidateRanker.RankRaw(context, candidates, policy, vector, evaluations);
             var exact = ExactIdentityPolicy.Evaluate(title, context, candidates, complete, policy, observations, histories, evaluations);
             if (conflict && exact.Outcome != ExactIdentityOutcome.PreserveExisting)
                 exact = new(ExactIdentityOutcome.Abstain, "conflicting-provider-records");
+            var ranking = SearchCandidateRanker.RankRaw(context,
+                exact.DirectVideo ? candidates.Where(row => row.Identity == exact.Identity).ToArray() : candidates,
+                policy, vector, evaluations);
             vector.RecordOutcome(ranking, exact, observations);
             var facts = vector.Read();
             var family = MatchingFamilyPolicy.Decide(title, context, ranking, exact, facts, routing, histories);

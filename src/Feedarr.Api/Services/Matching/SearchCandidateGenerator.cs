@@ -16,9 +16,10 @@ internal enum SearchCandidateOrigin
 {
     Primary,
     AmbiguousTrailingNumber,
-    IsolatedDistributionSuffix,
+    IsolatedDistributionSuffix, // Historical replay inputs.
     ProgrammeTitleHypothesis,
-    BroadcastSuffixHypothesis
+    BroadcastSuffixHypothesis,
+    DatedTitleFallback
 }
 
 /// <summary>Parsed is lexical evidence, never a provider-confirmed release year.</summary>
@@ -65,18 +66,12 @@ internal static class SearchCandidateGenerator
         var parsed = interpretation.Read(input.Category).Parsed;
         if (string.IsNullOrWhiteSpace(parsed.TitleClean)) return Array.Empty<SearchCandidate>();
         var searchYear = parsed.Year;
-        var primary = new SearchCandidate(parsed.TitleClean, searchYear,
-            searchYear.HasValue ? CandidateYearEvidence.Parsed : CandidateYearEvidence.None,
+        var yearEvidence = searchYear.HasValue ? CandidateYearEvidence.Parsed : CandidateYearEvidence.None;
+        if (input.Category == UnifiedCategory.Anime && parsed.Season.HasValue && parsed.Episode is null &&
+            searchYear.HasValue && !interpretation.HasLegacyYearDelimiter(searchYear.Value))
+            yearEvidence = CandidateYearEvidence.Hypothesis;
+        var primary = new SearchCandidate(parsed.TitleClean, searchYear, yearEvidence,
             SearchCandidateOrigin.Primary);
-
-        // An isolated uploader suffix supplies a search alternative, never a display
-        // rewrite or a reason to remove editions, DLC names or title numbers.
-        if (input.Category == UnifiedCategory.JeuWindows &&
-            Regex.IsMatch(input.RawTitle.Trim(), @"(?i)\S\s*-\s*voices38$") &&
-            Regex.Match(primary.Title, @"(?i)^(?<title>.+?)\s*-\s*voices38$") is { Success: true } distribution &&
-            distribution.Groups["title"].Value.Any(char.IsLetter))
-            return Array.AsReadOnly(new[] { primary, primary with {
-                Title = distribution.Groups["title"].Value.Trim(), Origin = SearchCandidateOrigin.IsolatedDistributionSuffix } });
 
         // Movie title-number ambiguity needs resolution evidence. Episodic TV can
         // also propose a season-year hypothesis; other media keep the primary query.

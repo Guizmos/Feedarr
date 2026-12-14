@@ -7,7 +7,7 @@ namespace Feedarr.Api.Services.Matching;
 // Bump when admission or interpretation changes affect transferable decisions.
 internal sealed record V3PublicationProof(int Version, long RootId, long SourceId, string? Guid, long? EntityId,
     string? Revision, string Scope, string Routing, SearchIdentity Identity, string Metadata, string PosterFile, string PosterHash,
-    string PosterPathHash)
+    string PosterPathHash, string? Imdb = null)
 {
     internal const int CurrentVersion = 2;
 
@@ -19,9 +19,9 @@ internal sealed record V3PublicationProof(int Version, long RootId, long SourceI
     }
 
     internal static V3PublicationProof Create(ReleaseForPoster snapshot, ReleaseForPoster published,
-        SearchIdentity identity, long rootId, string posterFile, string posterHash) =>
-        new(CurrentVersion, rootId, snapshot.SourceId, snapshot.ReleaseGuid, snapshot.EntityId, snapshot.MatchRevision,
-            ScopeOf(snapshot), RoutingOf(snapshot), identity, MetadataOf(published), posterFile, posterHash, PathOf(published));
+        SearchIdentity identity, long rootId, string posterFile, string posterHash, string? imdb = null) =>
+        new(CurrentVersion, rootId, snapshot.SourceId, snapshot.ReleaseGuid, published.EntityId, published.MatchRevision,
+            ScopeOf(snapshot), RoutingOf(snapshot), identity, MetadataOf(published), posterFile, posterHash, PathOf(published), published.EntityId is null ? imdb : null);
 
     internal static string ScopeOf(ReleaseForPoster row) => Digest(new
     {

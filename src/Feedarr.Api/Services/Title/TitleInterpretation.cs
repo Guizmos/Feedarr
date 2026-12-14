@@ -49,6 +49,7 @@ internal sealed class TitleReading(string raw, ParsedTitle parsed, Func<IReadOnl
         var segments = new List<TitleSegment>();
         Add("title", parsed.TitleClean);
         Add("edition", parsed.Edition);
+        Add("alternate_title", parsed.AlternateTitle);
         Add("episode_subject", parsed.EpisodeSubject);
         return segments.AsReadOnly();
 

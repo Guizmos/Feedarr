@@ -107,12 +107,11 @@ public sealed class TitleParserMissingPosterCorpusTests
     [InlineData("Game.Deluxe.Edition-voices38", "Game Deluxe Edition")]
     [InlineData("Game.Premium.Edition-voices38", "Game Premium Edition")]
     [InlineData("Game.DLC.Quest.Bundle-voices38", "Game DLC Quest Bundle")]
-    public void IsolatedVoicesSignatureKeepsTheExistingAlternativeAndEditions(string raw, string title)
+    public void TerminalPcSignaturePreservesEditions(string raw, string title)
     {
-        Assert.Equal(title + "-voices38", new TitleParser().Parse(raw, UnifiedCategory.JeuWindows).TitleClean);
-        var queries = SearchCandidateGenerator.Generate(new(raw, UnifiedCategory.JeuWindows));
-        Assert.Equal(title, queries[1].Title);
-        Assert.Equal(SearchCandidateOrigin.IsolatedDistributionSuffix, queries[1].Origin);
+        var parsed = new TitleParser().Parse(raw, UnifiedCategory.JeuWindows);
+        Assert.Equal(title, parsed.TitleClean);
+        Assert.Equal("voices38", parsed.ReleaseGroup);
     }
 
     [Theory]
@@ -131,9 +130,10 @@ public sealed class TitleParserMissingPosterCorpusTests
         Assert.Equal("movie", parsed.MediaType);
         Assert.Null(parsed.Season);
         var queries = SearchCandidateGenerator.Generate(new("The.Lowdown.2025.S02E05.MULTi.VFF.1080p.WEBrip.EAC3.5.1.x265-JTBC.FRENCH", UnifiedCategory.Serie));
-        Assert.Equal("The Lowdown 2025", queries[0].Title);
-        Assert.Equal("The Lowdown", queries[1].Title);
-        Assert.Equal(CandidateYearEvidence.Hypothesis, queries[1].YearEvidence);
+        Assert.Equal("The Lowdown", queries[0].Title);
+        Assert.Equal(CandidateYearEvidence.Hypothesis, queries[0].YearEvidence);
+        Assert.Equal("The Lowdown 2025", queries[1].Title);
+        Assert.Equal(SearchCandidateOrigin.DatedTitleFallback, queries[1].Origin);
         Assert.Equal("F1 2026", new TitleParser().Parse("F1.2026.PC-GOG", UnifiedCategory.JeuWindows).TitleClean);
     }
 

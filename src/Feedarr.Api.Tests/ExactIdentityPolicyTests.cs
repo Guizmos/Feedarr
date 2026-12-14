@@ -24,6 +24,40 @@ public sealed class ExactIdentityPolicyTests
         => ExactIdentityPolicy.Evaluate(new(raw), context ?? Context(), rows, complete);
 
     [Fact]
+    public void RssTmdbClaimWaivesSynopsisButDoesNotSupplyTitleYearOrScope()
+    {
+        var context = Context() with { RssEvidence = new(1, 1, null, null, null) };
+        Assert.Equal(ExactIdentityOutcome.Admissible, Exact([Movie("1")], context: context).Outcome);
+        Assert.Equal(ExactIdentityOutcome.ScoringAllowed, Exact([Movie("1", title: "Other")], context: context).Outcome);
+        Assert.Equal(ExactIdentityOutcome.Abstain, Exact([Movie("1", null)], context: context).Outcome);
+        Assert.Equal(ExactIdentityOutcome.Abstain, Exact([Movie("1", 1989)], context: context).Outcome);
+        Assert.Equal(ExactIdentityOutcome.PreserveExisting, Exact([Movie("1")],
+            context: context with { HasManualCorrection = true }).Outcome);
+
+        var series = new SearchIdentity("tmdb", SearchMediaType.Series, "1");
+        var wrongType = new ProviderSearchCandidate(series, "Alpha", 2023,
+            OfficialTitles: [new("Alpha", series, ProviderTitleKind.Original, ProviderTitleSource.SearchOriginalTitle)]);
+        Assert.Equal("exact-type-or-work-year-mismatch", Exact([wrongType], context: context).Reason);
+    }
+
+    [Fact]
+    public void RssTmdbClaimNeverResolvesAHomonymOrOverridesConflictingClaims()
+    {
+        var context = Context() with { RssEvidence = new(1, 1, null, null, null) };
+        Assert.Equal("plausible-identity-collision", Exact([Movie("1"), Movie("2")], context: context).Reason);
+        Assert.Equal("plausible-identity-collision", Exact([Movie("2", null), Movie("1")], context: context).Reason);
+        Assert.Equal(ExactIdentityOutcome.Abstain, Exact([Movie("2")], context: context).Outcome);
+        Assert.Equal("invalid-or-conflicting-scope", Exact([Movie("1")],
+            context: context with { RssEvidence = new(1, 1, null, null, null, ConflictingClaims: true) }).Reason);
+
+        var linked = Movie("1") with { KnownExternalIdentities = [new("imdb", SearchMediaType.Movie, "tt1234567")] };
+        Assert.Equal(ExactIdentityOutcome.Abstain, Exact([linked],
+            context: context with { RssEvidence = new(1, 1, null, "tt7654321", null) }).Outcome);
+        Assert.Equal(ExactIdentityOutcome.Abstain, Exact([linked],
+            context: context with { RssEvidence = new(1, null, null, "tt1234567", null) }).Outcome);
+    }
+
+    [Fact]
     public void OwnedExactTakesPriorityAndUnknownYearCanBlockAnAcceptingRanker()
     {
         const string title = "Alpha Bravo Charlie Delta Echo Foxtrot Golf Hotel India Juliett";
@@ -115,6 +149,243 @@ public sealed class ExactIdentityPolicyTests
             Context() with { EstablishedIdentity = Movie("2").Identity }
         })
             Assert.Equal(ExactIdentityOutcome.PreserveExisting, Exact([Movie("1")], false, context).Outcome);
+    }
+
+    [Fact]
+    public void VerifiedSeriesScopeSupportsTheProgrammeWithoutProvingAHypotheticalYear()
+    {
+        var id = new SearchIdentity("tmdb", SearchMediaType.Series, "1");
+        var witness = new SearchIdentity("tvmaze", SearchMediaType.Series, "2");
+        var row = new ProviderSearchCandidate(id, "Alpha", 2024, Season: 1, KnownExternalIdentities: [witness],
+            OfficialTitles: [new("Alpha", id, ProviderTitleKind.Original, ProviderTitleSource.SearchOriginalTitle)],
+            Television: new(id, true, null, CorroboratingIdentity: witness));
+        var title = new TitleInterpretation("Alpha.2023.S01.FRENCH.1080p.WEB.x264-GRP");
+        var context = new CandidateRankingContext([new("Alpha", 2023, CandidateYearEvidence.Hypothesis, SearchCandidateOrigin.Primary)],
+            UnifiedCategory.Serie, SearchMediaType.Series, Season: 1);
+        ExactIdentityDecision Evaluate(ProviderSearchCandidate[] rows, params ExactPremiereEvidence[] proofs) =>
+            ExactIdentityPolicy.Evaluate(title, context, rows, true, new(ContextualVideoDecision: true), premieres: proofs);
+
+        Assert.Equal(id, Evaluate([row]).Identity);
+        Assert.Equal(id, Evaluate([row], new ExactPremiereEvidence(id, witness, 2024)).Identity);
+        Assert.Equal(ExactIdentityOutcome.Abstain, Evaluate([row], new ExactPremiereEvidence(id, witness, 2023)).Outcome);
+        Assert.Equal(ExactIdentityOutcome.Abstain, Evaluate([row with { Season = null, Television = null }]).Outcome);
+
+        var rival = id with { Id = "3" };
+        Assert.Equal("plausible-identity-collision", Evaluate([row, new(rival, "Alpha", 2024,
+            OfficialTitles: [new("Alpha", rival, ProviderTitleKind.Original, ProviderTitleSource.SearchOriginalTitle)])]).Reason);
+        Assert.Equal(ExactIdentityOutcome.Abstain, ExactIdentityPolicy.Evaluate(title,
+            context with { RssEvidence = new(1, 3, null, null, null) }, [row], true, new(ContextualVideoDecision: true)).Outcome);
+    }
+
+    [Fact]
+    public void ParsedPrimaryMovieYearRemainsUsableWithoutATemporalObservation()
+    {
+        var title = new TitleInterpretation("Una_lucertola_con_la_pelle_di_donna_1971_multi_vff_1080p_hdlight_ac3_x264-fz");
+        var interpretation = title.Read(UnifiedCategory.Film);
+        Assert.Empty(interpretation.Temporal);
+        var query = new SearchCandidate(interpretation.Parsed.TitleClean!, 1971, CandidateYearEvidence.Parsed, SearchCandidateOrigin.Primary);
+        var context = new CandidateRankingContext([query], UnifiedCategory.Film, SearchMediaType.Movie);
+        var id = new SearchIdentity("tmdb", SearchMediaType.Movie, "1");
+        var candidate = new ProviderSearchCandidate(id, "Carole", 1971, OfficialTitles:
+            [new(query.Title, id, ProviderTitleKind.Original, ProviderTitleSource.SearchOriginalTitle)]);
+        var decision = ExactIdentityPolicy.Evaluate(title, context, [candidate], true, new(ContextualVideoDecision: true));
+        Assert.True(decision.DirectVideo);
+        Assert.Equal(id, decision.Identity);
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(null, false)]
+    public void DatedProgrammeUsesVerifiedSeasonRangeWithoutClaimingEpisodeIdentity(bool? withinSeason, bool expected)
+    {
+        var id = new SearchIdentity("tmdb", SearchMediaType.Series, "1");
+        var context = new CandidateRankingContext([new("Alpha", 2024, CandidateYearEvidence.Hypothesis, SearchCandidateOrigin.Primary)],
+            UnifiedCategory.Serie, SearchMediaType.Series, Season: 2, Episode: 4);
+        var candidate = new ProviderSearchCandidate(id, "Alpha", 2024, Season: 2, OfficialTitles:
+            [new("Alpha", id, ProviderTitleKind.Original, ProviderTitleSource.SearchOriginalTitle)],
+            Television: new(id, true, null, EpisodeWithinSeason: withinSeason));
+        var title = new TitleInterpretation("Alpha.2024.S02E04.MULTi.1080p.WEB.x264-GRP");
+        var decision = ExactIdentityPolicy.Evaluate(title, context, [candidate], true, new(ContextualVideoDecision: true));
+        Assert.Equal(expected, decision.DirectVideo);
+        Assert.Equal(expected ? id : null, decision.Identity);
+    }
+
+    [Fact]
+    public void ScopedTitleCanAdmitThroughItsAlternateYearReading()
+    {
+        var winner = new SearchIdentity("tmdb", SearchMediaType.Series, "1");
+        ProviderSearchCandidate Row(SearchIdentity owner, int year, bool? episode) => new(owner, "Alpha", year,
+            Season: 1, Episode: episode == true ? 4 : null,
+            OfficialTitles: [new("Alpha", owner, ProviderTitleKind.Original, ProviderTitleSource.SearchOriginalTitle)],
+            Television: new(owner, true, episode));
+        var context = new CandidateRankingContext([
+            new("Alpha 2023", null, CandidateYearEvidence.None, SearchCandidateOrigin.Primary),
+            new("Alpha", 2023, CandidateYearEvidence.Hypothesis, SearchCandidateOrigin.AmbiguousTrailingNumber)],
+            UnifiedCategory.Serie, SearchMediaType.Series, Season: 1, Episode: 4);
+        var decision = ExactIdentityPolicy.Evaluate(new("Alpha.2023.S01E04.VOF.2160p.WEB.x265-GRP"), context,
+            [Row(winner, 2023, true), Row(winner with { Id = "2" }, 2015, null)], true, new(ContextualVideoDecision: true));
+        Assert.True(decision.DirectVideo);
+        Assert.Equal(winner, decision.Identity);
+        Assert.Equal(1, decision.QueryIndex);
+    }
+
+    [Theory]
+    [InlineData(UnifiedCategory.Film)]
+    [InlineData(UnifiedCategory.Serie)]
+    [InlineData(UnifiedCategory.Animation)]
+    [InlineData(UnifiedCategory.Emission)]
+    [InlineData(UnifiedCategory.Spectacle)]
+    public void DirectVideoAdmissionUsesTheSamePositiveContractForLocalizedTitles(UnifiedCategory category)
+    {
+        var type = category is UnifiedCategory.Serie or UnifiedCategory.Emission ? SearchMediaType.Series : SearchMediaType.Movie;
+        var winner = new SearchIdentity("tmdb", type, "1");
+        ProviderSearchCandidate Row(SearchIdentity owner, int? year) => new(owner, "Alpha", year, OfficialTitles:
+            [new("Original", owner, ProviderTitleKind.Original, ProviderTitleSource.SearchOriginalTitle, "de"),
+             new("Alpha", owner, ProviderTitleKind.Localized, ProviderTitleSource.SearchTitle, "fr-FR"),
+             new("Alpha", owner, ProviderTitleKind.Localized, ProviderTitleSource.SearchTitle, "en-US")]);
+        var context = new CandidateRankingContext([new("Alpha", 2023, CandidateYearEvidence.Parsed, SearchCandidateOrigin.Primary)], category, type,
+            ConfirmedYear: 2023);
+        var title = new TitleInterpretation("Alpha.(2023).FRENCH.1080p.WEB.x264-GRP");
+        var policy = new CandidateRankingPolicy(ContextualVideoDecision: true);
+        var decision = ExactIdentityPolicy.Evaluate(title, context, [Row(winner, 2023), Row(winner with { Id = "2" }, null)], true, policy);
+        Assert.True(decision.DirectVideo);
+        Assert.Equal(winner, decision.Identity);
+        var collision = ExactIdentityPolicy.Evaluate(title, context, [Row(winner, 2023), Row(winner with { Id = "2" }, 2023)], true, policy);
+        Assert.Equal(ExactIdentityOutcome.Abstain, collision.Outcome);
+    }
+
+    [Theory]
+    [InlineData(2023, 2022, null, false, "1")]
+    [InlineData(2022, 1982, 1996, false, "1")]
+    [InlineData(2022, 2024, 1996, false, null)]
+    [InlineData(2023, 2023, 1996, false, null)]
+    [InlineData(2023, 1974, null, true, "1")]
+    [InlineData(2023, 1974, null, false, null)]
+    public void LocalizedOfficialFilmTitleUsesExactThenNearYear(
+        int leadYear, int rivalYear, int? thirdYear, bool supportingClaim, string? winner)
+    {
+        var lead = new SearchIdentity("tmdb", SearchMediaType.Movie, "1");
+        ProviderSearchCandidate Row(string id, int? year)
+        {
+            var owner = lead with { Id = id };
+            return new(owner, "Alpha", year, OfficialTitles:
+                [new("Original", owner, ProviderTitleKind.Original, ProviderTitleSource.SearchOriginalTitle),
+                 new("Alpha", owner, ProviderTitleKind.Localized, ProviderTitleSource.SearchTitle, "fr-FR")]);
+        }
+        ProviderSearchCandidate[] rows = [Row("1", leadYear), Row("2", rivalYear), Row("3", thirdYear)];
+        if (thirdYear is null && leadYear == 2023 && rivalYear == 2022)
+            rows = rows[..2];
+        var context = new CandidateRankingContext([new("Alpha", 2023, CandidateYearEvidence.Parsed, SearchCandidateOrigin.Primary)],
+            UnifiedCategory.Film, SearchMediaType.Movie, RssEvidence: supportingClaim ? new(1, 1, null, null, null) : null);
+        var decision = ExactIdentityPolicy.Evaluate(new("Alpha.(2023).FRENCH.1080p.WEB.x264-GRP"),
+            context, rows, true, new(ContextualVideoDecision: true));
+        Assert.Equal(winner, decision.Identity?.Id);
+        if (winner is not null && leadYear != 2023)
+            Assert.Equal("qualified-near-year-exact-identity", decision.Reason);
+        var conflict = ExactIdentityPolicy.Evaluate(new("Alpha.(2023).FRENCH.1080p.WEB.x264-GRP"),
+            context, [.. rows, Row("1", leadYear + 1)], true, new(ContextualVideoDecision: true));
+        Assert.Equal("conflicting-provider-records", conflict.Reason);
+    }
+
+    [Theory]
+    [InlineData(2022, true)]
+    [InlineData(2023, false)]
+    [InlineData(null, false)]
+    public void QualifiedMovieYearTakesPriorityOverOnlyAdjacentDatedRivals(int? rivalYear, bool accepted)
+    {
+        var winner = new SearchIdentity("tmdb", SearchMediaType.Movie, "1");
+        ProviderSearchCandidate Row(SearchIdentity id, int? year) => new(id, "Alpha", year,
+            OfficialTitles: [new("Alpha", id, ProviderTitleKind.Original, ProviderTitleSource.SearchOriginalTitle)]);
+        var context = new CandidateRankingContext([new("Alpha", 2023, CandidateYearEvidence.Parsed, SearchCandidateOrigin.Primary)],
+            UnifiedCategory.Film, SearchMediaType.Movie);
+        var decision = ExactIdentityPolicy.Evaluate(new("Alpha.(2023).FRENCH.1080p.BluRay.x264-GRP"), context,
+            [Row(winner, 2023), Row(winner with { Id = "2" }, rivalYear)],
+            true, new(ContextualVideoDecision: true));
+        Assert.Equal(accepted ? winner : null, decision.Identity);
+    }
+
+    [Theory]
+    [InlineData(2022, 1, true, true, true)]
+    [InlineData(2023, 1, true, true, false)]
+    [InlineData(null, 1, true, true, false)]
+    [InlineData(2022, 2, true, true, false)]
+    [InlineData(2022, 1, false, true, false)]
+    [InlineData(2022, 1, true, false, false)]
+    public void RssAndVerifiedSeasonDiscriminateOnlyAnObservedDifferentPremiere(
+        int? rivalYear, int claim, bool season, bool linkAgrees, bool accepted)
+    {
+        var winner = new SearchIdentity("tmdb", SearchMediaType.Series, "1");
+        var rival = winner with { Id = "2" };
+        ProviderSearchCandidate Row(SearchIdentity identity, int? year, bool? verified, string imdb) =>
+            new(identity, "Alpha", year, Season: verified == true ? 1 : null,
+                KnownExternalIdentities: [new("imdb", SearchMediaType.Series, imdb)],
+                OfficialTitles: [new("Alpha", identity, ProviderTitleKind.Original, ProviderTitleSource.SearchOriginalTitle)],
+                Television: new(identity, verified, null));
+        var context = new CandidateRankingContext([new("Alpha", 2023, CandidateYearEvidence.Hypothesis, SearchCandidateOrigin.Primary)],
+            UnifiedCategory.Serie, SearchMediaType.Series, Season: 1, RssEvidence: new(1, claim, null, "tt1234567", null));
+        var result = ExactIdentityPolicy.Evaluate(new("Alpha.2023.S01.FRENCH.1080p.WEB.x264-GRP"), context,
+            [Row(winner, 2023, season ? true : null, linkAgrees ? "tt1234567" : "tt1234568"),
+             Row(rival, rivalYear, true, "tt9876543")], true, new(ContextualVideoDecision: true));
+        Assert.Equal(accepted ? winner : null, result.Identity);
+    }
+
+    [Theory]
+    [InlineData(true, false, true)]
+    [InlineData(false, false, false)]
+    [InlineData(true, true, false)]
+    public void UndatedExactProgrammeRequiresCoverageAndNoHomonym(bool complete, bool homonym, bool accepted)
+    {
+        var winner = new SearchIdentity("tmdb", SearchMediaType.Series, "1");
+        ProviderSearchCandidate Row(SearchIdentity id) => new(id, "H", 1998,
+            OfficialTitles: [new("H", id, ProviderTitleKind.Original, ProviderTitleSource.SearchOriginalTitle)]);
+        var context = new CandidateRankingContext([new("H", null, CandidateYearEvidence.None, SearchCandidateOrigin.Primary)],
+            UnifiedCategory.Serie, SearchMediaType.Series);
+        var decision = ExactIdentityPolicy.Evaluate(new("H.iNTEGRALE.FRENCH.576p.DVDRip.x264-SLM"), context,
+            homonym ? [Row(winner), Row(winner with { Id = "2" })] : [Row(winner)], complete, new(ContextualVideoDecision: true));
+        Assert.Equal(accepted ? winner : null, decision.Identity);
+    }
+
+    [Theory]
+    [InlineData(2015, true, true, true)]
+    [InlineData(2023, true, true, false)]
+    [InlineData(2022, true, true, false)]
+    [InlineData(null, true, true, false)]
+    [InlineData(2015, false, true, false)]
+    [InlineData(2015, true, false, false)]
+    public void FirstSeasonPremiereCanDiscriminateDistantHomonymsWithoutRss(
+        int? rivalYear, bool verifiedSeason, bool complete, bool accepted)
+    {
+        var winner = new SearchIdentity("tmdb", SearchMediaType.Series, "1");
+        ProviderSearchCandidate Row(SearchIdentity id, int? year, bool? season) =>
+            new(id, "Alpha", year, Season: season == true ? 1 : null,
+                OfficialTitles: [new("Alpha", id, ProviderTitleKind.Original, ProviderTitleSource.SearchOriginalTitle)],
+                Television: new(id, season, null));
+        var context = new CandidateRankingContext([new("Alpha", 2023, CandidateYearEvidence.Hypothesis, SearchCandidateOrigin.Primary)],
+            UnifiedCategory.Serie, SearchMediaType.Series, Season: 1);
+        var result = ExactIdentityPolicy.Evaluate(new("Alpha.2023.S01.FRENCH.1080p.WEB.x264-GRP"), context,
+            [Row(winner, 2023, verifiedSeason ? true : null), Row(winner with { Id = "2" }, rivalYear, true)],
+            complete, new(ContextualVideoDecision: true));
+        Assert.Equal(accepted ? winner : null, result.Identity);
+        if (accepted) Assert.True(result.DirectVideo);
+    }
+
+    [Theory]
+    [InlineData(null, false, true)]
+    [InlineData(2023, false, false)]
+    [InlineData(2022, true, false)]
+    public void ContextualMarginRequiresEpisodeProofAndKeepsCompetitiveSeriesRivals(int? rivalYear, bool rivalEpisode, bool accepted)
+    {
+        var id = new SearchIdentity("tmdb", SearchMediaType.Series, "1");
+        ProviderSearchCandidate Row(SearchIdentity identity, int? year, bool verified) =>
+            new(identity, "Alpha", year, Season: verified ? 1 : null, Episode: verified ? 2 : null,
+                OfficialTitles: [new("Alpha", identity, ProviderTitleKind.Original, ProviderTitleSource.SearchOriginalTitle)],
+                Television: verified ? new(identity, true, true) : null);
+        var context = new CandidateRankingContext([new("Alpha", 2023, CandidateYearEvidence.Hypothesis, SearchCandidateOrigin.Primary)],
+            UnifiedCategory.Serie, SearchMediaType.Series, Season: 1, Episode: 2);
+        var result = ExactIdentityPolicy.Evaluate(new("Alpha.2023.S01E02.FRENCH.1080p.WEB.x264-GRP"), context,
+            [Row(id, 2023, true), Row(id with { Id = "2" }, rivalYear, rivalEpisode)], true, new(ContextualVideoDecision: true));
+        Assert.Equal(accepted ? id : null, result.Identity);
+        Assert.Equal(accepted ? "qualified-exact-year-discriminates" : "plausible-identity-collision", result.Reason);
     }
 
     [Fact]

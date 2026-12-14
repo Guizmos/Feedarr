@@ -118,6 +118,26 @@ public sealed class VideoSearchCollectorTests
     }
 
     [Theory]
+    [InlineData(true, true, true)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, false)]
+    public async Task ReconcilesTerminalLocaleShrinkOnlyWhenTheUnionAccountsForEveryAdvertisedIdentity(
+        bool distinctExtra, bool enabled, bool complete)
+    {
+        var result = await VideoSearchCollector.CollectYearsAsync(["A Distinct Film"], Locales, [2020],
+            (_, language, page, _, _) =>
+            {
+                var response = Page(language == "en-US" && page == 1 ? 22 : 21, page);
+                if (language == "en-US" && page == 1 && distinctExtra)
+                    response = response with { Results = response.Results.Take(19).Append(response.Results[19] with { TmdbId = 99 }).ToArray() };
+                return Task.FromResult<TmdbClient.VideoMatchingPage?>(response);
+            }, default, reconcileLocaleDrift: enabled);
+        Assert.Equal(complete, result.Complete);
+        if (complete) Assert.Equal(22, result.Observed.Select(row => row.Result.TmdbId).Distinct().Count());
+        else Assert.Equal("not_evaluable_provider_changed_during_pagination", result.FailureReason);
+    }
+
+    [Theory]
     [InlineData(-1, 1)]
     [InlineData(40, 1)]
     [InlineData(0, 2)]
@@ -128,6 +148,41 @@ public sealed class VideoSearchCollectorTests
         Assert.False(collection.Complete);
         Assert.Equal("not_evaluable_provider_coverage", collection.FailureReason);
         Assert.Empty(collection.Observed);
+    }
+
+    [Theory]
+    [InlineData(false, false, true)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    public async Task StableLocaleReconcilesOnlyAnOverlapWithinItsCoveredIdentities(
+        bool novelIdentity, bool firstLocaleAlsoOverlaps, bool complete)
+    {
+        var collection = await VideoSearchCollector.CollectAsync(["A Distinct Film"], Locales,
+            (_, locale, page, _) =>
+            {
+                var response = Page(41, page);
+                if (page == 2 && (locale == "en-US" || firstLocaleAlsoOverlaps))
+                {
+                    var rows = response.Results.ToArray();
+                    rows[0] = rows[0] with { TmdbId = 1, Title = "Localized title" };
+                    if (novelIdentity) rows[1] = rows[1] with { TmdbId = 99 };
+                    response = response with { Results = rows };
+                }
+                return Task.FromResult<TmdbClient.VideoMatchingPage?>(response);
+            }, default, reconcileLocaleDrift: true);
+
+        Assert.Equal(complete, collection.Complete);
+        if (complete)
+        {
+            Assert.Equal(41, collection.Observed.Select(row => row.Result.TmdbId).Distinct().Count());
+            Assert.Contains(collection.Observed, row => row.Result.Title == "Localized title");
+            Assert.Equal(5, collection.Counters.SearchRequests);
+        }
+        else
+        {
+            Assert.Empty(collection.Observed);
+            Assert.Equal("not_evaluable_duplicate_page_identity", collection.FailureReason);
+        }
     }
 
     [Fact]

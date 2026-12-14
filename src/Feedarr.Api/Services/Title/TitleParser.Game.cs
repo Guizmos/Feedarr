@@ -69,6 +69,32 @@ public sealed partial class TitleParser
         {
             var raw = input.Tokens;
             var boundary = FindTitleBoundaryForYear(raw, suffix, year);
+            var onlineFix = Regex.Match(raw[..boundary], @"(?i)[._+-]online[._+-]+fix[._+-]*$");
+            if (onlineFix.Success && onlineFix.Index > 0 && (year is not null || suffix.Start < raw.Length))
+                boundary = onlineFix.Index;
+            var update = Regex.Match(raw, @"(?i)[.]update[.](?:\d{4,}[.](?:[a-z]\d+|\d+))[.]*-[.]*(?:\d{4,}[.](?:[a-z]\d+|\d+))$");
+            if (update.Success && update.Index > 0)
+            {
+                boundary = Math.Min(boundary, update.Index);
+                parsed.ReleaseGroup = null;
+            }
+            var bracketedTail = Regex.Match(raw[..boundary].TrimEnd('.', '-', '_', '+'),
+                @"(?i)[.]?(?:\[(?<group>[a-z0-9]+)[.]repack\]|\((?:[a-z]{2,3}/){1,2}[a-z]{2,3}\))[.]*$");
+            if (bracketedTail.Success && bracketedTail.Index > 0 &&
+                (bracketedTail.Groups["group"].Success
+                    ? IsKnownGameSceneSignature("-" + bracketedTail.Groups["group"].Value)
+                    : bracketedTail.Value.Trim('.', '(', ')').Split('/').All(lang => RxGameLang.IsMatch(lang))))
+            {
+                boundary = bracketedTail.Index;
+                if (bracketedTail.Groups["group"].Success) parsed.ReleaseGroup ??= bracketedTail.Groups["group"].Value;
+            }
+            var prefix = Regex.Match(raw, @"^(?<group>[a-z0-9]+)-(?=[^.]+\.[^.]+)");
+            var titleStart = 0;
+            if (prefix.Success && prefix.Length < boundary && IsKnownGameSceneSignature("-" + prefix.Groups["group"].Value))
+            {
+                titleStart = prefix.Length;
+                parsed.ReleaseGroup ??= prefix.Groups["group"].Value;
+            }
             // Recover an edition even when the existing technical boundary
             // starts at the same token that contains the edition name.
             var version = RxGameVersion.Match(raw);
@@ -87,7 +113,7 @@ public sealed partial class TitleParser
                 raw = raw.Remove(recomp.Index, recomp.Length);
                 boundary -= recomp.Length;
             }
-            return FinishTitle(PrepareTitle(raw, boundary));
+            return FinishTitle(PrepareTitle(raw[titleStart..], boundary - titleStart));
         }
     }
 }

@@ -5,6 +5,7 @@ public sealed class ParsedTitle
     internal ParsedTitle Copy() => (ParsedTitle)MemberwiseClone();
 
     public string TitleClean { get; set; } = "";
+    internal string? AlternateTitle { get; set; }
     public string? Edition { get; set; }
     public string? EpisodeSubject { get; set; }
     // Only the existing broadcast-separator evidence participates in V2 query planning.

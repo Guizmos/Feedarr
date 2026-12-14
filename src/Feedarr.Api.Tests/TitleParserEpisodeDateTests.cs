@@ -1,4 +1,5 @@
 using Feedarr.Api.Models;
+using Feedarr.Api.Services.Matching;
 using Feedarr.Api.Services.Titles;
 
 namespace Feedarr.Api.Tests;
@@ -49,6 +50,8 @@ public sealed class TitleParserEpisodeDateTests
     [InlineData("Magazine.S02E03.2026-11-24.Story.FRENCH.1080p.WEB.x264-GRP", null)]
     [InlineData("Magazine.S02.2026-11-24.FRENCH.1080p.WEB.x264-GRP", null)]
     [InlineData("Magazine.S02E03.2026-11-24.1080p", null)]
+    [InlineData("Magazine.S02E03.20261124.FRENCH.1080p.WEB.x264-GRP", "2026-11-24")]
+    [InlineData("Magazine.S02E03.2026-11-24.20261125.FRENCH.1080p.WEB.x264-GRP", null)]
     public void Parse_SeriesDateRequiresAnEpisodeAndCorroboratedTechnicalSuffix(string raw, string? date)
     {
         var parsed = new TitleParser().Parse(raw, UnifiedCategory.Serie);
@@ -57,6 +60,42 @@ public sealed class TitleParserEpisodeDateTests
         Assert.Equal(date, parsed.AirDate);
         Assert.Equal(date is null ? (int?)null : 2026, parsed.BroadcastYear);
         Assert.Null(parsed.Year);
+    }
+
+    [Theory]
+    [InlineData("La.Fureur.2026.20261205.VFQ.720p.WEB.H264-CaptQC.FRENCH", "La Fureur", "2026-12-05")]
+    [InlineData("La.Fureur.2026.20261128.VFQ.WEB.720p.AAC2.0.H264-TRICK.FRENCH", "La Fureur", "2026-11-28")]
+    [InlineData("Magazine.2026.20260231.VFQ.720p.WEB.H264-GRP", "Magazine 2026 20260231", null)]
+    [InlineData("Magazine.2025.20261205.VFQ.720p.WEB.H264-GRP", "Magazine 2025 20261205", null)]
+    [InlineData("Magazine.20261205.VFQ.720p.WEB.H264-GRP", "Magazine 20261205", null)]
+    public void Parse_CompactBroadcastDateRequiresConcordantYearAndTechnicalTail(string raw, string title, string? date)
+    {
+        var parsed = new TitleParser().Parse(raw, UnifiedCategory.Emission);
+
+        Assert.Equal(title, parsed.TitleClean);
+        Assert.Equal(date, parsed.AirDate);
+        if (date is not null)
+        {
+            Assert.Equal(2026, parsed.BroadcastYear);
+            var query = Assert.Single(TelevisionSearchInput.Queries(raw));
+            Assert.Equal(title, query.Title);
+            Assert.Null(query.Year);
+        }
+    }
+
+    [Fact]
+    public void Search_DoesNotTruncateNumericSeriesTitleAtOverlappingDate()
+    {
+        const string raw = "12.12.12.2026.S01E06.AD.MULTI.VFF.2160p.WEBRip.DV.HDR10Plus.EAC3.Atmos.5.1.x265-Amen";
+        var parsed = TelevisionSearchInput.Parse(raw);
+        Assert.Equal(1, parsed.Season);
+        Assert.Equal(6, parsed.Episode);
+        Assert.Null(parsed.AirDate);
+
+        var queries = TelevisionSearchInput.Queries(raw);
+        Assert.DoesNotContain(queries, query => query.Title == "12");
+        Assert.Contains(queries, query => query.Title == "12 12 12" && query.Year == 2026 &&
+            query.YearEvidence == CandidateYearEvidence.Hypothesis);
     }
 
     [Fact]

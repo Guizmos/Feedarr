@@ -637,7 +637,17 @@ public sealed class PostersController : ControllerBase
         }
         else if (mediaType == "movie")
         {
-            var movies = await SafeSearchAsync(ProviderKind.Tmdb, innerCt => _tmdb.SearchMovieListAsync(query, null, innerCt), new List<TmdbClient.SearchResult>(), ct, MarkError);
+            var release = releaseId is > 0 ? _releases.GetForPoster(releaseId.Value) : null;
+            var year = string.Equals(query, release?.TitleClean?.Trim(), StringComparison.OrdinalIgnoreCase)
+                ? release?.Year
+                : null;
+            var movies = await SafeSearchAsync(ProviderKind.Tmdb, async innerCt =>
+            {
+                var matches = await _tmdb.SearchMovieListAsync(query, year, innerCt);
+                return year.HasValue && matches.Count == 0
+                    ? await _tmdb.SearchMovieListAsync(query, null, innerCt)
+                    : matches;
+            }, new List<TmdbClient.SearchResult>(), ct, MarkError);
             results.AddRange(movies.Select(r => new PosterSearchResult
             {
                 Provider = "tmdb",

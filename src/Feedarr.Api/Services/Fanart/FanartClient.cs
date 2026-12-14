@@ -130,6 +130,7 @@ public sealed class FanartClient
         var matchesIdentity = hasIdentity &&
             (identity.ValueKind is JsonValueKind.String or JsonValueKind.Number) &&
             identity.ToString() == id.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (hasIdentity && !matchesIdentity) return new(null, VideoPosterOutcome.InvalidResponse);
         var posterField = television ? "tvposter" : "movieposter";
         // Fanart can omit artwork types that have no images. In that case the
         // response must identify the requested work before it can prove absence.

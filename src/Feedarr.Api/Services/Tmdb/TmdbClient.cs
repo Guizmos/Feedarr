@@ -27,6 +27,7 @@ public sealed partial class TmdbClient : IDisposable
         string? PosterPath = null)
     {
         internal Feedarr.Api.Services.Matching.CorroboratedVideoIds? ExternalIds { get; init; }
+        internal string? OriginalTitle { get; init; }
     }
 
     private readonly Feedarr.Api.Services.Matching.ProviderResponseCache _matchingResponses = new();
@@ -421,7 +422,7 @@ public sealed partial class TmdbClient : IDisposable
             credits?.Writers,
             credits?.Cast,
             r.PosterPath
-        ) { ExternalIds = verifyIdentity ? Feedarr.Api.Services.Matching.CorroboratedVideoIds.From(r.ImdbId, null) : null };
+        ) { ExternalIds = verifyIdentity ? Feedarr.Api.Services.Matching.CorroboratedVideoIds.From(r.ImdbId, null) : null, OriginalTitle = r.OriginalTitle };
     }
 
     public Task<DetailsResult?> GetTvDetailsAsync(int tmdbId, CancellationToken ct)
@@ -585,6 +586,7 @@ public sealed partial class TmdbClient : IDisposable
 
     private sealed class MovieDetailsResponse
     {
+        [JsonPropertyName("original_title")] public string? OriginalTitle { get; set; }
         [JsonPropertyName("imdb_id")] public string? ImdbId { get; set; }
         [JsonPropertyName("poster_path")] public string? PosterPath { get; set; }
         [JsonPropertyName("id")] public JsonElement? Id { get; set; }

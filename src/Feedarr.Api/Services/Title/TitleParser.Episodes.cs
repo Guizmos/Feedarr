@@ -15,6 +15,22 @@ public sealed partial class TitleParser
             RxSeasonEpisode, RxAltSeasonEpisode, RxSeasonDisc, RxSeasonOnly, RxSeasonWord, RxEpisodeOnly
         };
 
+        private static readonly Regex CompactDate = new(
+            @"(?<![\p{L}\d])(?<y>19\d{2}|20\d{2})(?<m>\d{2})(?<d>\d{2})(?![\p{L}\d])", RegexOptions.Compiled);
+
+        private static readonly Regex RepeatedSeasonLabel = new(
+            @"^(?<title>.+?)\s+(?:saison|season)\s*(?<season>\d{1,2})\s*/\s*\k<title>\s*$",
+            RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        public static string TrimRepeatedSeasonLabel(string title, int? season)
+        {
+            if (season is null || !title.Contains('/')) return title;
+            var repeated = RepeatedSeasonLabel.Match(title);
+            return repeated.Success && TryInt(repeated.Groups["season"].Value) == season
+                ? repeated.Groups["title"].Value
+                : title;
+        }
+
         public static ParseInput ReadStructure(ParseInput input, ParsedTitle parsed, TechnicalSuffix suffix)
         {
             var raw = input.Tokens;
@@ -30,17 +46,39 @@ public sealed partial class TitleParser
                 UnifiedCategory.Emission => FindAirDates(raw).FirstOrDefault(),
                 UnifiedCategory.Serie when marker is not null && parsed.Episode.HasValue && suffix.Rich =>
                     FindSeriesAirDate(raw, marker, suffix),
+                UnifiedCategory.Serie when marker is null && suffix is { Source: not null, Codec: not null and not "AC3" } =>
+                    FindDocumentaryDate(raw, suffix),
                 _ => null
             };
+            if (date is { Marker.Index: 0 } && marker is not null && !parsed.Episode.HasValue &&
+                date.Marker.Index + date.Marker.Length <= marker.Index &&
+                FindYearCandidates(date.Marker.Value).LastOrDefault() is { } workYear &&
+                RxNumberedSeriesTitle.IsMatch(raw[..workYear.Index]) &&
+                QualifiesYearBeforeSeason(raw, workYear, marker, suffix))
+                date = null;
+
+            if (date is null && input.Category == UnifiedCategory.Emission &&
+                suffix is { Resolution: not null, Codec: not null and not "AC3" })
+            {
+                var compact = FindAirDates(raw, compact: true)
+                    .Where(d => d.Marker.Index + d.Marker.Length <= suffix.Start &&
+                        CompactBroadcastYear(raw, d) is { Index: > 0 } &&
+                        IsMetadataWords(raw[(d.Marker.Index + d.Marker.Length)..suffix.Start]))
+                    .Take(2).ToArray();
+                if (compact.Length == 1) date = compact[0];
+            }
             if (date is not null)
             {
                 parsed.AirDate = date.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
                 parsed.BroadcastYear = date.Date.Year;
-                // Broadcast policy keeps its legacy fallback when no work year is known.
-                if (input.Category == UnifiedCategory.Emission) parsed.Year = date.Date.Year;
+            }
+            else if (input.Category is UnifiedCategory.Serie or UnifiedCategory.Emission &&
+                marker is not null && parsed.Episode.HasValue)
+            {
+                parsed.BroadcastYear = ReadEpisodeBroadcastYear(raw, marker, suffix);
             }
 
-            return input with { EpisodeMarker = marker, BroadcastDate = date };
+            return input with { EpisodeMarker = marker, BroadcastDate = date, EpisodeBroadcastYear = date is null ? parsed.BroadcastYear : null };
         }
 
         public static string? ReadDelimitedSubject(ParseInput input, TechnicalSuffix suffix)
@@ -116,10 +154,38 @@ public sealed partial class TitleParser
                 .Select(m => m.Index).DefaultIfEmpty(marker.Index).Min();
         }
 
+        private static int? ReadEpisodeBroadcastYear(string raw, Match episode, TechnicalSuffix suffix)
+        {
+            if (suffix.Source is null || suffix.Codec is null or "AC3" ||
+                episode.Index + episode.Length >= suffix.Start) return null;
+            var tail = raw[(episode.Index + episode.Length)..suffix.Start];
+            var year = RxYear.Match(tail);
+            if (!year.Success || !IsMetadataWords(tail[..year.Index]) ||
+                !IsMetadataWords(tail[(year.Index + year.Length)..]) || IsExplicitYear(tail, year))
+                return null;
+            return TryInt(year.Value);
+        }
+
+        private static AirDateEvidence? FindDocumentaryDate(string raw, TechnicalSuffix suffix)
+        {
+            // Without an episode marker, an explicitly labelled broadcast
+            // suffix is needed to separate a calendar date from a work title.
+            var dates = FindAirDates(raw).Where(date => date.Marker.Index > 0 &&
+                date.Marker.Index + date.Marker.Length <= suffix.Start &&
+                raw[..date.Marker.Index].Any(char.IsLetter) &&
+                Regex.IsMatch(raw[(date.Marker.Index + date.Marker.Length)..suffix.Start],
+                    @"(?i)^\s+DOC\s+(?:FRENCH|VFF|VFQ|VOF|VOSTFR)\s*$"))
+                .Take(2).ToArray();
+            return dates.Length == 1 ? dates[0] : null;
+        }
+
         private static AirDateEvidence? FindSeriesAirDate(string raw, Match episode, TechnicalSuffix suffix)
         {
             var episodeEnd = episode.Index + episode.Length;
-            var dates = FindAirDates(raw).Where(date => date.Marker.Index >= episodeEnd &&
+            var candidates = FindAirDates(raw);
+            if (suffix is { Source: not null, Codec: not null and not "AC3" })
+                candidates = candidates.Concat(FindAirDates(raw, compact: true));
+            var dates = candidates.Where(date => date.Marker.Index >= episodeEnd &&
                 date.Marker.Index + date.Marker.Length <= suffix.Start).ToList();
             if (dates.Count == 0 || dates.Any(date => date.Date != dates[0].Date)) return null;
 
@@ -131,11 +197,18 @@ public sealed partial class TitleParser
             return IsMetadataWords(tail) ? last : null;
         }
 
-        public static IEnumerable<AirDateEvidence> FindAirDates(string raw)
+        public static Match? CompactBroadcastYear(string raw, AirDateEvidence date)
+        {
+            if (date.Marker.Length != 8 || !date.Marker.Value.All(char.IsDigit)) return null;
+            var year = Regex.Match(raw[..date.Marker.Index], @"\b(?:19|20)\d{2}(?=[ ._-]+$)");
+            return year.Success && year.Value == date.Marker.Groups["y"].Value ? year : null;
+        }
+
+        public static IEnumerable<AirDateEvidence> FindAirDates(string raw, bool compact = false)
         {
             // Keep the existing DMY preference for broadcast releases. Invalid
             // calendar values do not hide a later match in either notation.
-            foreach (var pattern in new[] { RxAirDateDmy, RxAirDateYmd })
+            foreach (var pattern in compact ? new[] { CompactDate } : new[] { RxAirDateDmy, RxAirDateYmd })
                 foreach (Match match in pattern.Matches(raw))
                 {
                     var value = $"{match.Groups["y"].Value}-{match.Groups["m"].Value.PadLeft(2, '0')}-{match.Groups["d"].Value.PadLeft(2, '0')}";

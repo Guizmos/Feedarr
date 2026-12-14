@@ -15,6 +15,7 @@ internal sealed class MatchingAttemptDiagnostics : IDisposable
     private readonly SortedSet<string> _providers = new(StringComparer.Ordinal);
     private readonly List<object> _coverage = new();
     private int _transportRequests;
+    private IsolatedMatchingEngine? _engine;
     internal int TransportRequests => Volatile.Read(ref _transportRequests);
     internal long ReleaseId { get; }
     internal DateTimeOffset StartedAtUtc { get; } = DateTimeOffset.UtcNow;
@@ -28,6 +29,15 @@ internal sealed class MatchingAttemptDiagnostics : IDisposable
     internal void ProviderCalled(string provider) { Interlocked.Increment(ref _transportRequests); lock (_gate) _providers.Add(provider); }
     internal string Providers { get { lock (_gate) return _providers.Count == 0 ? "none" : string.Join('+', _providers); } }
     internal string Coverage { get { lock (_gate) return _coverage.Count == 0 ? "not_started_or_not_recorded" : JsonSerializer.Serialize(_coverage); } }
+    internal void SetEngine(IsolatedMatchingEngine engine)
+    {
+        lock (_gate)
+        {
+            if (_engine == engine) return;
+            _engine = engine;
+            _coverage.Add(new { Engine = engine.ToString() });
+        }
+    }
     internal void SetOutcome(string stage, string reason) { Stage = stage; Reason = reason; }
     internal void SetStrategy(string strategy) => Strategy = strategy;
     internal void Response(string provider, string source)

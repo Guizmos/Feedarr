@@ -1,0 +1,110 @@
+{
+  "witness": {
+    "releaseId": 135504,
+    "raw": "H.iNTEGRALE.FRENCH.576p.DVDRip.x264-SLM",
+    "titleClean": "H",
+    "mediaType": "Series",
+    "year": null,
+    "expectedWork": {
+      "title": "H",
+      "year": 1998
+    },
+    "observedFailure": "v2:collection:coverage_insufficient:not_evaluable_search_budget",
+    "posterAttemptLocal": "2026-12-11T14:15:36+01:00",
+    "providerCapture": null,
+    "manualSearchObservation": "One visible exact title among approximate results, reported by user."
+  },
+  "fixtureNotes": "Controlled candidate pools for the M8-C4 decision contract. IDs are synthetic. Complete is an explicit test assumption, not measured provider coverage.",
+  "targetDecisions": {
+    "exact-unique": "admit",
+    "duplicate-same-id": "admit",
+    "exact-homonym-same-year": "abstain",
+    "exact-homonym-different-year": "abstain",
+    "exact-homonym-unknown-year": "abstain",
+    "exact-other-type": "admit",
+    "incomplete": "abstain",
+    "conflicting-same-id": "abstain"
+  },
+  "exactComparison": [
+    {
+      "id": "exact-unique",
+      "raw": "H.iNTEGRALE.FRENCH.576p.DVDRip.x264-SLM",
+      "context": {"queries": [{"title": "H", "year": null, "yearEvidence": "None", "origin": "Primary"}], "category": "Serie", "expectedMediaType": "Series"},
+      "complete": true,
+      "candidates": [
+        {"identity": {"provider": "tmdb", "mediaType": "Series", "id": "910000001"}, "title": "H", "year": 1998, "officialTitles": [{"title": "H", "identity": {"provider": "tmdb", "mediaType": "Series", "id": "910000001"}, "kind": "Original", "source": "SearchOriginalTitle"}]},
+        {"identity": {"provider": "tmdb", "mediaType": "Series", "id": "910000003"}, "title": "H Club", "year": 2022, "officialTitles": [{"title": "H Club", "identity": {"provider": "tmdb", "mediaType": "Series", "id": "910000003"}, "kind": "Original", "source": "SearchOriginalTitle"}]}
+      ]
+    },
+    {
+      "id": "duplicate-same-id",
+      "raw": "H.iNTEGRALE.FRENCH.576p.DVDRip.x264-SLM",
+      "context": {"queries": [{"title": "H", "year": null, "yearEvidence": "None", "origin": "Primary"}], "category": "Serie", "expectedMediaType": "Series"},
+      "complete": true,
+      "candidates": [
+        {"identity": {"provider": "tmdb", "mediaType": "Series", "id": "910000001"}, "title": "H", "year": 1998, "officialTitles": [{"title": "H", "identity": {"provider": "tmdb", "mediaType": "Series", "id": "910000001"}, "kind": "Original", "source": "SearchOriginalTitle"}]},
+        {"identity": {"provider": "tmdb", "mediaType": "Series", "id": "910000001"}, "title": "H", "year": 1998, "officialTitles": [{"title": "H", "identity": {"provider": "tmdb", "mediaType": "Series", "id": "910000001"}, "kind": "Original", "source": "SearchOriginalTitle"}]},
+        {"identity": {"provider": "tmdb", "mediaType": "Series", "id": "910000003"}, "title": "H Club", "year": 2022, "officialTitles": [{"title": "H Club", "identity": {"provider": "tmdb", "mediaType": "Series", "id": "910000003"}, "kind": "Original", "source": "SearchOriginalTitle"}]}
+      ]
+    },
+    {
+      "id": "exact-homonym-same-year",
+      "raw": "H.iNTEGRALE.FRENCH.576p.DVDRip.x264-SLM",
+      "context": {"queries": [{"title": "H", "year": null, "yearEvidence": "None", "origin": "Primary"}], "category": "Serie", "expectedMediaType": "Series"},
+      "complete": true,
+      "candidates": [
+        {"identity": {"provider": "tmdb", "mediaType": "Series", "id": "910000001"}, "title": "H", "year": 1998, "officialTitles": [{"title": "H", "identity": {"provider": "tmdb", "mediaType": "Series", "id": "910000001"}, "kind": "Original", "source": "SearchOriginalTitle"}]},
+        {"identity": {"provider": "tmdb", "mediaType": "Series", "id": "910000002"}, "title": "H", "year": 1998, "officialTitles": [{"title": "H", "identity": {"provider": "tmdb", "mediaType": "Series", "id": "910000002"}, "kind": "Original", "source": "SearchOriginalTitle"}]}
+      ]
+    },
+    {
+      "id": "exact-homonym-different-year",
+      "raw": "H.iNTEGRALE.FRENCH.576p.DVDRip.x264-SLM",
+      "context": {"queries": [{"title": "H", "year": null, "yearEvidence": "None", "origin": "Primary"}], "category": "Serie", "expectedMediaType": "Series"},
+      "complete": true,
+      "candidates": [
+        {"identity": {"provider": "tmdb", "mediaType": "Series", "id": "910000001"}, "title": "H", "year": 1998, "officialTitles": [{"title": "H", "identity": {"provider": "tmdb", "mediaType": "Series", "id": "910000001"}, "kind": "Original", "source": "SearchOriginalTitle"}]},
+        {"identity": {"provider": "tmdb", "mediaType": "Series", "id": "910000002"}, "title": "H", "year": 2023, "officialTitles": [{"title": "H", "identity": {"provider": "tmdb", "mediaType": "Series", "id": "910000002"}, "kind": "Original", "source": "SearchOriginalTitle"}]}
+      ]
+    },
+    {
+      "id": "exact-homonym-unknown-year",
+      "raw": "H.iNTEGRALE.FRENCH.576p.DVDRip.x264-SLM",
+      "context": {"queries": [{"title": "H", "year": null, "yearEvidence": "None", "origin": "Primary"}], "category": "Serie", "expectedMediaType": "Series"},
+      "complete": true,
+      "candidates": [
+        {"identity": {"provider": "tmdb", "mediaType": "Series", "id": "910000001"}, "title": "H", "year": 1998, "officialTitles": [{"title": "H", "identity": {"provider": "tmdb", "mediaType": "Series", "id": "910000001"}, "kind": "Original", "source": "SearchOriginalTitle"}]},
+        {"identity": {"provider": "tmdb", "mediaType": "Series", "id": "910000002"}, "title": "H", "year": null, "officialTitles": [{"title": "H", "identity": {"provider": "tmdb", "mediaType": "Series", "id": "910000002"}, "kind": "Original", "source": "SearchOriginalTitle"}]}
+      ]
+    },
+    {
+      "id": "exact-other-type",
+      "raw": "H.iNTEGRALE.FRENCH.576p.DVDRip.x264-SLM",
+      "context": {"queries": [{"title": "H", "year": null, "yearEvidence": "None", "origin": "Primary"}], "category": "Serie", "expectedMediaType": "Series"},
+      "complete": true,
+      "candidates": [
+        {"identity": {"provider": "tmdb", "mediaType": "Series", "id": "910000001"}, "title": "H", "year": 1998, "officialTitles": [{"title": "H", "identity": {"provider": "tmdb", "mediaType": "Series", "id": "910000001"}, "kind": "Original", "source": "SearchOriginalTitle"}]},
+        {"identity": {"provider": "tmdb", "mediaType": "Movie", "id": "910000002"}, "title": "H", "year": 2023, "officialTitles": [{"title": "H", "identity": {"provider": "tmdb", "mediaType": "Movie", "id": "910000002"}, "kind": "Original", "source": "SearchOriginalTitle"}]}
+      ]
+    },
+    {
+      "id": "incomplete",
+      "raw": "H.iNTEGRALE.FRENCH.576p.DVDRip.x264-SLM",
+      "context": {"queries": [{"title": "H", "year": null, "yearEvidence": "None", "origin": "Primary"}], "category": "Serie", "expectedMediaType": "Series"},
+      "complete": false,
+      "candidates": [
+        {"identity": {"provider": "tmdb", "mediaType": "Series", "id": "910000001"}, "title": "H", "year": 1998, "officialTitles": [{"title": "H", "identity": {"provider": "tmdb", "mediaType": "Series", "id": "910000001"}, "kind": "Original", "source": "SearchOriginalTitle"}]}
+      ]
+    },
+    {
+      "id": "conflicting-same-id",
+      "raw": "H.iNTEGRALE.FRENCH.576p.DVDRip.x264-SLM",
+      "context": {"queries": [{"title": "H", "year": null, "yearEvidence": "None", "origin": "Primary"}], "category": "Serie", "expectedMediaType": "Series"},
+      "complete": true,
+      "candidates": [
+        {"identity": {"provider": "tmdb", "mediaType": "Series", "id": "910000001"}, "title": "H", "year": 1998, "officialTitles": [{"title": "H", "identity": {"provider": "tmdb", "mediaType": "Series", "id": "910000001"}, "kind": "Original", "source": "SearchOriginalTitle"}]},
+        {"identity": {"provider": "tmdb", "mediaType": "Series", "id": "910000001"}, "title": "H", "year": 2023, "officialTitles": [{"title": "H", "identity": {"provider": "tmdb", "mediaType": "Series", "id": "910000001"}, "kind": "Original", "source": "SearchOriginalTitle"}]}
+      ]
+    }
+  ]
+}

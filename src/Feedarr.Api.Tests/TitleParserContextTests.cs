@@ -47,8 +47,8 @@ public sealed class TitleParserContextTests
     [InlineData("The.Origin.PC-GOG", UnifiedCategory.JeuWindows, "The Origin", null, null, null, "game")]
     [InlineData("The.Collection.v1.2.PC-GOG", UnifiedCategory.JeuWindows, "The Collection", null, null, null, "game")]
     [InlineData("Game.(2024).Deluxe.Edition.v1.0.PC-GOG", UnifiedCategory.JeuWindows, "Game", 2024, null, null, "game")]
-    [InlineData("Le.French.Show.2026.11.10.1080p.HDTV", UnifiedCategory.Emission, "Le French Show", 2026, null, null, "series")]
-    [InlineData("L.English.Show.10.11.2026.1080p", UnifiedCategory.Emission, "L English Show", 2026, null, null, "series")]
+    [InlineData("Le.French.Show.2026.11.10.1080p.HDTV", UnifiedCategory.Emission, "Le French Show", null, null, null, "series")]
+    [InlineData("L.English.Show.10.11.2026.1080p", UnifiedCategory.Emission, "L English Show", null, null, null, "series")]
     [InlineData("L.English.Spectacle.(2024).1080p", UnifiedCategory.Spectacle, "L English Spectacle", 2024, null, null, "movie")]
     [InlineData("French.Story.(2023).1080p", UnifiedCategory.Animation, "French Story", 2023, null, null, "movie")]
     [InlineData("[SubsPlease].Blue.Lock.S02E01.1080p", UnifiedCategory.Anime, "Blue Lock", null, 2, 1, "anime")]
@@ -117,7 +117,7 @@ public sealed class TitleParserContextTests
     {
         var parsed = new TitleParser().Parse(raw, UnifiedCategory.Emission);
         Assert.Equal("Le French Show", parsed.TitleClean);
-        Assert.Equal(2026, parsed.Year); Assert.Equal(airDate, parsed.AirDate);
+        Assert.Null(parsed.Year); Assert.Equal(2026, parsed.BroadcastYear); Assert.Equal(airDate, parsed.AirDate);
         Assert.Null(parsed.Season); Assert.Null(parsed.Episode);
     }
 
@@ -128,7 +128,8 @@ public sealed class TitleParserContextTests
     {
         var parsed = new TitleParser().Parse(raw, UnifiedCategory.Emission);
         Assert.Equal("2026-11-14", parsed.AirDate);
-        Assert.Equal(2026, parsed.Year);
+        Assert.Null(parsed.Year);
+        Assert.Equal(2026, parsed.BroadcastYear);
         Assert.Equal(14, parsed.Season);
         Assert.Equal(45, parsed.Episode);
     }

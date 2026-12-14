@@ -81,7 +81,7 @@ public sealed class VideoPosterAvailabilityTests
         Assert.Equal("tvmaze", before.ExtProvider);
         noImage = true;
 
-        var result = await rig.Posters.FetchPosterAsync(id, default, false, skipIfExists: false);
+        var result = await rig.FetchAsync(id, default, skipIfExists: false);
         Assert.False(result.Ok);
         Assert.Equal("local_poster_available", JsonSerializer.SerializeToElement(result.Body).GetProperty("reason").GetString());
         var after = rig.GetReleaseForPoster(id)!;

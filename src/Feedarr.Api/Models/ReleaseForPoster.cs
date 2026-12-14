@@ -14,6 +14,7 @@ public sealed class ReleaseForPoster
     internal string? PublicationRawJson { get; set; }
     internal string? PublicationRawMediaType { get; set; }
     internal bool PublicationOwnsFlatReference { get; set; }
+    internal string? PublicationSiblingIds { get; set; }
     internal bool PublicationSourceEnabled { get; set; }
     internal string? PublicationProof { get; set; }
     internal string? PublicationEntityImdbId { get; set; }

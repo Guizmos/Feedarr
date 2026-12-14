@@ -81,7 +81,7 @@ public sealed class SharedVideoPublicationTests(ITestOutputHelper output)
             return Task.FromResult<HttpResponseMessage?>(null);
         });
         var id=Movie(rig); Assert.True((await rig.FetchAsync(id)).Ok); var before=rig.GetReleaseForPoster(id)!;
-        var result=await rig.Posters.FetchPosterAsync(id,default,false,skipIfExists:false);
+        var result=await rig.FetchAsync(id, default, skipIfExists: false);
         Assert.True(result.Ok); Assert.Equal(2,downloads); Assert.Equal(4,details);
         Assert.NotEqual(before.PosterFile,rig.GetReleaseForPoster(id)!.PosterFile);
         Assert.Equal(before.TmdbId,rig.GetReleaseForPoster(id)!.TmdbId);
@@ -130,7 +130,7 @@ public sealed class SharedVideoPublicationTests(ITestOutputHelper output)
         Assert.True((await rig.FetchAsync(id)).Ok);
         var matching=rig.TvmazeMatchingRequests;
         var before=rig.GetReleaseForPoster(id)!;
-        Assert.True((await rig.Posters.FetchPosterAsync(id,default,false,skipIfExists:false)).Ok);
+        Assert.True((await rig.FetchAsync(id, default, skipIfExists: false)).Ok);
         Assert.Equal(matching+1,rig.TvmazeMatchingRequests);
         Assert.Equal(2,rig.TvmazeImageRequests);
         Assert.Equal(before.ExtProviderId,rig.GetReleaseForPoster(id)!.ExtProviderId);

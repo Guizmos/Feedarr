@@ -14,6 +14,7 @@ internal sealed record ExactIdentityDecision(ExactIdentityOutcome Outcome, strin
     [JsonIgnore]
     internal HomonymResolution? Homonyms { get; init; }
     internal int? QueryIndex { get; init; }
+    internal bool DirectVideo { get; init; }
 
     internal SearchCandidate? RetainedQuery(CandidateRankingContext context, SearchIdentity? identity,
         RankedSearchCandidate? ranked)
@@ -46,10 +47,11 @@ internal static class ExactIdentityPolicy
             context.RssEvidence is { ConflictingClaims: true })
             return new(ExactIdentityOutcome.Abstain, "invalid-or-conflicting-scope");
 
-        var temporal = title.Read(context.Category).Temporal;
+        var reading = title.Read(context.Category);
+        var temporal = reading.Temporal;
         if (temporal.Any(o => o.Uncertainty.HasFlag(TemporalUncertainty.ConflictingEvidence)))
             return new(ExactIdentityOutcome.Abstain, "conflicting-work-years");
-        var parsedYear = SingleWorkYear(temporal);
+        var parsedYear = WorkYear(temporal, context);
         var workYear = context.ConfirmedYear ?? parsedYear;
         if (context.ConfirmedYear is { } confirmed && parsedYear is { } parsed && parsed != confirmed)
             return new(ExactIdentityOutcome.Abstain, "conflicting-work-years");
@@ -108,7 +110,7 @@ internal static class ExactIdentityPolicy
 
             rivals.Add(identity);
             var originalYear = HomonymPolicy.MovieOriginalYear(identity, movieHistories);
-            var admittedQuery = matches.Where(hit => (!workYear.HasValue || !originalYear.HasValue || originalYear == workYear) && Admissible(hit.Row, hit.Query, context, temporal, workYear, Assess(hit.Row, hit.Query, hit.Index), premieres ?? []) &&
+            var admittedQuery = matches.Where(hit => (!workYear.HasValue || !originalYear.HasValue || originalYear == workYear) && Admissible(hit.Row, hit.Query, context, temporal, workYear, policy, Assess(hit.Row, hit.Query, hit.Index), premieres ?? []) &&
                 group.All(row => !Assess(row, hit.Query, hit.Index).Contradictions.Any(veto => veto.IsStrong && veto.Code is not
                         ("title-similarity-insufficient" or "title-number-mismatch" or "title-numeric-punctuation-mismatch"))))
                 .Select(hit => (int?)hit.Index).FirstOrDefault();
@@ -117,23 +119,156 @@ internal static class ExactIdentityPolicy
         }
 
         if (!exactFound) return new(ExactIdentityOutcome.ScoringAllowed, "no-official-exact-title");
-        var homonyms = HomonymPolicy.Compare(context, temporal, workYear, compared, premieres ?? [], movieHistories);
+        var releaseAlias = movieHistories?.Any(h => h.TitlesChecked) == true
+            ? MovieTitleCandidates.ReleaseAlias(title, context.Category) : null;
+        var queryYears = context.ExpectedMediaType == SearchMediaType.Series
+            ? context.Queries.Where(q => q.Origin is SearchCandidateOrigin.Primary or SearchCandidateOrigin.AmbiguousTrailingNumber)
+                .Select(q => q.Year).OfType<int>().Distinct().ToArray() : [];
+        var priorityYear = workYear ?? (queryYears is [var proposed] && context.Queries.All(q => q.Year is null || q.Year == proposed)
+            ? proposed : (int?)null);
+        if (policy.ContextualVideoDecision && priorityYear is { } target && context.AirDate is null && releaseAlias is null &&
+            context.ExpectedMediaType is SearchMediaType.Movie or SearchMediaType.Series &&
+            (context.ExpectedMediaType != SearchMediaType.Movie ||
+                !temporal.Any(o => o.Interpretations.Any(i => i.Role is
+                    TemporalRole.LocalReleaseYear or TemporalRole.ReissueYear or TemporalRole.EditionYear))))
+        {
+            var exact = compared.Where(r => r.OwnsTitle && r.Rows.Any(row => row.Year == target)).ToArray();
+            var tolerance = context.ConfirmedYear.HasValue ? policy.ConfirmedYearTolerance : policy.ParsedYearTolerance;
+            var near = exact.Length == 0;
+            var window = near ? compared.Where(r => r.OwnsTitle && r.Rows.Any(row => row.Year is { } observed &&
+                Math.Abs(observed - target) <= tolerance)).ToArray() : exact;
+            if (window is [{ Admissible: true } match] &&
+                match.Rows.All(row => row.Year is { } observed && Math.Abs(observed - target) <= (near ? tolerance : 0)))
+            {
+                var query = context.Queries[candidates[match.Identity]];
+                var titles = match.Rows.SelectMany(OfficialCompoundTitle.Verified)
+                    .Where(t => t.Kind != ProviderTitleKind.Alternative && SameTitle(query.Title, t.Title)).ToArray();
+                var corroborated = match.Rows.Any(row => context.RssEvidence?.Supports(row) == true ||
+                    row.Identity.Provider == "tmdb" &&
+                    context.RssEvidence?.TmdbId?.ToString(CultureInfo.InvariantCulture) == row.Identity.Id ||
+                    row.Television?.SeasonExists == true || row.Television?.CorroboratingIdentity is not null) ||
+                    titles.Where(t => t.Kind == ProviderTitleKind.Localized).Select(t => t.Language)
+                        .OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).Skip(1).Any();
+                if (titles.Length > 0 && !compared.Where(r => !r.OwnsTitle).Any(r => SharedLink(r.Rows, r.Identity, externalOwners)) &&
+                    compared.Where(r => r.Identity != match.Identity && !r.ExcludedByWorkYear).All(r =>
+                    HomonymPolicy.MovieOriginalYear(r.Identity, movieHistories) != target &&
+                    premieres?.Any(observation => observation.Identity == r.Identity && observation.Year == target) != true &&
+                    r.Rows.All(row => row.Television?.SeasonExists == false ||
+                        context.Episode.HasValue && row.Television?.EpisodeExists == false ||
+                        !r.OwnsTitle && row.Television?.EpisodeExists != true ||
+                        row.Year is { } observed && Math.Abs(observed - target) >
+                            (near || workYear is null && row.Television?.SeasonExists == true ? tolerance : 0) ||
+                        !near && corroborated && row.Year is null &&
+                            row.Television?.SeasonExists != true && row.Television?.EpisodeExists != true)))
+                    return new(ExactIdentityOutcome.Admissible, near
+                        ? "qualified-near-year-exact-identity" : "qualified-exact-year-discriminates",
+                        match.Identity, rivals.AsReadOnly()) { QueryIndex = candidates[match.Identity], DirectVideo = true };
+            }
+        }
+        if (policy.ContextualVideoDecision && context is { ExpectedMediaType: SearchMediaType.Series,
+                Season: > 0, AirDate: null } && context.Queries[0] is { } primary &&
+            PreferredProgrammeIdentity(primary, pool, reading.Parsed.AlternateTitle) is { } programme && candidates.TryGetValue(programme, out var programmeIndex) &&
+            compared.Single(r => r.Identity == programme).Rows.Any(row => row.Television?.SeasonExists == true &&
+                (context.Episode is null || row.Television.EpisodeWithinSeason == true)) &&
+            !compared.Where(r => r.Identity != programme).Any(r => SharedLink(r.Rows, r.Identity, externalOwners)))
+            return new(ExactIdentityOutcome.Admissible, "qualified-parent-programme", programme, rivals.AsReadOnly())
+                { QueryIndex = programmeIndex, DirectVideo = true };
+
+        var corroboratingAlias = policy.ContextualVideoDecision && context.ExpectedMediaType == SearchMediaType.Series &&
+            reading.Parsed.AlternateTitle is { } alternate ? TitleNormalizer.NormalizeTitleStrict(alternate) : releaseAlias;
+        var homonyms = HomonymPolicy.Compare(context, temporal, workYear, compared, premieres ?? [], movieHistories, corroboratingAlias);
         if (rivals.Count > 1)
         {
             if (homonyms is { Outcome: HomonymOutcome.Discriminated, Preferred: { } winner })
                 return new(ExactIdentityOutcome.Admissible, "homonym-discriminated-by-established-evidence",
                     winner, rivals.AsReadOnly()) { Homonyms = homonyms, QueryIndex = candidates[winner] };
+            if (policy.ContextualVideoDecision && context.ExpectedMediaType == SearchMediaType.Series &&
+                context.Season.HasValue && !workYear.HasValue && candidates.Count == 1 && candidates.Single() is var candidate &&
+                context.Queries[candidate.Value].YearEvidence == CandidateYearEvidence.Hypothesis &&
+                homonyms?.Identities.All(r => r.Reason != "shared-identity-claim") == true)
+            {
+                var proposedYear = context.Queries[candidate.Value].Year;
+                var rss = context.RssEvidence;
+                var datedRss = candidate.Key.Provider == "tmdb" && rss is { TmdbId: > 0 } &&
+                    rss.TmdbId.Value.ToString(System.Globalization.CultureInfo.InvariantCulture) == candidate.Key.Id &&
+                    compared.Single(r => r.Identity == candidate.Key).Rows.Any(row => row.Year == proposedYear &&
+                        (rss.ImdbId is null || (row.KnownExternalIdentities ?? []).Any(link =>
+                            link.Provider == "imdb" && link.Id == rss.ImdbId && link.MediaType == row.Identity.MediaType)));
+                var rivalsOutsideYear = compared.Where(r => r.Identity != candidate.Key && !r.ExcludedByWorkYear).All(r =>
+                    premieres?.Any(observation => observation.Identity == r.Identity && observation.Year == proposedYear) != true &&
+                    (r.OwnsTitle ? r.Rows.All(row => row.Television?.SeasonExists == false ||
+                        context.Episode.HasValue && row.Television?.EpisodeExists == false ||
+                        row.Year.HasValue && row.Year != proposedYear) :
+                        r.Rows.All(row => row.Television?.EpisodeExists != true)));
+                if (datedRss && rivalsOutsideYear)
+                    return new(ExactIdentityOutcome.Admissible, "rss-and-scoped-premiere-discriminate", candidate.Key,
+                        rivals.AsReadOnly()) { Homonyms = homonyms, QueryIndex = candidate.Value };
+
+                if (context.Episode.HasValue)
+                {
+                    var rank = SearchCandidateRanker.RankRaw(context, pool, policy, evaluations: evaluations);
+                    if (rank.SelectedIdentity == candidate.Key &&
+                        rank.Candidates.First().PositiveReasons.Contains("verified-tv-structure") &&
+                        compared.Where(r => r.Identity != candidate.Key && !r.ExcludedByWorkYear).All(r =>
+                            r.Rows.All(row => row.Television?.EpisodeExists != true &&
+                                (!row.Year.HasValue || row.Year != proposedYear &&
+                                    !pool.Any(selected => selected.Identity == candidate.Key && selected.Year == row.Year)))))
+                        return new(ExactIdentityOutcome.Admissible, "hypothetical-year-contextual-margin", candidate.Key,
+                            rivals.AsReadOnly()) { Homonyms = homonyms, QueryIndex = candidate.Value };
+                }
+            }
             return new(ExactIdentityOutcome.Abstain, "plausible-identity-collision", Contenders: rivals.AsReadOnly()) { Homonyms = homonyms };
         }
         if (candidates.Count == 1)
         {
             var (winner, index) = candidates.Single();
-            return new(ExactIdentityOutcome.Admissible, "unique-supported-exact-identity",
+            var requestedYear = workYear ?? context.Queries[index].Year;
+            var near = requestedYear.HasValue && compared.Single(r => r.Identity == winner).Rows.All(r =>
+                r.Year is { } observed && Math.Abs(observed - requestedYear.Value) is > 0 &&
+                Math.Abs(observed - requestedYear.Value) <= policy.ParsedYearTolerance);
+            return new(ExactIdentityOutcome.Admissible, near && policy.ContextualVideoDecision && winner.MediaType is
+                SearchMediaType.Movie or SearchMediaType.Series ? "qualified-near-year-exact-identity" : "unique-supported-exact-identity",
                 winner, rivals.AsReadOnly()) { Homonyms = homonyms, QueryIndex = index };
         }
         return new(ExactIdentityOutcome.Abstain, rivals.Count == 0 ? "exact-type-or-work-year-mismatch" :
             "exact-evidence-unresolved-or-contradicted", Contenders: rivals.AsReadOnly()) { Homonyms = homonyms };
     }
+
+    internal static SearchIdentity? PreferredProgrammeIdentity(SearchCandidate query,
+        IReadOnlyList<ProviderSearchCandidate> rows, string? alternateTitle = null)
+    {
+        var exact = rows.Where(row => row.Identity is { Provider: "tmdb", MediaType: SearchMediaType.Series } &&
+            OfficialExact(query.Title, row)).ToArray();
+        if (query.Year is { } year)
+        {
+            var dated = exact.Where(row => row.Year == year).Select(row => row.Identity).Distinct().ToArray();
+            return dated is [var match] && exact.All(row => row.Identity == match ||
+                row.Year is { } rival && Math.Abs(rival - year) >
+                    (query.YearEvidence == CandidateYearEvidence.Hypothesis ? new CandidateRankingPolicy().ParsedYearTolerance : 0))
+                ? match : null;
+        }
+        if (query.Title.Count(char.IsLetter) < 3) return null;
+        if (!string.IsNullOrWhiteSpace(alternateTitle) && !SameTitle(query.Title, alternateTitle))
+        {
+            var bilingual = exact.Where(row => row.Year.HasValue && OfficialExact(alternateTitle, row))
+                .Select(row => row.Identity).Distinct().ToArray();
+            if (bilingual is [var match] && !exact.Any(rival => rival.Identity != match &&
+                rival.Year.HasValue && exact.Any(owner => owner.Identity == match && owner.Year == rival.Year)))
+                return match;
+        }
+        var original = exact.Where(row => OfficialCompoundTitle.Verified(row).Any(t =>
+            t.Kind == ProviderTitleKind.Original && SameTitle(query.Title, t.Title))).ToArray();
+        if (original.Select(row => row.Identity).Distinct().ToArray() is not [var owned] ||
+            original.Select(row => row.Year).Distinct().ToArray() is not [int premiere] ||
+            exact.Any(row => row.Identity != owned && (row.Year is null || row.Year == premiere)))
+            return null;
+        return owned;
+    }
+
+    internal static int? WorkYear(IReadOnlyList<TemporalOccurrence> temporal, CandidateRankingContext context) =>
+        SingleWorkYear(temporal) ?? (temporal.Count == 0 && context.ExpectedMediaType == SearchMediaType.Movie &&
+            context.Queries is [{ Origin: SearchCandidateOrigin.Primary, YearEvidence: CandidateYearEvidence.Parsed, Year: { } parsed }]
+            ? parsed : (int?)null);
 
     internal static int? SingleWorkYear(IReadOnlyList<TemporalOccurrence> temporal)
     {
@@ -145,7 +280,7 @@ internal static class ExactIdentityPolicy
             ? value : null;
     }
 
-    private static bool OfficialExact(string query, ProviderSearchCandidate row) =>
+    internal static bool OfficialExact(string query, ProviderSearchCandidate row) =>
         OfficialCompoundTitle.Verified(row).Any(t => SameTitle(query, t.Title));
 
     private static bool SameTitle(string query, string title) =>
@@ -190,25 +325,70 @@ internal static class ExactIdentityPolicy
     }
 
     private static bool Admissible(ProviderSearchCandidate row, SearchCandidate query,
-        CandidateRankingContext context, IReadOnlyList<TemporalOccurrence> temporal, int? workYear, RankedSearchCandidate assessment,
+        CandidateRankingContext context, IReadOnlyList<TemporalOccurrence> temporal, int? workYear, CandidateRankingPolicy policy, RankedSearchCandidate assessment,
         IReadOnlyList<ExactPremiereEvidence> premieres)
     {
+        var contextualVideo = policy.ContextualVideoDecision;
         var independent = assessment.PositiveReasons.Contains("verified-cross-provider-tv-identity") ||
             assessment.PositiveReasons.Contains("trusted-identity-agrees");
-        if (assessment.Contradictions.Any(c => c.Code != "hypothesis-needs-independent-evidence" || !independent))
+        // A numeric title keeps its punctuation/number vetoes. A verified exact
+        // movie title and qualified matching work year supply the missing scope.
+        var exactMovieYear = contextualVideo && row.Identity.MediaType == SearchMediaType.Movie &&
+            workYear.HasValue && row.Year == workYear && query.Year == workYear &&
+            query.YearEvidence == CandidateYearEvidence.Parsed;
+        var episodeScopeSupportsIdentity = contextualVideo && row.Identity.MediaType == SearchMediaType.Series &&
+            !workYear.HasValue && query.YearEvidence == CandidateYearEvidence.Hypothesis &&
+            assessment.PositiveReasons.Contains("verified-tv-structure");
+        var unscopedPremiere = contextualVideo && row.Identity.MediaType == SearchMediaType.Series &&
+            context.Season is null && context.Episode is null && context.AirDate is null &&
+            query.Origin == SearchCandidateOrigin.Primary && query.Year is { } requested && row.Year is { } premiere &&
+            Math.Abs(premiere - requested) <= policy.ParsedYearTolerance && row.Identity.Provider == "tmdb";
+        var programmeScope = contextualVideo && row.Identity.MediaType == SearchMediaType.Series &&
+            context.AirDate is null && row.Television?.SeasonExists == true &&
+            (context.Episode is null || row.Television.EpisodeWithinSeason == true) &&
+            (query.Year is null || row.Year is { } observedPremiere &&
+                Math.Abs(query.Year.Value - observedPremiere) <= policy.ParsedYearTolerance);
+        var datedNumericProgramme = contextualVideo && row.Identity.MediaType == SearchMediaType.Series &&
+            context.Season.HasValue && row.Television?.SeasonExists == true &&
+            query.Year is { } qualifiedPremiere && query.YearEvidence == CandidateYearEvidence.Parsed &&
+            row.Year == qualifiedPremiere;
+        if (assessment.Contradictions.Any(c =>
+            !(datedNumericProgramme && !c.IsStrong && c.Code == "numeric-title-needs-independent-identity") &&
+            !(programmeScope && !c.IsStrong && c.Code is "episode-unavailable" or "hypothesis-year-disagrees" or "hypothesis-needs-independent-evidence") &&
+            !(unscopedPremiere && !c.IsStrong && c.Code is "hypothesis-year-disagrees" or "hypothesis-needs-independent-evidence") &&
+            !(episodeScopeSupportsIdentity && !c.IsStrong && c.Code == "hypothesis-year-disagrees") &&
+            !(independent && c.Code == "hypothesis-needs-independent-evidence") &&
+            !(exactMovieYear && !c.IsStrong && c.Code == "numeric-title-needs-independent-identity")))
             return false;
-        // Keep the existing ID route authoritative when indexer identities are
-        // present. The shadow has no resolution or ownership check for that route.
-        if (context.RssEvidence is { TmdbId: not null } or { TvdbId: not null } or { ImdbId: not null } &&
-            !assessment.PositiveReasons.Contains("rss-id-and-official-synopsis-agree"))
-            return false;
+        if (context.RssEvidence is { TmdbId: not null } or { TvdbId: not null } or { ImdbId: not null })
+        {
+            var rss = context.RssEvidence;
+            var tmdbId = rss.TmdbId?.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var tvdbId = rss.TvdbId?.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var directTmdb = row.Identity.Provider == "tmdb" && tmdbId is not null;
+            if (directTmdb && row.Identity.Id != tmdbId ||
+                (row.KnownExternalIdentities ?? []).Any(link =>
+                    link.MediaType == row.Identity.MediaType && (link.Provider switch
+                    {
+                        "tmdb" => tmdbId is not null && link.Id != tmdbId,
+                        "tvdb" => tvdbId is not null && link.Id != tvdbId,
+                        "imdb" => rss.ImdbId is not null && link.Id != rss.ImdbId,
+                        _ => false
+                    })))
+                return false;
+
+            // A matching TMDB claim waives the synopsis requirement only. The
+            // title, type and scope checks still determine admission.
+            if (!directTmdb && !assessment.PositiveReasons.Contains("rss-id-and-official-synopsis-agree"))
+                return false;
+        }
         // A date or episode establishes scope. It cannot certify the premiere year.
         var structure = assessment.PositiveReasons.Contains("verified-tv-structure") ||
             assessment.PositiveReasons.Contains("verified-anime-structure");
         if (row.Identity.MediaType == SearchMediaType.Series &&
             (context.Season.HasValue || context.Episode.HasValue || context.AirDate is not null) &&
-            (!structure || context.Season.HasValue && row.Television?.SeasonExists != true ||
-                context.Episode.HasValue && row.Television?.EpisodeExists != true))
+            (!structure && !programmeScope || context.Season.HasValue && row.Television?.SeasonExists != true ||
+                context.Episode.HasValue && row.Television?.EpisodeExists != true && !programmeScope))
             return false;
         if (row.Identity.MediaType == SearchMediaType.Game &&
             !assessment.PositiveReasons.Contains("verified-pc-platform"))
@@ -216,14 +396,24 @@ internal static class ExactIdentityPolicy
         if (query.Year is { } year && context.ConfirmedYear is null &&
             (workYear != year || query.YearEvidence == CandidateYearEvidence.Hypothesis) && context.AirDate is null)
         {
-            // The V2 cross-catalogue link alone allows nearby premiere years.
-            // Require the independent catalogue's actual premiere for this inference.
-            return row.Year == year && assessment.PositiveReasons.Contains("verified-cross-provider-tv-identity") &&
-                PremiereCorroboration.Qualify(row.Identity, row.Television?.CorroboratingIdentity, year, temporal, premieres)
-                    == PremiereCorroborationState.Agrees;
+            var witness = assessment.PositiveReasons.Contains("verified-cross-provider-tv-identity")
+                ? SearchCandidateRanker.VerifiedTelevisionLink(row, row.Television) : null;
+            if (episodeScopeSupportsIdentity)
+            {
+                // Establish the programme without promoting the guessed year to a premiere.
+                // Two observed but incompatible premiere years still contradict one another.
+                var observed = PremiereCorroboration.ObservedYears(row.Identity, witness, premieres);
+                return observed.Length <= 1 && (observed.Length == 0 || !row.Year.HasValue || row.Year == observed[0]);
+            }
+            return programmeScope || unscopedPremiere || row.Year == year && witness is not null &&
+                PremiereCorroboration.Qualify(row.Identity, witness, year, temporal, premieres) == PremiereCorroborationState.Agrees;
         }
-        if (workYear.HasValue) return row.Year == workYear;
-        return independent || structure || row.Identity.MediaType is SearchMediaType.Game or SearchMediaType.Audio ||
+        if (workYear.HasValue) return row.Year == workYear ||
+            contextualVideo && context.ConfirmedYear is null && row.Year is { } observedYear &&
+            row.Identity.MediaType is SearchMediaType.Movie or SearchMediaType.Series &&
+            Math.Abs(observedYear - workYear.Value) <= policy.ParsedYearTolerance;
+        return independent || structure || contextualVideo && row.Identity.MediaType == SearchMediaType.Series ||
+            row.Identity.MediaType is SearchMediaType.Game or SearchMediaType.Audio ||
             row.Identity.MediaType is SearchMediaType.Book or SearchMediaType.Comic &&
             assessment.PositiveReasons.Any(r => r is "edition-isbn-agrees" or "author-agrees" or "print-number-agrees");
     }
