@@ -49,6 +49,16 @@ internal sealed class MatchingAttemptDiagnostics : IDisposable
         if (strategy is "targeted_year" or "general" or "general_fallback") Strategy = strategy;
         lock (_gate) _coverage.Add(new { Strategy = strategy, Outcome = outcome, SearchRequests = requests, RequiredPages = requiredPages });
     }
+    internal void IgdbTerminalProbe(string sort, int offset, int limit, int overlap, int newIds, int duplicates)
+    {
+        lock (_gate) _coverage.Add(new { Provider = "igdb", Step = "terminal_probe", Sort = sort,
+            Offset = offset, Limit = limit, Overlap = overlap, NewIds = newIds, Duplicates = duplicates });
+    }
+    internal void IgdbWindowFailure(string sort, string step, string reason, int offset, int limit, int results)
+    {
+        lock (_gate) _coverage.Add(new { Provider = "igdb", Step = step, Sort = sort, Reason = reason,
+            Offset = offset, Limit = limit, Results = results });
+    }
     internal static void LogRanking(ILogger logger, long releaseId, CandidateRankingResult ranked)
     {
         // IDs and controlled codes only, never provider titles, overviews, URLs or credentials.

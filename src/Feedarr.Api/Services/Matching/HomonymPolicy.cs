@@ -30,7 +30,7 @@ internal static class HomonymPolicy
             compareAliases || context.ExpectedMediaType == SearchMediaType.Series ? releaseAlias : null)).ToArray();
         var poolIdentities = profiles.Select(p => SearchCandidateRanker.Key(p.Rival.Identity)).ToHashSet();
         var hasUncollectedGameRelation = profiles.Any(p => p.Rival.Rows.Any(r => r.Game?.Identity == r.Identity &&
-            r.Game.RelatedIdentities.Any(i => !poolIdentities.Contains(SearchCandidateRanker.Key(i)))));
+            r.Game.RelatedIdentities.Any(i => !r.Game.RelationWasRead(i) && !poolIdentities.Contains(SearchCandidateRanker.Key(i)))));
         var sharedIdentityClaim = profiles.SelectMany(p => p.Rival.Rows
                 .SelectMany(r => r.KnownExternalIdentities ?? []).Append(p.Rival.Identity)
                 .Select(SearchCandidateRanker.Key).Distinct())

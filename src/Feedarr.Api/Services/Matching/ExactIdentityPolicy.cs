@@ -281,7 +281,9 @@ internal static class ExactIdentityPolicy
     }
 
     internal static bool OfficialExact(string query, ProviderSearchCandidate row) =>
-        OfficialCompoundTitle.Verified(row).Any(t => SameTitle(query, t.Title));
+        OfficialCompoundTitle.Verified(row).Any(t => row.Identity.MediaType == SearchMediaType.Game
+            ? GameTitleComparison.Equivalent(query, t.Title) || GameTitleComparison.AbbreviatedBundle(query, row, t)
+            : SameTitle(query, t.Title));
 
     private static bool SameTitle(string query, string title) =>
         (TitleNormalizer.NormalizeTitleStrict(query) is { Length: > 0 } strict && strict == TitleNormalizer.NormalizeTitleStrict(title) ||
@@ -292,7 +294,8 @@ internal static class ExactIdentityPolicy
         ProviderSearchCandidate row, int? workYear, CandidateRankingPolicy policy, Func<RankedSearchCandidate> assess) =>
         (!workYear.HasValue || !row.Year.HasValue ||
             Math.Abs((long)workYear.Value - row.Year.Value) <= (context.ConfirmedYear.HasValue ? policy.ConfirmedYearTolerance : policy.ParsedYearTolerance)) &&
-        (SameTitle(query.Title, row.Title) ||
+        ((row.Identity.MediaType == SearchMediaType.Game
+            ? GameTitleComparison.Equivalent(query.Title, row.Title) : SameTitle(query.Title, row.Title)) ||
          OfficialCompoundTitle.Match(TitleNormalizer.NormalizeTitleStrict(query.Title), row) is not null ||
          OfficialCompoundTitle.Recognize(query, context, row, out _) is not null) &&
         assess().Contradictions.All(c => !c.IsStrong ||
@@ -408,7 +411,8 @@ internal static class ExactIdentityPolicy
             return programmeScope || unscopedPremiere || row.Year == year && witness is not null &&
                 PremiereCorroboration.Qualify(row.Identity, witness, year, temporal, premieres) == PremiereCorroborationState.Agrees;
         }
-        if (workYear.HasValue) return row.Year == workYear ||
+        if (workYear.HasValue) return (row.Identity.MediaType == SearchMediaType.Game
+            ? GameRivalScope.YearForComparison(context, row, workYear) : row.Year) == workYear ||
             contextualVideo && context.ConfirmedYear is null && row.Year is { } observedYear &&
             row.Identity.MediaType is SearchMediaType.Movie or SearchMediaType.Series &&
             Math.Abs(observedYear - workYear.Value) <= policy.ParsedYearTolerance;

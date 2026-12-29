@@ -51,6 +51,9 @@ internal static class AdaptiveEnrichmentPlanner
                 c.State == FamilyCheckState.Contradictory))
             return Stop(EnrichmentDisposition.DefinitiveContradiction, exact.Outcome == ExactIdentityOutcome.Abstain ? exact.Reason : family.Reason);
 
+        if (candidates.Count == 0 && context.ExpectedMediaType is SearchMediaType.Movie or SearchMediaType.Series)
+            return Stop(EnrichmentDisposition.EvidenceUnavailable, "no-video-candidates-in-covered-search");
+
         var pool = candidates.GroupBy(c => Canonical(c.Identity)).OrderBy(g => g.Key.Provider, StringComparer.Ordinal)
             .ThenBy(g => g.Key.MediaType).ThenBy(g => g.Key.Id, StringComparer.Ordinal).ToArray();
         var compared = exact.Homonyms?.Identities;
@@ -85,7 +88,7 @@ internal static class AdaptiveEnrichmentPlanner
 
             rivals.Add(id);
             missingRelatedGame |= rows.Any(r => r.Game?.Identity == r.Identity &&
-                r.Game.RelatedIdentities.Any(link => !pool.Any(g => g.Key == Canonical(link))));
+                r.Game.RelatedIdentities.Any(link => !r.Game.RelationWasRead(link) && !pool.Any(g => g.Key == Canonical(link))));
 
             switch (id.MediaType)
             {
@@ -162,7 +165,8 @@ internal static class AdaptiveEnrichmentPlanner
 
         var scoped = needs.OrderBy(n => n.Priority).ThenBy(n => n.Key.Identity.Provider, StringComparer.Ordinal)
             .ThenBy(n => n.Key.Identity.Id, StringComparer.Ordinal).ThenBy(n => n.Key.Capability)
-            .Select(n => ApplyCaptureState(n, state)).ToArray();
+            .Select(n => ApplyCaptureState(n, state, n.Key.Capability == EnrichmentCapability.GameProjection &&
+                candidates.Any(row => row.Game?.Identity == n.Key.Identity))).ToArray();
         if (rivals.Count > 1)
         {
             var stalled = scoped.Where(n => n.State is EnrichmentState.AlreadyAttempted or EnrichmentState.ContradictoryCapture
@@ -268,7 +272,7 @@ internal static class AdaptiveEnrichmentPlanner
             _ => "new-facts-from-an-existing-captured-projection"
         }));
 
-    private static EnrichmentNeed ApplyCaptureState(EnrichmentNeed need, EnrichmentReplayState state)
+    private static EnrichmentNeed ApplyCaptureState(EnrichmentNeed need, EnrichmentReplayState state, bool projectionRead)
     {
         if (need.State != EnrichmentState.Proposed) return need;
         var outcomes = (state.Attempts ?? []).Where(a => SameKey(a.Key, need.Key)).Select(a => a.Outcome).ToArray();
@@ -276,7 +280,7 @@ internal static class AdaptiveEnrichmentPlanner
             return need with { State = outcomes.Contains(EnrichmentAttemptOutcome.Contradictory) ?
                 EnrichmentState.ContradictoryCapture : EnrichmentState.AlreadyAttempted };
         return CaptureOnly(need.Key.Capability) && !(state.AvailableProjections ?? []).Any(key => SameKey(key, need.Key)) ?
-            need with { State = EnrichmentState.CaptureUnavailable } : need;
+            need with { State = projectionRead ? EnrichmentState.NoExistingProof : EnrichmentState.CaptureUnavailable } : need;
     }
 
     private static EnrichmentCapability ProofPath(EnrichmentNeed need) =>

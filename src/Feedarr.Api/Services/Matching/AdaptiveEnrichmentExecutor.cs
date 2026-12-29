@@ -94,7 +94,9 @@ internal static class AdaptiveEnrichmentExecutor
                         years.All(year => year.HasValue) && years.Count(year => year == target) > 1;
                     return Stop(sameYear ? "same-original-year-on-covered-rivals" :
                         pending.Length > 0 || plan.Needs.Any(n => n.State == EnrichmentState.CaptureUnavailable) ? "capture-unavailable" :
-                        proposed.Length > 0 ? "no-supported-enrichment" : plan.Reason);
+                        proposed.Length > 0 ? "no-supported-enrichment" :
+                        plan.Needs.Any(n => n.Key.Capability == EnrichmentCapability.GameProjection &&
+                            n.State == EnrichmentState.NoExistingProof) ? "game-identity-evidence-insufficient" : plan.Reason);
                 }
                 next = pending[0];
             }

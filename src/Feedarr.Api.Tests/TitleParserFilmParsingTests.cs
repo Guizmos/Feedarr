@@ -8,6 +8,16 @@ public sealed class TitleParserFilmParsingTests
     private readonly TitleParser _parser = new();
 
     [Theory]
+    [InlineData("Une.Histoire.1971.MULTI.Sourds.Et.Malentendants.1080p.BluRay.AC3.x264-TEAM", "Une Histoire", 1971)]
+    [InlineData("Une.Histoire.1971.MULTI.Sourds.Et.Malentendants", "Une Histoire 1971 MULTI Sourds Et Malentendants", null)]
+    public void Parse_RecognizesAccessibilityLabelOnlyInDatedVideoSuffix(string raw, string title, int? year)
+    {
+        var result = _parser.Parse(raw, UnifiedCategory.Film);
+        Assert.Equal(title, result.TitleClean);
+        Assert.Equal(year, result.Year);
+    }
+
+    [Theory]
     [InlineData(
         UnifiedCategory.Film,
         "Goldorak (2013) iNTEGRALE REEDITION MULTi VFF 1080p DVDRip AC3 2.0 x264-GuS2SuG",

@@ -11,6 +11,115 @@ public sealed class IgdbExactFirstTests
     private static HttpResponseMessage Reply(string rows, HttpStatusCode status = HttpStatusCode.OK) =>
         new(status) { Content = new StringContent(rows, Encoding.UTF8, "application/json") };
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task CommercialEditionNeedsCoveredParentAndNoSecondPlausiblePcEdition(bool rival, bool missingParent)
+    {
+        const string parent = """{"id":11,"name":"Alpha","platforms":[6],"game_type":{"type":"Main Game"},"first_release_date":1420070400}""";
+        const string edition = """{"id":22,"name":"Alpha: Definitive Edition","platforms":[6],"game_type":{"type":"Bundle"},"version_parent":11,"first_release_date":1640995200,"cover":{"url":"//images.igdb.com/igdb/image/upload/t_thumb/example.jpg"}}""";
+        const string competitor = """{"id":33,"name":"Alpha Definitive Edition","game_type":{"type":"Bundle"}}""";
+        var requests = new List<string>();
+        using var rig = new PosterMatchingContractTestRig(PosterContractScenario.GameIgdbHit,
+            igdbResponse: async (req, ct) =>
+            {
+                if (req.RequestUri!.Host != "api.igdb.com") return null;
+                var body = await req.Content!.ReadAsStringAsync(ct);
+                requests.Add(body);
+                if (body.StartsWith("where id = (11)", StringComparison.Ordinal))
+                    return Reply(missingParent ? "[]" : $"[{parent}]");
+                if (!body.StartsWith("where name", StringComparison.Ordinal) || !body.EndsWith("offset 0;", StringComparison.Ordinal))
+                    return Reply("[]");
+                Assert.Contains("Alpha: Definitive Edition", body);
+                return Reply(rival ? $"[{edition},{competitor}]" : $"[{edition}]");
+            });
+        var context = GameCandidateAdapter.Context("Alpha.Definitive.Edition.(2015)");
+        var result = await rig.Igdb.ReadExactFirstMatchingCandidatesAsync("Alpha", default, _ => true, context, allowEditionScope: true);
+
+        Assert.Equal(1, requests.Count(body => body.StartsWith("where id", StringComparison.Ordinal)));
+        if (rival || missingParent)
+        {
+            Assert.Contains(requests, body => body.StartsWith("search", StringComparison.Ordinal));
+            if (missingParent) Assert.Equal("related_identity_not_covered", result.CoverageFailure);
+            else Assert.Contains(result.Candidates, row => row.Candidate.Identity.Id == "33");
+        }
+        else
+        {
+            Assert.Equal(4, requests.Count);
+            var winner = Assert.Single(result.Candidates).Candidate;
+            Assert.Equal("22", winner.Identity.Id);
+            Assert.Equal(2022, winner.Year);
+            Assert.Equal(2015, winner.Game?.CommercialOriginalYear);
+            Assert.Equal(2015, GameRivalScope.YearForComparison(context, winner, 2015));
+            Assert.Equal(2022, GameRivalScope.YearForComparison(context, winner, 2022));
+            Assert.Equal(2022, GameRivalScope.YearForComparison(context with { ConfirmedYear = 2015 }, winner, 2015));
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RelevanceRecheckAllowsOnlyPermutationsOfUnchangedRecords(bool unchanged)
+    {
+        const string first = """{"id":1,"name":"Alpha","platforms":[6]}""";
+        const string second = """{"id":2,"name":"Beta","platforms":[6]}""";
+        var count = 0;
+        using var rig = new PosterMatchingContractTestRig(PosterContractScenario.GameIgdbHit,
+            igdbResponse: (req, _) => Task.FromResult<HttpResponseMessage?>(req.RequestUri!.Host != "api.igdb.com" ? null :
+                ++count switch
+                {
+                    1 => Reply($"[{first},{second}]"),
+                    2 => Reply("[]"),
+                    _ => Reply($"[{(unchanged ? second : second.Replace("[6]", "[48]", StringComparison.Ordinal))},{first}]")
+                }));
+
+        if (unchanged)
+            Assert.Equal(2, (await rig.Igdb.ReadMatchingCandidatesAsync("Alpha", default)).GetArrayLength());
+        else
+            Assert.Equal("window_changed", (await Assert.ThrowsAsync<InvalidDataException>(() =>
+                rig.Igdb.ReadMatchingCandidatesAsync("Alpha", default))).Data["IgdbCoverageReason"]);
+        Assert.Equal(3, count);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task UnclosedRelevanceWindowNeedsClosedObservedSpellingWithoutRivals(bool rival, bool consoleOnly)
+    {
+        var item = $$$"""{"id":1,"name":"Who Goes There?","platforms":[{{{(consoleOnly ? 48 : 6)}}}],"game_type":{"type":"Main Game"},"cover":{"url":"//images.igdb.com/igdb/image/upload/t_thumb/example.jpg"}}""";
+        const string second = """{"id":2,"name":"Who Goes There","platforms":[6],"game_type":{"type":"Main Game"}}""";
+        var requests = 0;
+        using var rig = new PosterMatchingContractTestRig(PosterContractScenario.GameIgdbHit,
+            igdbResponse: async (req, ct) =>
+            {
+                if (req.RequestUri!.Host != "api.igdb.com") return null;
+                requests++;
+                var body = await req.Content!.ReadAsStringAsync(ct);
+                if (body.StartsWith("search", StringComparison.Ordinal))
+                    return Reply(rival ? $"[{item},{second}]" : $"[{item}]");
+                if (body.Contains("Who Goes There?", StringComparison.Ordinal) && body.EndsWith("offset 0;", StringComparison.Ordinal))
+                    return Reply($"[{item}]");
+                return Reply("[]");
+            });
+        var result = await rig.Igdb.ReadExactFirstMatchingCandidatesAsync("Who Goes There", default, _ => true,
+            GameCandidateAdapter.Context("Who Goes There"));
+
+        if (rival || consoleOnly)
+        {
+            Assert.Equal("terminal_probe_nonempty", result.CoverageFailure);
+            Assert.Empty(result.Candidates);
+            Assert.Equal(3, requests);
+        }
+        else
+        {
+            Assert.True(result.Complete);
+            Assert.Equal("1", Assert.Single(result.Candidates).Candidate.Identity.Id);
+            Assert.Equal(6, requests);
+        }
+    }
+
     [Fact]
     public async Task SuppliedApostropheVariantsShareOneExactWindowAndCache()
     {

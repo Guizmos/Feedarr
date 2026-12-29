@@ -9,6 +9,7 @@ public sealed class TitleParserEpisodicIdentityYearTests
     [Theory]
     [InlineData("Fear.the.Walking.Dead.2015.S08.COMPLETE.MULTi.VFF.1080p.AMZN.WEB.DDP5.1.H264-BYOR")]
     [InlineData("Fear.the.Walking.Dead.2015.S08.INTEGRALE")]
+    [InlineData("Fear.the.Walking.Dead.2015.S08INTÉGRALE.1080p.WEB.H264-TEAM")]
     [InlineData("Fear.the.Walking.Dead.2015-S08.INTEGRALE")]
     [InlineData("Fear.the.Walking.Dead.2015.S08-S09")]
     [InlineData("Fear.the.Walking.Dead.2015.S08.1080p.WEB.H264-BYOR")]
@@ -27,6 +28,12 @@ public sealed class TitleParserEpisodicIdentityYearTests
         Assert.Equal(CandidateYearEvidence.Hypothesis, queries[0].YearEvidence);
         Assert.Equal("Fear the Walking Dead 2015", queries[1].Title);
     }
+
+    [Theory]
+    [InlineData("1939.1945.Et.Le.Monde.Bascule.2024.S01INTEGRALE.VOF.1080p.HDTV.AAC.2.0.x264-NOTAG", 1)]
+    [InlineData("Chroniques.S01IntegraleX.1080p.WEB.H264-TEAM", null)]
+    public void Parse_EmissionReadsOnlyACompleteGluedPackMarker(string raw, int? season) =>
+        Assert.Equal(season, new TitleParser().Parse(raw, UnifiedCategory.Emission).Season);
 
     [Fact]
     public void AnimeSeasonMakesTheBareYearAHypothesisInItsProviderQuery()

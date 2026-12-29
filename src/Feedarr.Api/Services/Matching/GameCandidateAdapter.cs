@@ -9,7 +9,11 @@ namespace Feedarr.Api.Services.Matching;
 
 // Missing platform data never supplies positive PC evidence.
 internal sealed record GameEvidence(SearchIdentity Identity, bool? Pc, string? Edition,
-    IReadOnlyList<SearchIdentity> RelatedIdentities, string? Kind = null, SearchIdentity? VersionParent = null);
+    IReadOnlyList<SearchIdentity> RelatedIdentities, string? Kind = null, SearchIdentity? VersionParent = null,
+    IReadOnlyList<SearchIdentity>? VerifiedRelations = null, int? CommercialOriginalYear = null)
+{
+    internal bool RelationWasRead(SearchIdentity identity) => VerifiedRelations?.Contains(identity) == true;
+}
 internal sealed record GameObservation(ProviderSearchCandidate Candidate, string? Image, TmdbClient.DetailsResult Details);
 
 // Thin provider projection. Decisions and thresholds belong exclusively to SearchCandidateRanker.
@@ -24,13 +28,29 @@ internal static class GameCandidateAdapter
     }
     private static string? WithContentKind(string? edition, string? kind)
         => kind is null ? edition : edition is null ? kind : string.Join("|", edition.Split('|').Append(kind).Distinct().Order());
-    private static string BaseTitle(string title) => Regex.Replace(Edition.Replace(Words(title), " "), @"\s+", " ").Trim();
+    private static string BaseTitle(string title)
+    {
+        foreach (Match edition in Edition.Matches(Words(title)).Reverse())
+            title = title.Remove(edition.Index, edition.Length).Insert(edition.Index, " ");
+        return Regex.Replace(title, @"\s+", " ").Trim();
+    }
+
+    private static string QueryBaseTitle(string title)
+    {
+        // Match edition words on a tokenized view, while retaining numeric
+        // punctuation and sequel markers in the original search spelling.
+        var spelling = Regex.Replace(title, @"(?<installment>\b\p{L}+-\d+\b(?!-))|[-_]",
+            match => match.Groups["installment"].Success ? match.Value : new string(' ', match.Length));
+        foreach (Match edition in Edition.Matches(Words(title)).Reverse())
+            spelling = spelling.Remove(edition.Index, edition.Length).Insert(edition.Index, " ");
+        return Regex.Replace(spelling, @"\s+", " ").Trim();
+    }
     internal static CandidateRankingContext Context(string raw, TitleInterpretation? interpretation = null,
         GameSearchScope? scope = null)
     {
         var queries = SearchCandidateGenerator.Generate(new(raw, UnifiedCategory.JeuWindows), interpretation);
         scope ??= GameSearchScope.Read(raw);
-        return new(queries.Select(q => q with { Title = scope.Query(BaseTitle(q.Title)) }).ToArray(),
+        return new(queries.Select(q => q with { Title = scope.Query(QueryBaseTitle(q.Title)) }).ToArray(),
             UnifiedCategory.JeuWindows, SearchMediaType.Game, GameEdition: QualifiedEdition(raw, scope));
     }
 

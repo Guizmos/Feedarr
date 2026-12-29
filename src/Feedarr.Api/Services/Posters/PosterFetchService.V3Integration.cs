@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Feedarr.Api.Data.Repositories;
 using Feedarr.Api.Models;
+using Feedarr.Api.Services.Igdb;
 using Feedarr.Api.Services.Matching;
 using Feedarr.Api.Services.Titles;
 using Feedarr.Api.Services.Tmdb;
@@ -113,7 +114,8 @@ public sealed partial class PosterFetchService
         {
             SearchMediaType.Movie => VideoSearchCollector.MaximumPages,
             SearchMediaType.Series => TelevisionCandidates.NormalLogicalRequestLimit,
-            SearchMediaType.Game => 6 * context.Queries.Select(q => q.Title).Distinct(StringComparer.Ordinal).Count(),
+            SearchMediaType.Game => IgdbClient.ScopedGameCollectionLimit(context) *
+                context.Queries.Select(q => q.Title).Distinct(StringComparer.Ordinal).Count(),
             SearchMediaType.Anime => JikanCandidateAdapter.LogicalRequestLimit,
             SearchMediaType.Audio => 3,
             _ => 2
@@ -692,13 +694,15 @@ public sealed partial class PosterFetchService
                 var rows = new List<GameObservation>();
                 var queries = context.Queries.Select(q => q.Title).Distinct(StringComparer.Ordinal).ToArray();
                 var scope = attempt.GameScope;
+                var allowEditionScope = queries.Length == 1 && scope is { PlatformOrigin: "unspecified" };
                 foreach (var query in igdbEnabled ? queries : [])
                 {
                     var result = await budget.Read(() => RunIgdbAsync(t =>
                         _igdb.ReadExactFirstMatchingCandidatesAsync(query, t, match =>
-                            queries.Length == 1 && scope is { PlatformOrigin: "unspecified" } &&
+                            allowEditionScope &&
                             ExactIdentityPolicy.Evaluate(title, context, [match.Candidate], true) is
-                                { Outcome: ExactIdentityOutcome.Admissible }, context), ct), 6).ConfigureAwait(false);
+                                { Outcome: ExactIdentityOutcome.Admissible }, context, allowEditionScope), ct),
+                        IgdbClient.ScopedGameCollectionLimit(context)).ConfigureAwait(false);
                     if (!result.Complete) return Failed(result.CoverageFailure!);
                     rows.AddRange(result.Candidates);
                 }
@@ -711,7 +715,11 @@ public sealed partial class PosterFetchService
                     {
                         var rawg = await budget.Read(() => RunOthersAsync(t =>
                             _rawg.ReadMatchingCandidatesAsync(query, t), ct)).ConfigureAwait(false);
-                        rows.AddRange(GameCandidateAdapter.Project("rawg", rawg));
+                        try { rows.AddRange(GameCandidateAdapter.Project("rawg", rawg)); }
+                        catch (InvalidDataException error) when (error.Message == "game_search_coverage_unavailable")
+                        {
+                            return Failed("rawg-game-coverage-incomplete");
+                        }
                     }
                 }
                 return new(rows.Select(r => r.Candidate).ToArray(), rows.Select(row =>
