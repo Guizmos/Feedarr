@@ -90,3 +90,25 @@ test("entity and poster retention validate independently and save without an act
     assert.equal(h.render().isDirty, false);
   } finally { h.cleanup(); }
 });
+
+test("release expiration validates duration and uses its own confirmation header", async () => {
+  const h = harness();
+  try {
+    await h.render().loadMaintenanceSettings();
+    assert.equal(h.render().maintenanceSettings.releaseRetentionDays, 30);
+    assert.equal(h.render().maintenanceSettings.automaticReleaseExpirationEnabled, false);
+    h.render().setMaintenanceSettings(current => ({ ...current, releaseRetentionDays: "30.5" }));
+    await assert.rejects(h.render().saveMaintenanceSettings());
+    assert.equal(h.writes.length, 0);
+    h.render().setMaintenanceSettings(current => ({
+      ...current, releaseRetentionDays: "45", automaticReleaseExpirationEnabled: true, releaseExpirationConfirmed: true,
+    }));
+    await h.render().saveMaintenanceSettings();
+    const [, body, options] = h.writes[0];
+    assert.equal(body.releaseRetentionDays, 45);
+    assert.equal(body.automaticReleaseExpirationEnabled, true);
+    assert.equal(body.automaticHistoryPurgeEnabled, false);
+    assert.equal("releaseExpirationConfirmed" in body, false);
+    assert.deepEqual(options.headers, { "X-Feedarr-Confirm-Release-Expiration": "ENABLE_RELEASE_EXPIRATION" });
+  } finally { h.cleanup(); }
+});

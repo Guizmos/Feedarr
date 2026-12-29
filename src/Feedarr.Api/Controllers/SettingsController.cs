@@ -216,6 +216,8 @@ public sealed class SettingsController : ControllerBase
 
         if (dto.TechnicalLogRetentionDays is < 1 or > 3650)
             errors["technicalLogRetentionDays"] = ["La rétention des logs techniques doit être comprise entre 1 et 3650 jours."];
+        if (dto.ReleaseRetentionDays is < 1 or > MaintenanceSettings.MaxHistoryRetentionDays)
+            errors["releaseRetentionDays"] = ["La conservation des releases doit être comprise entre 1 et 365 jours."];
         if (dto.HistoricalEntityRetentionDays is < 1 or > MaintenanceSettings.MaxHistoryRetentionDays)
             errors["historicalEntityRetentionDays"] = ["La conservation des entités historiques doit être comprise entre 1 et 365 jours."];
         if (dto.OrphanPosterRetentionDays is < 1 or > MaintenanceSettings.MaxHistoryRetentionDays)
@@ -252,6 +254,8 @@ public sealed class SettingsController : ControllerBase
 
         var saved = new MaintenanceSettings
         {
+            AutomaticReleaseExpirationEnabled = dto.AutomaticReleaseExpirationEnabled,
+            ReleaseRetentionDays = dto.ReleaseRetentionDays,
             TechnicalLogRetentionDays = dto.TechnicalLogRetentionDays,
             HistoricalEntityRetentionDays = dto.HistoricalEntityRetentionDays,
             OrphanPosterRetentionDays = dto.OrphanPosterRetentionDays,
@@ -273,7 +277,8 @@ public sealed class SettingsController : ControllerBase
         };
 
         var confirmed = HttpContext?.Request.Headers["X-Feedarr-Confirm-Maintenance"].ToString() == "ENABLE_AUTOMATIC_HISTORY_MAINTENANCE";
-        if (!_repo.TrySaveMaintenance(saved, confirmed))
+        var releaseExpirationConfirmed = HttpContext?.Request.Headers["X-Feedarr-Confirm-Release-Expiration"].ToString() == "ENABLE_RELEASE_EXPIRATION";
+        if (!_repo.TrySaveMaintenance(saved, confirmed, releaseExpirationConfirmed))
             return BadRequest(new ValidationProblemDetails(new Dictionary<string, string[]>
             {
                 ["automaticMaintenanceConfirmation"] = ["Rechargez les réglages puis confirmez explicitement l’activation de la maintenance automatique."]
@@ -478,6 +483,8 @@ public sealed class SettingsController : ControllerBase
 
         return new MaintenanceSettingsResponse
         {
+            AutomaticReleaseExpirationEnabled = loaded.AutomaticReleaseExpirationEnabled,
+            ReleaseRetentionDays = loaded.ReleaseRetentionDays,
             TechnicalLogRetentionDays = loaded.TechnicalLogRetentionDays,
             HistoricalEntityRetentionDays = loaded.HistoricalEntityRetentionDays,
             OrphanPosterRetentionDays = loaded.OrphanPosterRetentionDays,

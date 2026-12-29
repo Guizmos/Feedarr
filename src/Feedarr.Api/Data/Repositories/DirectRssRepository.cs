@@ -81,7 +81,11 @@ public sealed class DirectRssRepository(Db db, IApiKeyProtectionService protecti
         using var conn = db.Open();
         using var tx = conn.BeginTransaction();
         foreach (var entry in entries)
-            conn.Execute("INSERT OR IGNORE INTO direct_rss_provenance(source_id,guid,feed_id) VALUES(@sourceId,@guid,@feedId)",
+            conn.Execute("""
+                INSERT OR IGNORE INTO direct_rss_provenance(source_id,guid,feed_id)
+                SELECT @sourceId,@guid,@feedId
+                WHERE EXISTS(SELECT 1 FROM releases WHERE source_id=@sourceId AND guid=@guid)
+                """,
                 entry.FeedIds.Select(feedId => new { sourceId, guid = entry.Item.Guid, feedId }), tx);
         tx.Commit();
     }

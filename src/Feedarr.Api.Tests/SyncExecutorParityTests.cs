@@ -26,6 +26,34 @@ namespace Feedarr.Api.Tests;
 public sealed class SyncExecutorParityTests
 {
     [Fact]
+    public async Task ReleaseExpiration_RejectsOldTorznabItemsBeforeUpsert()
+    {
+        using var context = new SyncTestContext();
+        context.Settings.SaveMaintenance(new() { AutomaticReleaseExpirationEnabled = true });
+        var source = context.CreateConfiguredSource("Auto", "http://localhost:9117/api/auto");
+        var result = await context.Service.ExecuteSourceSyncAsync(source, new AutoSyncPolicy(), rssOnly: false, CancellationToken.None);
+        Assert.True(result.Ok, result.Error);
+        Assert.Equal(0, result.InsertedNew);
+        using var db = context.Db.Open();
+        Assert.Equal(0, db.ExecuteScalar<int>("SELECT COUNT(*) FROM releases"));
+    }
+
+    [Fact]
+    public async Task ReleaseExpiration_RejectsOldTorznabCategoryFallbackItems()
+    {
+        using var fallback = new CategoryFallbackHandler();
+        using var context = new SyncTestContext(fallback);
+        context.Settings.SaveMaintenance(new() { AutomaticReleaseExpirationEnabled = true });
+        var source = context.CreateConfiguredSource("Auto", "http://localhost:9117/api/auto");
+        var result = await context.Service.ExecuteSourceSyncAsync(source, new AutoSyncPolicy(), rssOnly: false, CancellationToken.None);
+        Assert.True(result.Ok, result.Error);
+        Assert.True(fallback.CategoryRequests > 0);
+        Assert.Equal(0, result.InsertedNew);
+        using var db = context.Db.Open();
+        Assert.Equal(0, db.ExecuteScalar<int>("SELECT COUNT(*) FROM releases"));
+    }
+
+    [Fact]
     public async Task ManualAndAutoPolicies_ProduceSameUpsertedItemsForSameDataset()
     {
         using var context = new SyncTestContext();
@@ -416,6 +444,22 @@ public sealed class SyncExecutorParityTests
         public void Dispose()
         {
             _workspace.Dispose();
+        }
+    }
+
+    private sealed class CategoryFallbackHandler : HttpMessageHandler
+    {
+        public int CategoryRequests { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var category = request.RequestUri!.Query.Contains("cat=", StringComparison.Ordinal);
+            if (category) CategoryRequests++;
+            var xml = category ? StaticTorznabFeedHandler.BuildRssFeed() : "<rss version='2.0'><channel/></rss>";
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(xml, Encoding.UTF8, "application/xml")
+            });
         }
     }
 

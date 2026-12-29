@@ -43,6 +43,13 @@ const logReasons = {
 };
 const retentionFields = [
   {
+    key: "releaseRetentionDays", id: "maintenance-release-days", maximum: 365, fallback: 30,
+    label: "Conservation des releases (jours)", labelEn: "Release retention (days)",
+    tooltip: "Âge des releases", tooltipEn: "Release age",
+    help: "Le délai court depuis la publication ou la première observation locale. L’expiration exige sa propre autorisation.",
+    helpEn: "The interval starts at publication or first local observation. Expiration requires separate authorization.",
+  },
+  {
     key: "technicalLogRetentionDays", id: "maintenance-log-days", maximum: 3650, fallback: 90,
     label: "Conserver les logs techniques pendant (jours)", labelEn: "Keep technical logs for (days)",
     tooltip: "Logs techniques", tooltipEn: "Technical logs",
@@ -76,6 +83,10 @@ function CycleDetails({ report }) {
 
   const cleanup = report.cleanup || {};
   const rows = [
+    ...(report.releasesExamined == null ? [] : [{
+      label: "Releases", icon: "history", examined: report.releasesExamined, eligible: report.releasesEligible,
+      deleted: report.releasesDeleted, help: report.releaseExpirationDryRun ? tr("Expiration en simulation.", "Expiration in dry run.") : undefined,
+    }]),
     { label: tr("Entités", "Entities"), icon: "category", examined: report.entitiesExamined, eligible: cleanup.entityCandidates, deleted: cleanup.entitiesDeleted },
     { label: "Posters", icon: "image", examined: cleanup.postersScanned, eligible: cleanup.posterCandidates, deleted: cleanup.postersDeleted,
       help: tr("Fichiers examinés dans la fenêtre bornée du cycle. Les éligibles sont les fichiers candidats au nettoyage, pas l’ensemble des posters en bibliothèque.", "Files examined within this cycle’s bounded window. Eligible means cleanup candidates, not all library posters.") },
@@ -88,7 +99,7 @@ function CycleDetails({ report }) {
   // global eligibility with bounded-window eligibility.
   const sum = key => rows.every(row => Number.isFinite(row[key])) ? rows.reduce((total, row) => total + row[key], 0) : null;
   const examined = sum("examined"), deleted = sum("deleted");
-  const totalHelp = tr("Somme des opérations comptabilisées dans les cinq catégories affichées, pas un nombre d’objets uniques ni un volume disque. Les éligibles ne sont pas additionnés : leur portée diffère selon la catégorie.", "Sum of operations counted in the five displayed categories, not unique objects or disk space. Eligible counts are not added because their scope differs by category.");
+  const totalHelp = tr("Somme des opérations comptabilisées dans les catégories affichées, pas un nombre d’objets uniques ni un volume disque. Les éligibles ne sont pas additionnés : leur portée diffère selon la catégorie.", "Sum of operations counted in the displayed categories, not unique objects or disk space. Eligible counts are not added because their scope differs by category.");
   const count = value => value == null ? "—" : value.toLocaleString(getActiveUiLanguage());
   const tone = (value, removal = false) => value === 0 || value == null ? "maintenance-cycle__muted" : removal ? "maintenance-cycle__removed" : "";
   const protections = [
@@ -130,6 +141,9 @@ function CycleDetails({ report }) {
     <details className="maintenance-cycle__technical">
       <summary>Détails techniques et protections</summary>
       <dl className="maintenance-cycle__facts">
+        {report.releaseRetentionDays != null && <><dt>{tr("Conservation des releases", "Release retention")}</dt><dd>{report.releaseRetentionDays} {tr("jours", "days")}</dd></>}
+        {report.releaseManualCorrections != null && <><dt>{tr("Releases corrigées protégées", "Protected corrected releases")}</dt><dd>{count(report.releaseManualCorrections)}</dd></>}
+        {report.releaseUnknownDates != null && <><dt>{tr("Releases sans date exploitable", "Releases without a usable date")}</dt><dd>{count(report.releaseUnknownDates)}</dd></>}
         {cleanup.historicalEntityRetentionDays != null && <><dt>Conservation des entités historiques</dt><dd>{cleanup.historicalEntityRetentionDays} jours</dd></>}
         {cleanup.orphanPosterRetentionDays != null && <><dt>Conservation des posters orphelins</dt><dd>{cleanup.orphanPosterRetentionDays} jours</dd></>}
         {report.directoryNamesEnumerated != null && <><dt>Noms parcourus</dt><dd>{report.directoryNamesEnumerated}</dd></>}
@@ -161,6 +175,14 @@ export default function AutomaticHistoryMaintenance({ settings, initialSettings,
   }, [refresh]);
   const changeOptIn = useCallback((key, checked) => {
     if (disabled || !settingsLoaded || loading || error) return;
+    if (key === "automaticReleaseExpirationEnabled") {
+      if (checked && !window.confirm(tr(
+        "Autoriser la suppression automatique des releases expirées et le filtrage des flux RSS ? Sans date de publication valide, le délai court depuis le premier import.",
+        "Allow automatic deletion of expired releases and RSS filtering? Without a valid publication date, the retention period starts at first import.",
+      ))) return;
+      setSettings?.(current => ({ ...current, [key]: checked, releaseExpirationConfirmed: checked }));
+      return;
+    }
     const message = key === "automaticHistoryPurgeEnabled"
       ? "Autoriser les suppressions automatiques bornées d’entités éligibles, fichiers orphelins et logs techniques reconnus ? Les corrections manuelles et données inconnues restent protégées."
       : "Autoriser l’éviction des seules copies dérivées démontrées reconstructibles ? Les images originales et métadonnées restent conservées. La purge automatique doit aussi être activée.";
@@ -172,6 +194,7 @@ export default function AutomaticHistoryMaintenance({ settings, initialSettings,
   const sqlite = status?.sqlite;
   const controlsDisabled = disabled || loading || !settingsLoaded || !!error;
   const pending = settings && initialSettings && (
+    (settings.automaticReleaseExpirationEnabled === true) !== (initialSettings.automaticReleaseExpirationEnabled === true) ||
     settings.automaticHistoryPurgeEnabled !== initialSettings.automaticHistoryPurgeEnabled ||
     settings.automaticDerivedStoreEvictionEnabled !== initialSettings.automaticDerivedStoreEvictionEnabled ||
     retentionFields.some(({ key, fallback }) =>
@@ -187,8 +210,11 @@ export default function AutomaticHistoryMaintenance({ settings, initialSettings,
               {loading && <p role="status">Chargement de la maintenance…</p>}
               {error && <p role="alert" className="onboarding__error">{error}</p>}
               {status && <>
-                <p role="status" className="maintenance-status__mode">Mode enregistré : {status.automaticHistoryPurgeEnabled ? "purge automatique active" : "simulation, aucune suppression"}.
+                <p role="status" className="maintenance-status__mode">Mode enregistré : {status.automaticHistoryPurgeEnabled ? "purge automatique active" : status.automaticReleaseExpirationEnabled ? "historique en simulation" : "simulation, aucune suppression"}.
                   {status.automaticHistoryPurgeEnabled && status.automaticDerivedStoreEvictionEnabled ? " Éviction des copies dérivées active." : " Copies dérivées en simulation."}</p>
+                <p>{status.automaticReleaseExpirationEnabled
+                  ? tr("Expiration des releases active.", "Release expiration enabled.")
+                  : tr("Expiration des releases en simulation.", "Release expiration in dry run.")}</p>
                 <dl className="maintenance-status__metrics metric-tiles maintenance-status__timing">
                   <div><dt>Dernier passage</dt><dd>{dateLabel(report?.startedAt)}</dd></div>
                   <div><dt>Prochain passage</dt><dd>{dateLabel(status.nextRunAt || report?.nextRunAt)}</dd></div>
@@ -234,6 +260,16 @@ export default function AutomaticHistoryMaintenance({ settings, initialSettings,
                   <ToggleSwitch aria-labelledby="maintenance-eviction-label"
                     checked={settings?.automaticDerivedStoreEvictionEnabled === true} disabled={controlsDisabled}
                     onChange={event => changeOptIn("automaticDerivedStoreEvictionEnabled", event.target.checked)} />
+                </div>
+              </div>
+            </div>
+            <div className="indexer-card">
+              <div className="indexer-row indexer-row--settings">
+                <label className="indexer-title" id="maintenance-release-expiration-label">{tr("Autoriser l’expiration automatique des releases", "Allow automatic release expiration")}</label>
+                <div className="indexer-actions">
+                  <ToggleSwitch aria-labelledby="maintenance-release-expiration-label"
+                    checked={settings?.automaticReleaseExpirationEnabled === true} disabled={controlsDisabled}
+                    onChange={event => changeOptIn("automaticReleaseExpirationEnabled", event.target.checked)} />
                 </div>
               </div>
             </div>

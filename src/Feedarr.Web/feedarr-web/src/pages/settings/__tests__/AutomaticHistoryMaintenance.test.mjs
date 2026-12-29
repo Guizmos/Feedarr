@@ -45,7 +45,7 @@ test("GET-only loading, empty state, SQLite and disabled-by-default opt-ins", as
     const database = text(h.render({ panel: "database" }));
     assert.match(database, /Pages libres/); assert.match(database, /Espace interne réutilisable estimé/);
     const checks = nodes(tree).filter(n => n.props.role === "switch");
-    assert.equal(checks.length, 2); assert.ok(checks.every(n => n.props["aria-checked"] === false)); cleanups.forEach(fn => fn?.());
+    assert.equal(checks.length, 3); assert.ok(checks.every(n => n.props["aria-checked"] === false)); cleanups.forEach(fn => fn?.());
   } finally { delete globalThis.__auto; }
 });
 test("counters, eviction, durable protections, errors and deferred state", async () => {
@@ -83,7 +83,11 @@ test("separate opt-ins require confirmation and only stage settings until Save",
     assert.notEqual(confirmations[1], confirmations[2]); assert.match(text(h.render()), /Modifications à enregistrer/);
     const before = confirmations.length; inputs = nodes(h.render()).filter(n => n.props.role === "switch" || n.type === "input");
     inputs[0].props.onClick(); assert.equal(confirmations.length, before);
-    inputs[2].props.onChange({ target: { value: "120" } }); assert.equal(h.state.settings.technicalLogRetentionDays, "120");
+    inputs[2].props.onClick();
+    assert.equal(h.state.settings.automaticReleaseExpirationEnabled, true);
+    assert.equal(h.state.settings.releaseExpirationConfirmed, true);
+    assert.notEqual(confirmations.at(-1), confirmations[2]);
+    nodes(h.render()).find(n => n.props.id === "maintenance-log-days").props.onChange({ target: { value: "120" } }); assert.equal(h.state.settings.technicalLogRetentionDays, "120");
   } finally { globalThis.window = previous; delete globalThis.__auto; }
 });
 test("failed or unloaded settings disable opt-ins; retry uses GET", async () => {

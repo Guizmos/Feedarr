@@ -4,6 +4,8 @@ import useLoggingSettings, { refreshLoggingSettings, saveMinimumLogLevel } from 
 
 export const defaultMaintenanceSettings = {
   automaticHistoryPurgeEnabled: false,
+  automaticReleaseExpirationEnabled: false,
+  releaseRetentionDays: 30,
   automaticDerivedStoreEvictionEnabled: false,
   technicalLogRetentionDays: 90,
   historicalEntityRetentionDays: 30,
@@ -42,6 +44,8 @@ export function buildMaintenancePayload(source, overrides = {}) {
   };
 
   return {
+    automaticReleaseExpirationEnabled: merged.automaticReleaseExpirationEnabled === true,
+    releaseRetentionDays: clamp(merged.releaseRetentionDays, 1, 365, 30),
     automaticHistoryPurgeEnabled: merged.automaticHistoryPurgeEnabled === true,
     automaticDerivedStoreEvictionEnabled: merged.automaticDerivedStoreEvictionEnabled === true,
     technicalLogRetentionDays: clamp(merged.technicalLogRetentionDays, 1, 3650, 90),
@@ -142,7 +146,8 @@ function collectChangedKeys(current, initial) {
   const changed = new Set();
   if (current.automaticHistoryPurgeEnabled !== initial.automaticHistoryPurgeEnabled) changed.add("maintenance.automaticHistoryPurgeEnabled");
   if (current.automaticDerivedStoreEvictionEnabled !== initial.automaticDerivedStoreEvictionEnabled) changed.add("maintenance.automaticDerivedStoreEvictionEnabled");
-  for (const key of ["technicalLogRetentionDays", "historicalEntityRetentionDays", "orphanPosterRetentionDays"]) {
+  if (current.automaticReleaseExpirationEnabled !== initial.automaticReleaseExpirationEnabled) changed.add("maintenance.automaticReleaseExpirationEnabled");
+  for (const key of ["releaseRetentionDays", "technicalLogRetentionDays", "historicalEntityRetentionDays", "orphanPosterRetentionDays"]) {
     if (Number(current[key]) !== Number(initial[key])) changed.add(`maintenance.${key}`);
   }
 
@@ -242,6 +247,7 @@ export default function useMaintenanceSettings(active = true) {
     setSaveError("");
     const retentionErrors = {};
     for (const [key, maximum, message] of [
+      ["releaseRetentionDays", 365, "La conservation des releases doit être comprise entre 1 et 365 jours."],
       ["technicalLogRetentionDays", 3650, "La rétention des logs techniques doit être comprise entre 1 et 3650 jours."],
       ["historicalEntityRetentionDays", 365, "La conservation des entités historiques doit être comprise entre 1 et 365 jours."],
       ["orphanPosterRetentionDays", 365, "La conservation des posters orphelins doit être comprise entre 1 et 365 jours."],
@@ -258,8 +264,14 @@ export default function useMaintenanceSettings(active = true) {
 
     try {
       const saved = await apiPut("/api/settings/maintenance", buildMaintenancePayload(maintenanceSettings), {
-        headers: maintenanceSettings.automaticMaintenanceConfirmed === true
-          ? { "X-Feedarr-Confirm-Maintenance": "ENABLE_AUTOMATIC_HISTORY_MAINTENANCE" } : {},
+        headers: {
+          ...(maintenanceSettings.automaticMaintenanceConfirmed === true && {
+            "X-Feedarr-Confirm-Maintenance": "ENABLE_AUTOMATIC_HISTORY_MAINTENANCE",
+          }),
+          ...(maintenanceSettings.releaseExpirationConfirmed === true && {
+            "X-Feedarr-Confirm-Release-Expiration": "ENABLE_RELEASE_EXPIRATION",
+          }),
+        },
       });
       const normalized = buildMaintenanceState(saved || maintenanceSettings, {
         configuredProviders: saved?.configuredProviders ?? maintenanceSettings?.configuredProviders ?? null,

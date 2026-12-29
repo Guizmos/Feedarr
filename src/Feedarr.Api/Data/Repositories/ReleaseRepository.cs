@@ -93,7 +93,8 @@ public sealed partial class ReleaseRepository
         IEnumerable<TorznabItem> items,
         long? createdAtTs = null,
         int defaultSeen = 0,
-        Dictionary<int, (string key, string label)>? categoryMap = null)
+        Dictionary<int, (string key, string label)>? categoryMap = null,
+        HashSet<string>? admittedGuids = null)
     {
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         using var conn = _db.Open();
@@ -273,6 +274,8 @@ public sealed partial class ReleaseRepository
             })
             .ToList();
 
+        FilterExpiredRssRows(conn, tx, sourceId, rowsPayload, now);
+
         var guidList = rowsPayload
             .Select(r => r.Guid)
             .Where(g => !string.IsNullOrWhiteSpace(g))
@@ -306,6 +309,7 @@ public sealed partial class ReleaseRepository
         EnsureMediaEntitiesForReleases(conn, tx, sourceId, guidList, now);
 
         tx.Commit();
+        admittedGuids?.UnionWith(rowsPayload.Select(row => row.Guid));
         stopwatch.Stop();
 
         var rowsCount = rowsPayload.Count;
@@ -458,7 +462,7 @@ public sealed partial class ReleaseRepository
         public string? RssEvidence { get; init; }
         public string? Link { get; init; }
         public string? TrackerPageUrl { get; init; }
-        public long? PublishedAtTs { get; init; }
+        public long? PublishedAtTs { get; set; }
         public long? SizeBytes { get; init; }
         public int? Seeders { get; init; }
         public int? Leechers { get; init; }

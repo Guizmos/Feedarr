@@ -170,6 +170,31 @@ public sealed class DirectRssIntegrationTests
     }
 
     [Fact]
+    public async Task ReleaseExpiration_FiltersDirectFeedAndItsProvenanceAcrossRepeatedSyncs()
+    {
+        using var c = new Context();
+        new SettingsRepository(c.Db).SaveMaintenance(new() { AutomaticReleaseExpirationEnabled = true });
+        var id = c.Feeds.Save(null, "RSS", null, [c.Feed("one")]);
+        var old = DateTimeOffset.UtcNow.AddDays(-31).ToString("R");
+        var recent = DateTimeOffset.UtcNow.AddDays(-1).ToString("R");
+        c.Handler.Responses["/one"] = $"""
+            <rss version="2.0"><channel>
+            <item><guid>old-guid</guid><title>Old Movie 2024</title><pubDate>{old}</pubDate></item>
+            <item><guid>recent-guid</guid><title>Recent Movie 2024</title><pubDate>{recent}</pubDate></item>
+            </channel></rss>
+            """;
+        var first = await c.Sync(id);
+        Assert.True(first.Ok, first.Error);
+        Assert.Equal(1, first.InsertedNew);
+        var second = await c.Sync(id);
+        Assert.True(second.Ok, second.Error);
+        Assert.Equal(0, second.InsertedNew);
+        using var db = c.Db.Open();
+        Assert.Equal("recent-guid", db.QuerySingle<string>("SELECT guid FROM releases"));
+        Assert.Equal("recent-guid", db.QuerySingle<string>("SELECT guid FROM direct_rss_provenance"));
+    }
+
+    [Fact]
     public void AdditiveMigrationPreservesExistingSourceAndReleaseRows()
     {
         using var c = new Context();

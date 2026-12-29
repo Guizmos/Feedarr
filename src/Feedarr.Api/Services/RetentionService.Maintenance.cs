@@ -11,14 +11,15 @@ public sealed partial class RetentionService
     internal void RunMaintenanceWindow(HistoryMaintenanceState state, HistoryMaintenanceReport report,
         Action checkpoint, CancellationToken ct)
     {
-        var first = Math.Clamp(state.NextPhase, 0, 4);
-        for (var offset = 0; offset < 5; offset++)
+        const int phaseCount = 6;
+        var first = Math.Clamp(state.NextPhase, 0, phaseCount - 1);
+        for (var offset = 0; offset < phaseCount; offset++)
         {
             ct.ThrowIfCancellationRequested();
-            var phase = (first + offset) % 5;
+            var phase = (first + offset) % phaseCount;
             // Rotate priority even if this phase is interrupted: slow entities cannot
             // starve physical files, nor a busy store starve other phases.
-            state.NextPhase = (phase + 1) % 5;
+            state.NextPhase = (phase + 1) % phaseCount;
             checkpoint();
             switch (phase)
             {
@@ -27,9 +28,33 @@ public sealed partial class RetentionService
                 case 2: RunMaintenanceStores(state, report, checkpoint, ct); break;
                 case 3: RunMaintenanceLogs(state, report, checkpoint, ct); break;
                 case 4: RunMaintenanceArrNegatives(state, report, checkpoint, ct); break;
+                case 5: RunMaintenanceReleases(state, report, checkpoint, ct); break;
             }
         }
-        state.NextPhase = (first + 1) % 5;
+        state.NextPhase = (first + 1) % phaseCount;
+        checkpoint();
+    }
+
+    private void RunMaintenanceReleases(HistoryMaintenanceState state, HistoryMaintenanceReport report,
+        Action checkpoint, CancellationToken ct)
+    {
+        using var lease = report.ReleaseExpirationDryRun ? null : _releases.PosterLifecycle.TryEnterCollection();
+        var result = _releases.ExpireReleaseWindow(state.AfterRelease, report.StartedAt,
+            allowDelete: lease is not null, ct);
+        report.ReleasesExamined = result.Examined;
+        report.ReleasesEligible = result.Eligible;
+        report.ReleasesDeleted = result.Deleted;
+        report.ReleaseManualCorrections = result.ManualCorrections;
+        report.ReleaseUnknownDates = result.UnknownDates;
+        if (!report.ReleaseExpirationDryRun && lease is null)
+        {
+            report.Cleanup.PublicationBusy = true;
+            report.DeferredItems += result.Eligible;
+            return;
+        }
+
+        HistoryFaultPoint?.Invoke("after-maintenance-release-batch");
+        state.AfterRelease = result.After;
         checkpoint();
     }
 

@@ -3,6 +3,7 @@ namespace Feedarr.Api.Services;
 // Operational checkpoints, never business provenance or cache-expiration markers.
 public sealed class HistoryMaintenanceState
 {
+    public long AfterRelease { get; set; }
     public long AfterEntity { get; set; }
     public long AfterArrNegative { get; set; }
     public long AfterLog { get; set; }
@@ -18,6 +19,13 @@ public sealed class HistoryMaintenanceReport
     public DateTimeOffset NextRunAt { get; set; }
     public double DurationMs { get; set; }
     public bool DryRun { get; set; } = true;
+    public bool ReleaseExpirationDryRun { get; set; } = true;
+    public int ReleaseRetentionDays { get; set; } = Models.Settings.MaintenanceSettings.DefaultHistoryRetentionDays;
+    public int ReleasesExamined { get; set; }
+    public int ReleasesEligible { get; set; }
+    public int ReleasesDeleted { get; set; }
+    public int ReleaseManualCorrections { get; set; }
+    public int ReleaseUnknownDates { get; set; }
     public bool DerivedStoreEvictionDryRun { get; set; } = true;
     public bool BudgetExpired { get; set; }
     public bool Interrupted { get; set; }
