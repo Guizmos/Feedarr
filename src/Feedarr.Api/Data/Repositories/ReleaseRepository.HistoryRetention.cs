@@ -293,12 +293,15 @@ public sealed partial class ReleaseRepository
             """, new { message, data = System.Text.Json.JsonSerializer.Serialize(new { count }) }, tx);
 
     internal bool DeleteHistoryPosterIfUnreferenced(string file, Action delete, bool audit = false)
+        => DeleteHistoryPosterIfUnreferenced(file, () => { delete(); return true; }, audit, out _);
+
+    internal bool DeleteHistoryPosterIfUnreferenced(string file, Func<bool> delete, bool audit, out bool referenced)
     {
         using var conn = _db.Open();
         conn.Execute("PRAGMA busy_timeout=500;");
         using var tx = conn.BeginTransaction(deferred: false);
-        if (HistoryPosterReferenced(conn, tx, file, [])) return false;
-        delete(); // existing IPosterFileStore; no writer can publish a new DB reference before commit
+        referenced = HistoryPosterReferenced(conn, tx, file, []);
+        if (referenced || !delete()) return false;
         if (audit) HistoryActivity(conn, tx, "Unreferenced legacy poster reclaimed", 1);
         tx.Commit();
         if (audit) _badgeSignal?.NotifyLogsChanged();

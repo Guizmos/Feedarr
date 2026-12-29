@@ -170,12 +170,143 @@ public sealed partial class RetentionServiceTests
         var first = await MaintenanceWorker(c).RunCycleAsync();
         Assert.Equal(100, first.Cleanup.EntitiesDeleted);
         Assert.Equal(100, first.Cleanup.PostersDeleted); // existing collector's attempt cap
-        Assert.Equal(250, first.Cleanup.PostersScanned);
+        Assert.Equal(100, first.Cleanup.PostersScanned);
+        Assert.Equal(150, first.Cleanup.PosterAttemptLimitDeferrals);
+        Assert.Equal("tmdb-410099-w500.jpg", c.Releases.ReadHistoryMaintenance<HistoryMaintenanceState>("cursor")!.AfterPoster);
+        var second = await MaintenanceWorker(c).RunCycleAsync();
+        Assert.Equal(100, second.Cleanup.PostersDeleted);
+        Assert.False(File.Exists(Path.Combine(c.Posters.PostersDirPath, "tmdb-410100-w500.jpg")));
         Assert.True(first.DeferredItems > 0);
         for (var i = 0; i < 4; i++) await MaintenanceWorker(c).RunCycleAsync();
         using var conn = c.Db.Open();
         Assert.Equal(0, conn.ExecuteScalar<int>("SELECT COUNT(*) FROM media_entities"));
         Assert.Empty(Directory.EnumerateFiles(c.Posters.PostersDirPath));
+    }
+
+    [Fact]
+    public async Task AutomaticMaintenance_ExpiredReleasesReleaseResourcesOnlyAfterLastOwnerAndGrace()
+    {
+        using var c = new RetentionTestContext();
+        var clock = new MaintenanceClock();
+        const string exclusiveName = "tmdb-301-w500.jpg";
+        const string sharedName = "tmdb-movie-400-v2-0123456789abcdef0123456789abcdef.jpg";
+        const string recentName = "rawg-501-v2-0123456789abcdef0123456789abcdef.jpg";
+        var exclusive = AddHistoryFile(c, exclusiveName);
+        var temporary = AddHistoryFile(c, "tmdb-tv-401-v2-0123456789abcdef0123456789abcdef.jpg.tmp");
+        var shared = AddHistoryFile(c, sharedName);
+        var recent = AddHistoryFile(c, recentName, recent: true);
+        var manual = AddHistoryFile(c, "tmdb-999-manual.jpg");
+        var store = c.CreateStoreDirectory("tmdb-movie-400");
+        var entity = AddHistoryEntity(c, "shared entity", sharedName);
+        var old = clock.GetUtcNow().AddDays(-31).ToUnixTimeSeconds();
+        var current = clock.GetUtcNow().ToUnixTimeSeconds();
+        c.CreateRelease("exclusive", old, exclusiveName);
+        c.CreateRelease("recent poster", old, recentName);
+        c.CreateRelease("manual poster", old, Path.GetFileName(manual));
+        var expiredShared = c.CreateRelease("expired shared", old, sharedName, "tmdb-movie-400");
+        var liveShared = c.CreateRelease("live shared", current, sharedName, "tmdb-movie-400");
+        using var db = c.Db.Open();
+        db.Execute("""
+            UPDATE media_entities SET poster_store_dir='tmdb-movie-400' WHERE id=@entity;
+            UPDATE releases SET entity_id=@entity WHERE id IN (@expiredShared,@liveShared);
+            """, new { entity, expiredShared, liveShared });
+        c.Settings.SaveMaintenance(new() { AutomaticReleaseExpirationEnabled = true, AutomaticHistoryPurgeEnabled = true });
+
+        // Start with expiration so the same cycle can observe the new orphans.
+        c.Releases.SaveHistoryMaintenance("cursor", new HistoryMaintenanceState { NextPhase = 5 });
+        var first = await MaintenanceWorker(c, clock).RunCycleAsync();
+        Assert.Equal(3, first.ReleasesDeleted);
+        Assert.Equal(2, first.Cleanup.PostersDeleted);
+        Assert.False(File.Exists(exclusive));
+        Assert.False(File.Exists(temporary));
+        Assert.True(File.Exists(shared));
+        Assert.True(File.Exists(recent));
+        Assert.True(File.Exists(manual));
+        Assert.True(Directory.Exists(store));
+        Assert.Null(db.QuerySingle<long?>("SELECT orphaned_at_ts FROM media_entities WHERE id=@entity", new { entity }));
+
+        db.Execute("UPDATE releases SET published_at_ts=@old WHERE id=@liveShared", new { old, liveShared });
+        var second = await MaintenanceWorker(c, clock).RunCycleAsync();
+        Assert.Equal(1, second.ReleasesDeleted);
+        Assert.True(db.QuerySingle<long>("SELECT orphaned_at_ts FROM media_entities WHERE id=@entity", new { entity }) >= current);
+        Assert.True(File.Exists(shared));
+        Assert.True(Directory.Exists(store));
+        Assert.True(HistoryExists(c, entity));
+
+        clock.Advance(TimeSpan.FromDays(31));
+        var third = await MaintenanceWorker(c, clock).RunCycleAsync();
+        Assert.Equal(1, third.Cleanup.EntitiesDeleted);
+        // The rotating traversal can inspect resources before the entity phase.
+        var fourth = await MaintenanceWorker(c, clock).RunCycleAsync();
+        Assert.Equal(2, third.Cleanup.PostersDeleted + fourth.Cleanup.PostersDeleted);
+        Assert.Equal(1, third.StoresDeleted + fourth.StoresDeleted);
+        Assert.False(File.Exists(shared));
+        Assert.False(File.Exists(recent));
+        Assert.False(Directory.Exists(store));
+        Assert.True(File.Exists(manual));
+        Assert.Empty(db.Query("PRAGMA foreign_key_check"));
+    }
+
+    [Fact]
+    public async Task AutomaticMaintenance_PosterFailureIsCountedAndRetriedByNextSweep()
+    {
+        var fileStore = new RetryPosterFileStore();
+        using var c = new RetentionTestContext(fileStore);
+        var file = AddHistoryFile(c, "tmdb-302-w500.jpg");
+        EnableAutomaticPurge(c);
+        var first = await MaintenanceWorker(c).RunCycleAsync();
+        Assert.Equal(1, first.Cleanup.PosterDeleteFailures);
+        Assert.Equal(0, first.Cleanup.ReclaimedBytes);
+        Assert.True(File.Exists(file));
+
+        var size = new FileInfo(file).Length;
+        var second = await MaintenanceWorker(c).RunCycleAsync();
+        Assert.Equal(1, second.Cleanup.PostersDeleted);
+        Assert.Equal(size, second.Cleanup.ReclaimedBytes);
+        Assert.False(File.Exists(file));
+    }
+
+    [Fact]
+    public async Task AutomaticMaintenance_InterruptedPosterResumesFromPersistedCursor()
+    {
+        using var c = new RetentionTestContext();
+        var firstFile = AddHistoryFile(c, "tmdb-303-w500.jpg");
+        var secondFile = AddHistoryFile(c, "tmdb-304-w500.jpg");
+        EnableAutomaticPurge(c);
+        using var stop = new CancellationTokenSource();
+        c.Service.HistoryFaultPoint = point =>
+        {
+            if (point == "after-maintenance-poster")
+            {
+                stop.Cancel();
+                stop.Token.ThrowIfCancellationRequested();
+            }
+        };
+        var first = await MaintenanceWorker(c).RunCycleAsync(stop.Token);
+        Assert.True(first.Interrupted);
+        Assert.Equal(1, first.Cleanup.PostersDeleted);
+        Assert.False(File.Exists(firstFile));
+        Assert.True(File.Exists(secondFile));
+        c.Service.HistoryFaultPoint = null;
+        var second = await MaintenanceWorker(c).RunCycleAsync();
+        Assert.Equal(1, second.Cleanup.PostersDeleted);
+        Assert.False(File.Exists(secondFile));
+    }
+
+    private sealed class RetryPosterFileStore : Feedarr.Api.Services.Posters.IPosterFileStore
+    {
+        private bool _shouldFail = true;
+        public bool Exists(string fullPath) => File.Exists(fullPath);
+
+        public void Delete(string fullPath)
+        {
+            if (_shouldFail)
+            {
+                _shouldFail = false;
+                throw new IOException("simulated transient delete failure");
+            }
+            File.Delete(fullPath);
+        }
     }
 
     [Fact]

@@ -6,6 +6,7 @@ public sealed partial class RetentionService
 {
     internal const int MaintenanceEntityLimit = 100;
     private const int DerivedStoreGraceDays = 30;
+    internal const int MaintenancePosterAttemptLimit = 100;
     internal const int MaintenanceFileWindow = 250; // 250 flat files + 250 stores, at most 500
 
     internal void RunMaintenanceWindow(HistoryMaintenanceState state, HistoryMaintenanceReport report,
@@ -140,12 +141,20 @@ public sealed partial class RetentionService
         var limit = Math.Min(MaintenanceFileWindow, MaintenanceFileWindow * 2 - report.PhysicalCandidatesExamined);
         if (limit <= 0) return;
         var files = MaintenancePathWindow(root, state.AfterPoster, limit, directories: false, report, ct);
+        var visited = 0;
         foreach (var file in files.Take(limit))
         {
             ct.ThrowIfCancellationRequested();
+            if (!report.DryRun && report.Cleanup.PosterDeleteAttempts >= MaintenancePosterAttemptLimit)
+            {
+                report.Cleanup.PosterAttemptLimitDeferrals = Math.Min(files.Length, limit) - visited;
+                report.DeferredItems += report.Cleanup.PosterAttemptLimitDeferrals;
+                return;
+            }
+            visited++;
             var deleted = report.Cleanup.PostersDeleted;
             var eligible = report.Cleanup.PosterCandidates;
-            CleanupLegacyPosterFiles(root, [file], [], new(DryRun: report.DryRun, Limit: 100, ScanLimit: 1),
+            CleanupLegacyPosterFiles(root, [file], [], new(DryRun: report.DryRun, Limit: MaintenancePosterAttemptLimit, ScanLimit: 1),
                 report.Cleanup, report.StartedAt, ct, lookupReferences: true, audit: false);
             if (!report.DryRun && report.Cleanup.PosterCandidates > eligible && report.Cleanup.PostersDeleted == deleted)
                 report.DeferredItems++;
@@ -185,7 +194,13 @@ public sealed partial class RetentionService
                         ct, dryRun: report.DryRun, quiet: true, tryLock: true);
                     if (result.Eligible) report.StoresEligible++;
                     if (result.Deleted) { report.StoresDeleted++; report.Cleanup.ReclaimedBytes += result.FreedBytes; }
-                    if (result.Failed) { report.Cleanup.Errors++; report.DeferredItems++; }
+                    if (result.Missing) report.Cleanup.MissingStoreDirectories++;
+                    if (result.Failed)
+                    {
+                        if (result.Eligible) report.Cleanup.StoreDeleteFailures++;
+                        report.Cleanup.Errors++;
+                        report.DeferredItems++;
+                    }
                     if (result.ProtectionReason is { } reason)
                     {
                         AddHistoryReason(report.Cleanup, "store:" + reason);

@@ -55,6 +55,7 @@ test("counters, eviction, durable protections, errors and deferred state", async
     technicalLogClassification: { manual_or_durable_trace: 20 }, cleanup: { entityCandidates: 10, entitiesDeleted: 4,
       historicalEntityRetentionDays: 15, orphanPosterRetentionDays: 60,
       postersScanned: 250, posterCandidates: 20, postersDeleted: 15, storesScanned: 200, derivedStoresReconstructible: 6,
+      missingPosterFiles: 2, missingStoreDirectories: 1, posterDeleteFailures: 3, storeDeleteFailures: 1, posterAttemptLimitDeferrals: 15,
       derivedStoresDetached: 2, errors: 1, reclaimedBytes: 1024, protectionReasons: { "entity:unknown_provenance": 80 } } } }));
   try {
     h.render(); h.effects(); await flush();
@@ -64,6 +65,11 @@ test("counters, eviction, durable protections, errors and deferred state", async
     const dialog = nodes(h.render()).find(n => n.type === "dialog");
     assert.equal(dialog.props.title, "Détails du dernier cycle");
     assert.match(text(dialog), /Copies reconstructibles\s+6/);
+    assert.match(text(dialog), /Posters absents\s+2/);
+    assert.match(text(dialog), /Stores absents\s+1/);
+    assert.match(text(dialog), /Échecs de suppression de posters\s+3/);
+    assert.match(text(dialog), /Échecs de suppression de stores\s+1/);
+    assert.match(text(dialog), /Posters reportés par le plafond\s+15/);
     assert.match(text(dialog), /Logs techniques\s+500\s+45\s+40/);
     assert.match(text(dialog), /Provenance historique inconnue/);
     assert.match(text(dialog), /Traces manuelles ou durables/);

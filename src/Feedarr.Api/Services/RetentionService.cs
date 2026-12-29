@@ -34,86 +34,27 @@ public sealed partial class RetentionService
         int globalLimit)
     {
         var result = _releases.ApplyRetention(sourceId, perCatLimit, globalLimit);
-        var (postersPurged, failedPosterDeletes) = CleanupOrphanPosters(result.PosterFiles);
-        var (storeDirsPurged, failedStoreDeletes) = CleanupOrphanStoreDirs(result.StoreDirs);
-        if (storeDirsPurged > 0 || failedStoreDeletes > 0)
+        if (_posters is null || result.PosterFiles.Count == 0 && result.StoreDirs.Count == 0)
+            return (result, 0, 0);
+
+        // A busy maintenance or restore leaves the candidates to the existing sweep.
+        var cleanup = TryRunPosterMaintenance(() =>
         {
-            _log.LogInformation(
-                "Poster store retention cleanup completed storeDirsPurged={StoreDirsPurged} failedStoreDeletes={FailedStoreDeletes}",
-                storeDirsPurged,
-                failedStoreDeletes);
-        }
+            var settings = _settings?.GetMaintenance(new()) ?? new();
+            var report = new HistoryCleanupReport { OrphanPosterRetentionDays = settings.OrphanPosterRetentionDays };
+            CleanupLegacyPosterFiles(_posters.PostersDirPath, result.PosterFiles, [],
+                new(DryRun: false, Limit: MaintenancePosterAttemptLimit, ScanLimit: MaintenanceFileWindow),
+                report, DateTimeOffset.UtcNow, CancellationToken.None, lookupReferences: true, audit: false);
 
-        return (result, postersPurged, failedPosterDeletes + failedStoreDeletes);
-    }
-
-    private (int purged, int failedDeletes) CleanupOrphanPosters(IEnumerable<string> posterFiles)
-    {
-        if (posterFiles is null) return (0, 0);
-        if (_posters is null) return (0, 0);
-        var unique = posterFiles
-            .Where(f => !string.IsNullOrWhiteSpace(f))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-
-        if (unique.Count == 0) return (0, 0);
-
-        var pathResolver = new PosterPathResolver(_posters.PostersDirPath);
-        var purged = 0;
-        var failedDeletes = 0;
-        var referencedPosters = _releases.GetReferencedPosterFiles(unique);
-
-        foreach (var file in unique)
-        {
-            if (referencedPosters.Contains(file)) continue;
-
-            if (!pathResolver.TryResolvePosterFile(file, out var full))
-            {
-                failedDeletes++;
-                _log.LogWarning("Poster delete skipped for unsafe file={File}", file);
-                continue;
-            }
-
-            try
+            foreach (var dir in result.StoreDirs.Take(MaintenanceFileWindow))
             {
                 using var lease = _releases.PosterLifecycle.TryEnterCollection();
-                if (lease is null) continue;
-                if (_releases.DeleteHistoryPosterIfUnreferenced(file, () =>
-                {
-                    if (_fileStore.Exists(full)) _fileStore.Delete(full);
-                    if (_fileStore.Exists(full)) throw new IOException("Poster still exists after deletion");
-                })) purged++;
+                if (lease is null) break;
+                if (_posters.CleanupOrphanedStoreDir(dir, tryLock: true).Failed) report.Errors++;
             }
-            catch (Exception ex)
-            {
-                failedDeletes++;
-                _log.LogWarning(ex, "Poster delete failed file={File}", file);
-            }
-        }
+            return report;
+        });
 
-        return (purged, failedDeletes);
-    }
-
-    private (int purged, int failedDeletes) CleanupOrphanStoreDirs(IEnumerable<string> candidateStoreDirs)
-    {
-        if (candidateStoreDirs is null) return (0, 0);
-        if (_posters is null) return (0, 0);
-
-        var unique = candidateStoreDirs
-            .Where(dir => !string.IsNullOrWhiteSpace(dir))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-        if (unique.Count == 0) return (0, 0);
-
-        var purged = 0;
-        var failedDeletes = 0;
-        foreach (var dir in _releases.GetOrphanedStoreDirs(unique))
-        {
-            var result = _posters.CleanupOrphanedStoreDir(dir);
-            if (result.Deleted) purged++;
-            if (result.Failed) failedDeletes++;
-        }
-
-        return (purged, failedDeletes);
+        return (result, cleanup.Result?.PostersDeleted ?? 0, cleanup.Result?.Errors ?? 0);
     }
 }

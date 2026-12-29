@@ -509,6 +509,7 @@ public sealed partial class PosterFetchService
     internal readonly record struct StoreCleanupResult(bool Deleted, bool Failed, long FreedBytes)
     {
         internal bool Eligible { get; init; }
+        internal bool Missing { get; init; }
         internal string? ProtectionReason { get; init; }
     }
 
@@ -534,10 +535,12 @@ public sealed partial class PosterFetchService
             if (!sem.Wait(0, ct)) return new() { ProtectionReason = "store_busy" };
         }
         else sem.Wait(ct);
+        var deleteAttempted = false;
+        var missing = false;
         try
         {
             ct.ThrowIfCancellationRequested();
-            if (!Directory.Exists(fullPath)) return default;
+            if (!Directory.Exists(fullPath)) return new() { Missing = true };
 
             // Recursive deletion must never traverse a linked root or child.
             if (!PosterPathResolver.IsUnlinkedPath(fullPath, PostersDirPath)) return new() { ProtectionReason = "symlink" };
@@ -564,19 +567,26 @@ public sealed partial class PosterFetchService
             if (!_releases.DeleteHistoryStoreIfUnreferenced(storeDir, () =>
             {
                 ct.ThrowIfCancellationRequested();
+                if (!Directory.Exists(fullPath)) { missing = true; return; }
+                if (!PosterPathResolver.IsUnlinkedPath(fullPath, PostersDirPath))
+                    throw new IOException("Poster store became linked before deletion.");
+                deleteAttempted = true;
                 _fileStore.DeleteDirectory(fullPath);
                 if (Directory.Exists(fullPath))
                     throw new IOException("Poster store still exists after deletion");
             })) return new() { ProtectionReason = "database_reference" };
 
+            if (missing) return new() { Missing = true };
             if (!quiet) _logger.LogInformation("[POSTER_STORE] orphan dir purged storeDir={StoreDir}", storeDir);
             return new(true, false, bytes) { Eligible = true };
         }
         catch (OperationCanceledException) { throw; }
+        catch (DirectoryNotFoundException) when (!deleteAttempted && !Directory.Exists(fullPath))
+        { return new() { Missing = true }; }
         catch (Exception ex)
         {
             if (!quiet) _logger.LogWarning(ex, "[POSTER_STORE] failed to purge orphan dir storeDir={StoreDir}", storeDir);
-            return new(false, true, 0);
+            return new(false, true, 0) { Eligible = deleteAttempted };
         }
         finally { sem.Release(); }
     }

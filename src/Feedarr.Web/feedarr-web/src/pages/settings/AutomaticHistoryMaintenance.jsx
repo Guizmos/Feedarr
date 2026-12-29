@@ -135,8 +135,15 @@ function CycleDetails({ report }) {
       {[
         [tr("Copies reconstructibles", "Reconstructible copies"), count(cleanup.derivedStoresReconstructible), tr("Copies dérivées validées comme recréables depuis une source originale conservée. En simulation, elles ne sont pas évincées.", "Derived copies verified as recreatable from a retained original source. Dry runs do not evict them.")],
         [tr("Références évincées", "Evicted references"), count(cleanup.derivedStoresDetached), tr("Références aux copies dérivées retirées après validation de leur reconstruction. Ce compteur ne signifie pas que les images originales sont supprimées.", "References to derived copies detached after validating reconstruction. This does not mean original images were deleted.")],
+        ...[
+          [tr("Posters absents", "Missing posters"), cleanup.missingPosterFiles],
+          [tr("Stores absents", "Missing stores"), cleanup.missingStoreDirectories],
+          [tr("Échecs de suppression de posters", "Poster deletion failures"), cleanup.posterDeleteFailures],
+          [tr("Échecs de suppression de stores", "Store deletion failures"), cleanup.storeDeleteFailures],
+          [tr("Posters reportés par le plafond", "Posters deferred by the attempt limit"), cleanup.posterAttemptLimitDeferrals],
+        ].filter(([, value]) => Number.isFinite(value)).map(([label, value]) => [label, count(value)]),
         [tr("Volume logique libéré", "Logical space reclaimed"), cleanup.reclaimedBytes == null ? "—" : cleanup.reclaimedBytes === 0 ? "0 B" : bytesLabel(cleanup.reclaimedBytes), tr("Somme des tailles logiques des fichiers supprimés. L’espace disque réellement récupéré peut différer avec la compression, les liens physiques ou les snapshots. Aucun VACUUM automatique.", "Sum of logical sizes of deleted files. Actual recovered disk space may differ with compression, hard links or snapshots. No automatic VACUUM.")],
-      ].map(([label, value, help]) => <React.Fragment key={label}><dt className="settings-label-info">{label}<InfoTooltip label={label}>{help}</InfoTooltip></dt><dd className={["—", "0", "0 B"].includes(value) ? "maintenance-cycle__muted" : ""}>{value}</dd></React.Fragment>)}
+      ].map(([label, value, help]) => <React.Fragment key={label}><dt className="settings-label-info">{label}{help && <InfoTooltip label={label}>{help}</InfoTooltip>}</dt><dd className={["—", "0", "0 B"].includes(value) ? "maintenance-cycle__muted" : ""}>{value}</dd></React.Fragment>)}
     </dl>
     <details className="maintenance-cycle__technical">
       <summary>Détails techniques et protections</summary>
