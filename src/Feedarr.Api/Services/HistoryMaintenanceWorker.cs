@@ -41,6 +41,8 @@ public sealed class HistoryMaintenanceWorker : BackgroundService
         var settings = _settings.GetMaintenance(new());
         return new
         {
+            automaticReleaseExpirationEnabled = settings.AutomaticReleaseExpirationEnabled,
+            releaseRetentionDays = settings.ReleaseRetentionDays,
             automaticHistoryPurgeEnabled = settings.AutomaticHistoryPurgeEnabled,
             automaticDerivedStoreEvictionEnabled = settings.AutomaticDerivedStoreEvictionEnabled,
             technicalLogRetentionDays = settings.TechnicalLogRetentionDays,
@@ -98,6 +100,8 @@ public sealed class HistoryMaintenanceWorker : BackgroundService
         var report = new HistoryMaintenanceReport
         {
             StartedAt = start, NextRunAt = start + Interval, DryRun = dryRun,
+            ReleaseExpirationDryRun = !settings.AutomaticReleaseExpirationEnabled,
+            ReleaseRetentionDays = settings.ReleaseRetentionDays,
             TechnicalLogRetentionDays = settings.TechnicalLogRetentionDays,
             DerivedStoreEvictionDryRun = dryRun || !settings.AutomaticDerivedStoreEvictionEnabled,
             Cleanup = new HistoryCleanupReport
@@ -125,6 +129,8 @@ public sealed class HistoryMaintenanceWorker : BackgroundService
                     var current = _settings.GetMaintenance(new MaintenanceSettings());
                     report.DryRun = !current.AutomaticHistoryPurgeEnabled;
                     report.DerivedStoreEvictionDryRun = report.DryRun || !current.AutomaticDerivedStoreEvictionEnabled;
+                    report.ReleaseExpirationDryRun = !current.AutomaticReleaseExpirationEnabled;
+                    report.ReleaseRetentionDays = current.ReleaseRetentionDays;
                     report.TechnicalLogRetentionDays = current.TechnicalLogRetentionDays;
                     report.Cleanup = new HistoryCleanupReport
                     {

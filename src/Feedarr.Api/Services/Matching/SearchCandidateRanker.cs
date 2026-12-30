@@ -335,7 +335,9 @@ internal static class SearchCandidateRanker
             .Select(t => (Title: TitleNormalizer.NormalizeTitleStrict(t.Title), RawTitle: t.Title, t.Alternate, t.Official));
         var best = titles.Select(t =>
             {
-                var score = Similarity(normalizedQuery, t.Title);
+                var gameVariant = game is not null && (GameTitleComparison.Equivalent(query.Title, t.RawTitle) ||
+                    t.Official is { } owned && GameTitleComparison.AbbreviatedBundle(query.Title, candidate, owned));
+                var score = gameVariant ? 1 : Similarity(normalizedQuery, t.Title);
                 if (score < 1)
                 {
                     var alternate = t.RawTitle.AsSpan().IndexOfAny('\'', '’', 'ʼ') < 0
@@ -343,7 +345,9 @@ internal static class SearchCandidateRanker
                     if (apostropheQuery != normalizedQuery || alternate != t.Title)
                         score = Math.Max(score, Similarity(apostropheQuery, alternate));
                 }
-                return (t.Title, t.RawTitle, t.Alternate, t.Official, Score: score);
+                if (game is not null && !gameVariant && !GameTitleComparison.NumericPunctuationAgrees(query.Title, t.RawTitle))
+                    score = 0;
+                return (Title: gameVariant ? normalizedQuery : t.Title, t.RawTitle, t.Alternate, t.Official, Score: score);
             })
             .OrderByDescending(t => t.Score).ThenBy(t => t.Official is null).ThenBy(t => t.Alternate).ThenBy(t => t.Title, StringComparer.Ordinal)
             .DefaultIfEmpty(("", "", false, null, 0d)).First();
@@ -441,9 +445,10 @@ internal static class SearchCandidateRanker
         var hypothesis = context.ConfirmedYear is null && query.YearEvidence == CandidateYearEvidence.Hypothesis;
         if (query.Year.HasValue && query.YearEvidence == CandidateYearEvidence.None) Contradict("query-year-evidence-missing");
         double? yearContribution = null;
-        if (year.HasValue && candidate.Year.HasValue)
+        var comparisonYear = game is null ? candidate.Year : GameRivalScope.YearForComparison(context, candidate, year);
+        if (year.HasValue && comparisonYear.HasValue)
         {
-            var distance = Math.Abs((long)year.Value - candidate.Year.Value);
+            var distance = Math.Abs((long)year.Value - comparisonYear.Value);
             var tolerance = context.ConfirmedYear.HasValue ? policy.ConfirmedYearTolerance : policy.ParsedYearTolerance;
             if (hypothesis)
             {

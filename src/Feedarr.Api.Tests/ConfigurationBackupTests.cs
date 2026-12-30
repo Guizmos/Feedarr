@@ -169,8 +169,10 @@ public sealed class ConfigurationBackupTests
         using (var source = origin.Db.Open())
         {
             origin.Set(source, "maintenance", new MaintenanceSettings { AutomaticHistoryPurgeEnabled = true, AutomaticDerivedStoreEvictionEnabled = true, TechnicalLogRetentionDays = 120,
-                HistoricalEntityRetentionDays = 14, OrphanPosterRetentionDays = 120 });
+                HistoricalEntityRetentionDays = 14, OrphanPosterRetentionDays = 120,
+                AutomaticReleaseExpirationEnabled = true, ReleaseRetentionDays = 45 });
             origin.Set(source, "history_maintenance_cursor", new { AfterEntity = 777, AfterLog = 888 });
+            origin.Set(source, "release_expiration_identities", new { Sentinel = "do-not-export-expired-identities" });
             origin.Set(source, "history_maintenance_report", new { Sentinel = "do-not-export-operational-state" });
         }
         using (var destination = target.Db.Open())
@@ -182,6 +184,7 @@ public sealed class ConfigurationBackupTests
         var archive = await origin.Service.ReadAsync(new MemoryStream(bytes), Password);
         var projection = JsonSerializer.Serialize(archive.Configuration);
         Assert.DoesNotContain("history_maintenance_", projection);
+        Assert.DoesNotContain("do-not-export-expired-identities", projection);
         Assert.DoesNotContain("do-not-export-operational-state", projection);
         var service = Service(target, cache);
         var preview = await service.PreviewAsync(new MemoryStream(bytes), Password);
@@ -189,6 +192,8 @@ public sealed class ConfigurationBackupTests
         var settings = new SettingsRepository(target.Db).GetMaintenance(new());
         Assert.False(settings.AutomaticHistoryPurgeEnabled);
         Assert.False(settings.AutomaticDerivedStoreEvictionEnabled);
+        Assert.False(settings.AutomaticReleaseExpirationEnabled);
+        Assert.Equal(45, settings.ReleaseRetentionDays);
         Assert.Equal(120, settings.TechnicalLogRetentionDays);
         Assert.Equal(14, settings.HistoricalEntityRetentionDays);
         Assert.Equal(120, settings.OrphanPosterRetentionDays);

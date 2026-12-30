@@ -56,8 +56,8 @@ public sealed partial class RetentionServiceTests
     {
         using var context = new RetentionTestContext(new ThrowingPosterFileStore());
         context.CreateRelease("newer-guid", 200, "newer.jpg");
-        var purgedId = context.CreateRelease("older-guid", 100, "locked.jpg");
-        var lockedPath = context.CreatePosterFile("locked.jpg");
+        var purgedId = context.CreateRelease("older-guid", 100, "tmdb-123-w500.jpg");
+        var lockedPath = AddHistoryFile(context, "tmdb-123-w500.jpg");
 
         var (result, postersPurged, failedDeletes) = context.Service.ApplyRetention(context.SourceId, perCatLimit: 1, globalLimit: 0);
 
@@ -68,7 +68,7 @@ public sealed partial class RetentionServiceTests
     }
 
     [Fact]
-    public void ApplyRetention_WhenPosterFileIsMissing_TreatsCleanupAsSuccess()
+    public void ApplyRetention_WhenPosterFileIsMissing_DoesNotCountPhysicalDeletion()
     {
         using var context = new RetentionTestContext();
         var purgedId = context.CreateRelease("older-guid", 100, "missing.jpg");
@@ -77,9 +77,31 @@ public sealed partial class RetentionServiceTests
         var (result, postersPurged, failedDeletes) = context.Service.ApplyRetention(context.SourceId, perCatLimit: 1, globalLimit: 0);
 
         Assert.Single(result.DeletedReleaseIds, purgedId);
-        Assert.Equal(1, postersPurged);
+        Assert.Equal(0, postersPurged);
         Assert.Equal(0, failedDeletes);
         Assert.Equal(0, context.Releases.GetPosterReferenceCount("missing.jpg"));
+    }
+
+    [Fact]
+    public void ApplyRetention_UsesTheSameGraceAndOwnershipRulesAsMaintenance()
+    {
+        using var c = new RetentionTestContext();
+        const string recentName = "tmdb-123-w500.jpg";
+        const string manualName = "tmdb-124-manual.jpg";
+        const string ownedName = "tmdb-125-w500.jpg";
+        var recent = AddHistoryFile(c, recentName, recent: true);
+        var manual = AddHistoryFile(c, manualName);
+        var owned = AddHistoryFile(c, ownedName);
+        c.CreateRelease("recent poster", 100, recentName);
+        c.CreateRelease("manual poster", 110, manualName);
+        c.CreateRelease("other owner", 120, ownedName);
+        c.CreateRelease("newest", 200, ownedName);
+
+        var (result, deleted, failures) = c.Service.ApplyRetention(c.SourceId, 1, 0);
+        Assert.Equal(3, result.DeletedReleaseIds.Count);
+        Assert.Equal(0, deleted);
+        Assert.Equal(0, failures);
+        Assert.All(new[] { recent, manual, owned }, file => Assert.True(File.Exists(file)));
     }
 
     [Fact]

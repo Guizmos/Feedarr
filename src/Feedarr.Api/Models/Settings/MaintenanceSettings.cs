@@ -7,6 +7,8 @@ public sealed class MaintenanceSettings
 
     // Opt-in only. Scheduling otherwise observes candidates without deleting them.
     public bool AutomaticHistoryPurgeEnabled { get; set; } = false;
+    public bool AutomaticReleaseExpirationEnabled { get; set; }
+    public int ReleaseRetentionDays { get; set; } = MaintenanceSettings.DefaultHistoryRetentionDays;
     public bool AutomaticDerivedStoreEvictionEnabled { get; set; } = false;
     public int TechnicalLogRetentionDays { get; set; } = 90;
     public int HistoricalEntityRetentionDays { get; set; } = MaintenanceSettings.DefaultHistoryRetentionDays;
@@ -23,6 +25,8 @@ public sealed class MaintenanceSettingsResponse
 {
     // Opt-in only. Scheduling otherwise observes candidates without deleting them.
     public bool AutomaticHistoryPurgeEnabled { get; set; } = false;
+    public bool AutomaticReleaseExpirationEnabled { get; set; }
+    public int ReleaseRetentionDays { get; set; } = MaintenanceSettings.DefaultHistoryRetentionDays;
     public bool AutomaticDerivedStoreEvictionEnabled { get; set; } = false;
     public int TechnicalLogRetentionDays { get; set; } = 90;
     public int HistoricalEntityRetentionDays { get; set; } = MaintenanceSettings.DefaultHistoryRetentionDays;

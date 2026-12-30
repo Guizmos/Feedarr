@@ -68,11 +68,12 @@ test("Statistics relocates navigation metrics, retains charts and filters, and r
 
 test("Statistics empty states keep zero distinct from unknown and refresh failures preserve navigation", async () => {
   const env = createDomEnvironment(); let fail = false;
+  const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
   globalThis.fetch = async url => {
     const path = new URL(url, 'https://feedarr.test').pathname;
     if (fail && path.endsWith('/summary')) return Response.json({ title: 'Statistics unavailable' }, { status: 503 });
     if (path.endsWith('/summary')) return Response.json({ activeIndexers: 0, version: '3.0.0' });
-    if (path.endsWith('/feedarr')) return Response.json({ releasesCount: 0, releasesWithPoster: 0, missingPosters: 0, coverageByCategory: [], matchingEvidence: { manualEntities: 0, localReuseReleases: 0 }, distinctPosterFiles: 0, posterReuseRatio: 0, dailyActivity: [{ date: '2026-11-29', count: 0 }], storage: { databaseBytes: 0, postersBytes: 0, backupsBytes: 0 } });
+    if (path.endsWith('/feedarr')) return Response.json({ releasesCount: 0, releasesWithPoster: 0, missingPosters: 0, coverageByCategory: [], matchingEvidence: { manualEntities: 0, localReuseReleases: 0 }, distinctPosterFiles: 0, posterReuseRatio: 0, dailyActivity: [{ date: yesterday, count: 0 }], storage: { databaseBytes: 0, postersBytes: 0, backupsBytes: 0 } });
     if (path.endsWith('/providers')) return Response.json({});
     if (path === '/api/providers/external') return Response.json({ instances: [], definitions: [] });
     return Response.json({});

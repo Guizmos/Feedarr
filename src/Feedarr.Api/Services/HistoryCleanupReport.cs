@@ -31,6 +31,9 @@ public sealed class HistoryCleanupReport
     public int EntitiesDeleted { get; set; }
     public int PostersScanned { get; set; }
     public int PosterCandidates { get; set; }
+    public int PosterDeleteFailures { get; set; }
+    public int StoreDeleteFailures { get; set; }
+    public int PosterAttemptLimitDeferrals { get; set; }
     public int PosterDeleteAttempts { get; set; }
     public string? WindowAfterPoster { get; init; }
     public string? WindowAfterStore { get; init; }
@@ -39,7 +42,7 @@ public sealed class HistoryCleanupReport
     public long ReclaimedBytes { get; set; }
     public long ProtectedEntities { get; set; }
     public int ProtectedPosters { get; set; }
-    public Dictionary<string, long> ProtectionReasons { get; } = new();
+    public Dictionary<string, long> ProtectionReasons { get; set; } = new();
     public Dictionary<string, long> EntityClassification { get; set; } = new();
     public List<HistoryCacheCohort> CacheCohorts { get; set; } = new();
     public Dictionary<string, long> DerivedStoreClassification { get; set; } = new();

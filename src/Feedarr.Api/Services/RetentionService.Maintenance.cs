@@ -6,19 +6,21 @@ public sealed partial class RetentionService
 {
     internal const int MaintenanceEntityLimit = 100;
     private const int DerivedStoreGraceDays = 30;
+    internal const int MaintenancePosterAttemptLimit = 100;
     internal const int MaintenanceFileWindow = 250; // 250 flat files + 250 stores, at most 500
 
     internal void RunMaintenanceWindow(HistoryMaintenanceState state, HistoryMaintenanceReport report,
         Action checkpoint, CancellationToken ct)
     {
-        var first = Math.Clamp(state.NextPhase, 0, 4);
-        for (var offset = 0; offset < 5; offset++)
+        const int phaseCount = 6;
+        var first = Math.Clamp(state.NextPhase, 0, phaseCount - 1);
+        for (var offset = 0; offset < phaseCount; offset++)
         {
             ct.ThrowIfCancellationRequested();
-            var phase = (first + offset) % 5;
+            var phase = (first + offset) % phaseCount;
             // Rotate priority even if this phase is interrupted: slow entities cannot
             // starve physical files, nor a busy store starve other phases.
-            state.NextPhase = (phase + 1) % 5;
+            state.NextPhase = (phase + 1) % phaseCount;
             checkpoint();
             switch (phase)
             {
@@ -27,9 +29,33 @@ public sealed partial class RetentionService
                 case 2: RunMaintenanceStores(state, report, checkpoint, ct); break;
                 case 3: RunMaintenanceLogs(state, report, checkpoint, ct); break;
                 case 4: RunMaintenanceArrNegatives(state, report, checkpoint, ct); break;
+                case 5: RunMaintenanceReleases(state, report, checkpoint, ct); break;
             }
         }
-        state.NextPhase = (first + 1) % 5;
+        state.NextPhase = (first + 1) % phaseCount;
+        checkpoint();
+    }
+
+    private void RunMaintenanceReleases(HistoryMaintenanceState state, HistoryMaintenanceReport report,
+        Action checkpoint, CancellationToken ct)
+    {
+        using var lease = report.ReleaseExpirationDryRun ? null : _releases.PosterLifecycle.TryEnterCollection();
+        var result = _releases.ExpireReleaseWindow(state.AfterRelease, report.StartedAt,
+            allowDelete: lease is not null, ct);
+        report.ReleasesExamined = result.Examined;
+        report.ReleasesEligible = result.Eligible;
+        report.ReleasesDeleted = result.Deleted;
+        report.ReleaseManualCorrections = result.ManualCorrections;
+        report.ReleaseUnknownDates = result.UnknownDates;
+        if (!report.ReleaseExpirationDryRun && lease is null)
+        {
+            report.Cleanup.PublicationBusy = true;
+            report.DeferredItems += result.Eligible;
+            return;
+        }
+
+        HistoryFaultPoint?.Invoke("after-maintenance-release-batch");
+        state.AfterRelease = result.After;
         checkpoint();
     }
 
@@ -115,12 +141,20 @@ public sealed partial class RetentionService
         var limit = Math.Min(MaintenanceFileWindow, MaintenanceFileWindow * 2 - report.PhysicalCandidatesExamined);
         if (limit <= 0) return;
         var files = MaintenancePathWindow(root, state.AfterPoster, limit, directories: false, report, ct);
+        var visited = 0;
         foreach (var file in files.Take(limit))
         {
             ct.ThrowIfCancellationRequested();
+            if (!report.DryRun && report.Cleanup.PosterDeleteAttempts >= MaintenancePosterAttemptLimit)
+            {
+                report.Cleanup.PosterAttemptLimitDeferrals = Math.Min(files.Length, limit) - visited;
+                report.DeferredItems += report.Cleanup.PosterAttemptLimitDeferrals;
+                return;
+            }
+            visited++;
             var deleted = report.Cleanup.PostersDeleted;
             var eligible = report.Cleanup.PosterCandidates;
-            CleanupLegacyPosterFiles(root, [file], [], new(DryRun: report.DryRun, Limit: 100, ScanLimit: 1),
+            CleanupLegacyPosterFiles(root, [file], [], new(DryRun: report.DryRun, Limit: MaintenancePosterAttemptLimit, ScanLimit: 1),
                 report.Cleanup, report.StartedAt, ct, lookupReferences: true, audit: false);
             if (!report.DryRun && report.Cleanup.PosterCandidates > eligible && report.Cleanup.PostersDeleted == deleted)
                 report.DeferredItems++;
@@ -160,7 +194,13 @@ public sealed partial class RetentionService
                         ct, dryRun: report.DryRun, quiet: true, tryLock: true);
                     if (result.Eligible) report.StoresEligible++;
                     if (result.Deleted) { report.StoresDeleted++; report.Cleanup.ReclaimedBytes += result.FreedBytes; }
-                    if (result.Failed) { report.Cleanup.Errors++; report.DeferredItems++; }
+                    if (result.Missing) report.Cleanup.MissingStoreDirectories++;
+                    if (result.Failed)
+                    {
+                        if (result.Eligible) report.Cleanup.StoreDeleteFailures++;
+                        report.Cleanup.Errors++;
+                        report.DeferredItems++;
+                    }
                     if (result.ProtectionReason is { } reason)
                     {
                         AddHistoryReason(report.Cleanup, "store:" + reason);

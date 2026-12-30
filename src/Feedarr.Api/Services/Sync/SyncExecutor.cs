@@ -326,8 +326,13 @@ public sealed class SyncExecutor : ISyncExecutor
                 plan.Filter.SelectionReason);
 
             var nowTs = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-            var insertedNew = _releases.UpsertMany(id, name, items, nowTs, plan.Db.DefaultSeen, plan.Filter.CategoryMap);
-            if (directMerged is not null) _directRss!.RecordProvenance(id, directMerged);
+            var admittedGuids = directMerged is null ? null : new HashSet<string>(StringComparer.Ordinal);
+            var insertedNew = _releases.UpsertMany(id, name, items, nowTs, plan.Db.DefaultSeen, plan.Filter.CategoryMap, admittedGuids);
+            if (directMerged is not null)
+                _directRss!.RecordProvenance(id, directMerged with
+                {
+                    Entries = directMerged.Entries.Where(entry => admittedGuids!.Contains(entry.Item.Guid)).ToArray()
+                });
             var (retentionResult, postersPurged, failedDeletes) = _retention.ApplyRetention(id, plan.Fetch.PerCategoryLimit, plan.Db.GlobalLimit);
 
             var (posterRequested, posterEnqueued, posterCoalesced, posterTimedOut) = await EnqueuePosterJobsAsync(plan, ct).ConfigureAwait(false);

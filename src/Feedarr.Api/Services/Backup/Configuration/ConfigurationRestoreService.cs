@@ -150,6 +150,7 @@ public sealed class ConfigurationRestoreService(Db db, ConfigurationArchiveServi
             if (setting.Key == "maintenance")
             {
                 // Restoring parameters never authorizes background deletion.
+                value["automaticReleaseExpirationEnabled"] = false;
                 value["automaticHistoryPurgeEnabled"] = false;
                 value["automaticDerivedStoreEvictionEnabled"] = false;
             }

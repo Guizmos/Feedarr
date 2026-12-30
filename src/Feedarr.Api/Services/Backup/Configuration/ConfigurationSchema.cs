@@ -53,6 +53,7 @@ internal static class ConfigurationSchema
             general.RssLimitGlobalPerSource < general.RssLimitPerCategory || arr.ArrSyncIntervalMinutes is < 1 or > 1440 ||
             general.RequestIntegrationMode is not ("arr" or "overseerr" or "jellyseerr" or "seer") ||
             arr.RequestIntegrationMode is not ("arr" or "overseerr" or "jellyseerr" or "seer") ||
+            maintenance.ReleaseRetentionDays is < 1 or > MaintenanceSettings.MaxHistoryRetentionDays ||
             maintenance.HistoricalEntityRetentionDays is < 1 or > MaintenanceSettings.MaxHistoryRetentionDays ||
             maintenance.OrphanPosterRetentionDays is < 1 or > MaintenanceSettings.MaxHistoryRetentionDays ||
             maintenance.TechnicalLogRetentionDays is < 1 or > 3650 || maintenance.SyncSourcesMaxConcurrency is < 1 or > 4 || maintenance.PosterWorkers is < 1 or > 2 ||

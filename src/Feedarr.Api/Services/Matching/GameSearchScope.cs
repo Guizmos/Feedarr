@@ -12,7 +12,7 @@ internal sealed record GameSearchScope(string? BareEdition, string? Content, str
         var bare = Regex.Match(words, @"(?i)\b(?<edition>deluxe|ultimate|definitive|gold)[)\]]?\s+(?=[([]?\s*(?:v\d|build\s*\d))");
         var content = Regex.IsMatch(words, @"(?i)\bgame\s*&\s*soundtrack\b") ? "game_with_soundtrack" :
             Regex.IsMatch(words, @"(?i)\b(?:ultimate|complete|deluxe)\s+bundle\b") ? "commercial_bundle" :
-            Regex.IsMatch(words, @"(?i)\b(?:all|\d+|incl)\s*dlcs?\b") ? "included_dlcs" : null;
+            Regex.IsMatch(words, @"(?i)\b(?:(?:all|\d+|incl(?:uded?|us)?)\s*dlcs?|dlcs?\s+(?:included|inclus))\b") ? "included_dlcs" : null;
         var origin = Regex.IsMatch(words, @"(?i)\b(?:recompiled|recompilation)\b") ? "recompiled" :
             Regex.IsMatch(words, @"(?i)\b(?:portage|port)\s+(?:ps[1-5]|switch|console)\b") ? "console_port" : "unspecified";
         return new(bare.Success ? bare.Groups["edition"].Value.ToLowerInvariant() : null, content, origin);

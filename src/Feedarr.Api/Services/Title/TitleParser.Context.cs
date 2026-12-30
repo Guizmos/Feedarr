@@ -240,7 +240,8 @@ public sealed partial class TitleParser
 
     private static bool IsDatedSubtitleMetadata(string value, UnifiedCategory category)
     {
-        if (category == UnifiedCategory.Film && IsDatedFilmLanguageMetadata(value)) return true;
+        if (category == UnifiedCategory.Film && (IsDatedFilmLanguageMetadata(value) ||
+            Regex.IsMatch(value.Trim(), @"(?i)^(?:MULTI\d*|VOSTFR|VFF|VOF|FRENCH)[\s._-]+(?:ST[\s._-]+)?SOURDS[\s._-]+ET[\s._-]+MALENTENDANTS$"))) return true;
         // A language/fansub label is evidence only between a release year and a
         // rich video suffix, with an explicit subtitle declaration.
         return category is UnifiedCategory.Film or UnifiedCategory.Animation &&
@@ -302,11 +303,14 @@ public sealed partial class TitleParser
         return null;
     }
 
-    private static string PrepareTitle(string raw, int boundary)
+    private static string PrepareTitle(string raw, int boundary, bool preserveGameNumbers = false)
     {
         var title = raw[..Math.Clamp(boundary, 0, raw.Length)].Trim(' ', '.', '_', '+', '-');
         title = Regex.Replace(title, @"[\[(](?<tags>[^\]\)]+)[\])]\s*$", m => m.Index > 0 && title[..m.Index].Trim(' ', '.', '_', '-').Length > 0 && IsMetadataWords(m.Groups["tags"].Value) ? "" : m.Value);
-        title = title.Replace('.', ' ').Replace('_', ' ').Replace('+', ' ');
+        title = preserveGameNumbers
+            ? Regex.Replace(title, @"(?<numericBundle>(?<!\d)\d+\.\d+(?:\+\d+\.\d+)+)|[._+]",
+                match => match.Groups["numericBundle"].Success ? match.Value : " ")
+            : title.Replace('.', ' ').Replace('_', ' ').Replace('+', ' ');
         return title;
     }
 

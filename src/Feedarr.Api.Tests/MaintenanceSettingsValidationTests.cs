@@ -203,6 +203,34 @@ public sealed class MaintenanceSettingsValidationTests
         Assert.False(fixture.Settings.GetMaintenance(new()).AutomaticHistoryPurgeEnabled);
     }
 
+    [Fact]
+    public void ReleaseExpiration_RequiresItsOwnConfirmationAndValidDays()
+    {
+        using var fixture = new ControllerFixture();
+        var controller = fixture.CreateController();
+        fixture.Settings.SaveMaintenance(new() { AutomaticHistoryPurgeEnabled = true });
+        Assert.False(fixture.Settings.GetMaintenance(new()).AutomaticReleaseExpirationEnabled);
+        Assert.Equal(30, fixture.Settings.GetMaintenance(new()).ReleaseRetentionDays);
+
+        var requested = new MaintenanceSettings { AutomaticHistoryPurgeEnabled = true,
+            AutomaticReleaseExpirationEnabled = true, ReleaseRetentionDays = 45 };
+        controller.Request.Headers["X-Feedarr-Confirm-Maintenance"] = "ENABLE_AUTOMATIC_HISTORY_MAINTENANCE";
+        Assert.IsType<BadRequestObjectResult>(controller.PutMaintenance(requested));
+        controller.Request.Headers["X-Feedarr-Confirm-Release-Expiration"] = "ENABLE_RELEASE_EXPIRATION";
+        foreach (var invalid in new[] { -1, 0, 366 })
+        {
+            requested.ReleaseRetentionDays = invalid;
+            var bad = Assert.IsType<BadRequestObjectResult>(controller.PutMaintenance(requested));
+            Assert.Contains("releaseRetentionDays", Assert.IsType<ValidationProblemDetails>(bad.Value).Errors.Keys);
+        }
+        Assert.False(fixture.Settings.GetMaintenance(new()).AutomaticReleaseExpirationEnabled);
+        requested.ReleaseRetentionDays = 45;
+        var response = Assert.IsType<MaintenanceSettingsResponse>(Assert.IsType<OkObjectResult>(controller.PutMaintenance(requested)).Value);
+        Assert.True(response.AutomaticReleaseExpirationEnabled);
+        Assert.Equal(45, response.ReleaseRetentionDays);
+        Assert.Equal(45, fixture.Settings.GetMaintenance(new()).ReleaseRetentionDays);
+    }
+
     private static JsonElement SerializeToElement(object? value)
     {
         var json = JsonSerializer.Serialize(value);

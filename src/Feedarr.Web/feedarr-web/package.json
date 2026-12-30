@@ -33,7 +33,7 @@
     "eslint-plugin-react-hooks": "^7.1.1",
     "eslint-plugin-react-refresh": "^0.4.24",
     "globals": "^16.5.0",
-    "jsdom": "^26.1.0",
+    "jsdom": "^27.4.0",
     "vite": "^8.4.1"
   },
   "overrides": {

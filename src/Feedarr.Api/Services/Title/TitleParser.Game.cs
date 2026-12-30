@@ -41,6 +41,31 @@ public sealed partial class TitleParser
         @"(?i)(?<version>[._+-]v\d+(?:[._-]\d+){2,5})(?=[._+-]RECOMP(?<scene>-[a-z0-9_]+)(?:[.-][a-z0-9_]+)*$)",
         RegexOptions.Compiled);
 
+    private const string GameTailSeparator = @"[.\s_+\-–—]";
+    private const string GameTailNumber = @"\d+(?:[._-]\d+){0,5}[a-z]?";
+    // Recover a complete technical tail from the part left by the suffix lexer.
+    // Named content is removable only inside an explicit inclusion annotation.
+    private static readonly Regex GameDistributionTail = new(
+        $@"(?ix){GameTailSeparator}+
+        (?:
+            [([]?(?:v(?:er(?:sion)?)?|build|rev(?:ision)?){GameTailSeparator}*{GameTailNumber}[)\]]?
+          | incl(?:uded?|us)?{GameTailSeparator}+(?:upd(?:ate)?)[.]?{GameTailSeparator}*{GameTailNumber}
+        )
+        (?:
+            {GameTailSeparator}+(?:\d{{2,3}}{GameTailSeparator}*fps|offline)
+          | {GameTailSeparator}+(?:all|\d+){GameTailSeparator}*dlcs?(?:{GameTailSeparator}+bonuses)?
+          | {GameTailSeparator}*[([](?:dlcs?{GameTailSeparator}+(?:included|inclus)|incl(?:uded?|us)?{GameTailSeparator}+dlcs?)
+                (?:{GameTailSeparator}+[^()\[\]]+)?[)\]]
+        )*
+        {GameTailSeparator}*$",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private static int GameDistributionBoundary(string raw, int end)
+    {
+        var tail = GameDistributionTail.Match(raw[..end]);
+        return tail.Success && raw[..tail.Index].Any(char.IsLetter) ? tail.Index : end;
+    }
+
     // PC game identity numbers/annual editions are not video release years. This
     // policy owns that distinction and its distribution-aware title normalization.
     private sealed class GameCategoryParser : CategoryParser
@@ -51,6 +76,8 @@ public sealed partial class TitleParser
         public override Match? FindYear(ParseInput input, TechnicalSuffix suffix)
         {
             var raw = input.Tokens;
+            var distribution = GameDistributionBoundary(raw, suffix.Start);
+            if (distribution < suffix.Start) raw = raw[..distribution];
             var matches = FindYearCandidates(raw);
             if (matches.Count == 0) return null;
             var explicitYear = matches.LastOrDefault(m => IsExplicitYear(raw, m));
@@ -113,7 +140,8 @@ public sealed partial class TitleParser
                 raw = raw.Remove(recomp.Index, recomp.Length);
                 boundary -= recomp.Length;
             }
-            return FinishTitle(PrepareTitle(raw[titleStart..], boundary - titleStart));
+            boundary = GameDistributionBoundary(raw, boundary);
+            return FinishTitle(PrepareTitle(raw[titleStart..], boundary - titleStart, preserveGameNumbers: true));
         }
     }
 }
